@@ -26,6 +26,8 @@ public class GameItem : GraphNodeStorage
     public long value = -1;
     public string GetDisplayName(bool customName) { return name; }
     public long GetCurrentValue() { if (value < 0) throw new Exception("unpriced"); return value; }
+    public long negotiated = -1;
+    public long GetNegociatedValue() { if (negotiated < 0) throw new Exception("no tablet price"); return negotiated; }
     public bool IsTag(string tag) { return liquid && tag == "LIQUID_CONTAINER_TAG"; }
 }
 public class ItemCondition { public string display, identifier; public int modValue, compareValue; public bool hiddenAsPublic; }
@@ -74,6 +76,26 @@ public class PlayerStore
     public List<StoreReputation> storeReputations;
     public bool isClientArrived;
     public StoreClientInstance currentClientInstance;
+    public GameItem currentNegociatedItem;
+    public bool visitorBudgetOk = true, dismissed;
+    private GameInventory Table() { return EmporiumEntry.Instance.backInvinvElement; }
+    public bool CanBuyItemFromTable() { return Table().children.Count > 0 && currentNegociatedItem.negotiated <= playerCash; }
+    public bool CanSellItemFromTable(bool ignoreBudget) { return Table().children.Count > 0 && (ignoreBudget || visitorBudgetOk); }
+    public void BuyItemFromTable()
+    {
+        if (!CanBuyItemFromTable()) return;
+        playerCash -= (int)currentNegociatedItem.negotiated;
+        currentNegociatedItem.owned = true;
+    }
+    public void SellItemFromTable()
+    {
+        if (!CanSellItemFromTable(false)) return;
+        playerCash += (int)currentNegociatedItem.negotiated;
+        currentNegociatedItem.owned = false;
+        Table().children.Remove(currentNegociatedItem);
+    }
+    public bool CanDismissCurrentClient() { return currentClientInstance.GetClientBlueprint().dismissable; }
+    public void TryPlayerDismissCurrentClient(bool callNextWhenPossible) { dismissed = true; }
     public HealthData healthData;
     public int retailMarkup = 15;
     public List<string> nightLogs = new List<string>();
@@ -111,7 +133,23 @@ public class DialogUIManager { }
 public class DialoguePhoneUIManager { }
 public class StoreStation { public static StoreStation Instance; public int dayCounter; }
 public class StoreReputation { public string factionId; public double GetReputationExact() { return 2; } }
-public class StoreClient { public string identifier, displayName, clientFaction; public bool isSecurity; }
+public class StoreClient
+{
+    public enum ClientIntent { UNDEFINED, BUY, SELL, SELLNBUY, INSPECTION, DIALOGUE, BARTER, RENT }
+    public string identifier, displayName, clientFaction;
+    public bool isSecurity, isBusinessComplete, dismissable = true;
+    public ClientIntent clientIntent;
+}
+public class NegociationUIManager
+{
+    public static NegociationUIManager Instance;
+    public static bool locked;
+    public GameItem currentNegociatedItem;
+    public int accepts;
+    public static bool IsTradeLocked() { return locked; }
+    public void BuyItem() { accepts++; PlayerStore.instance.BuyItemFromTable(); }
+    public void TrySellItem() { accepts++; PlayerStore.instance.SellItemFromTable(); }
+}
 public class StoreClientInstance { public StoreClient client; public StoreClient GetClientBlueprint() { return client; } }
 namespace HarmonyLib
 {
@@ -132,7 +170,14 @@ namespace UnityEngine
     public static class Application { public static string dataPath; }
     public static class Debug { public static void LogWarning(object value) { } }
 }
-namespace Newtonsoft.Json { public static class JsonConvert { public static string SerializeObject(object value) { throw new NotSupportedException(); } } }
+namespace Newtonsoft.Json
+{
+    public static class JsonConvert
+    {
+        public static string SerializeObject(object value) { throw new NotSupportedException(); }
+        public static T DeserializeObject<T>(string value) { throw new NotSupportedException(); }
+    }
+}
 
 public static class CollectorTests
 {
@@ -337,6 +382,63 @@ public static class CollectorTests
         Check(tail[3].type == "bargain" && tail[3].detail == "discount" && tail[3].amount == 10 && tail[3].outcome == "accepted" && tail[3].clientName == "乔治奥", "A discount is journaled with its percent and visitor");
         Check(tail[4].detail == "markup" && tail[4].amount == 20 && tail[4].outcome == "refused", "A refused markup says so");
         Check(tail[5].detail == "blackmail" && tail[5].outcome == "worked", "Blackmail keeps whether it worked; repeated or blocked offers are not journaled");
+        // Experimental trade commands: the same accept path as the tablet, guarded by the game's own checks.
+        var table = EmporiumEntry.Instance.backInvinvElement;
+        var outer = EmporiumEntry.Instance.frontInvinvElement;
+        table.children.Clear();
+        outer.children.Clear();
+        NegociationUIManager.Instance = new NegociationUIManager();
+        var seller = new StoreClient { identifier = "scrapper", displayName = "拾荒者", clientIntent = StoreClient.ClientIntent.SELL };
+        PlayerStore.instance.currentClientInstance = new StoreClientInstance { client = seller };
+        PlayerStore.instance.playerCash = 500;
+        var lamp = new GameItem { identifier = "lamp", name = "台灯", owned = false, negotiated = 120 };
+        outer.children.Add(lamp);
+        var view = Capture();
+        Check(view.client.intent == "sell" && !view.client.businessComplete, "The visitor's intent is read from the visitor's side");
+        Check(view.items.Find(item => item.id == "lamp").offer == 120, "Counter items carry the tablet price");
+        Check(view.items.Find(item => item.id == "bag").offer == null, "Stock away from the counters has no tablet price");
+        var clock = CommandChannel.NowMs();
+        Func<string, string, TradeCommand> order = (action, item) => new TradeCommand { id = Guid.NewGuid().ToString("N"), action = action, itemId = item, issuedAt = clock };
+        var stale = order("buy", "lamp");
+        stale.issuedAt = clock - TradeCommands.MAX_AGE_MS - 1;
+        Check(TradeCommands.Execute(stale, clock).reason == "expired", "A stale command is refused");
+        Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "item_on_outer_counter", "Goods still on the outer counter cannot be bought yet");
+        outer.children.Clear();
+        table.children.Add(lamp);
+        Check(TradeCommands.Execute(order("sell", "lamp"), clock).reason == "visitor_not_buying", "Selling needs a buying visitor");
+        lamp.negotiated = 900;
+        var poor = TradeCommands.Execute(order("buy", "lamp"), clock);
+        Check(!poor.ok && poor.reason == "not_enough_cash" && PlayerStore.instance.playerCash == 500 && !lamp.owned, "A purchase above the cash on hand changes nothing");
+        lamp.negotiated = 120;
+        NegociationUIManager.locked = true;
+        Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "trade_locked", "No trade during an arrest or shootout");
+        NegociationUIManager.locked = false;
+        TransitUI.IsOpen = true;
+        Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "not_in_store", "No trade away from the store");
+        TransitUI.IsOpen = false;
+        var bought = TradeCommands.Execute(order("buy", null), clock);
+        Check(bought.ok && bought.price == 120 && bought.cashBefore == 500 && bought.cashAfter == 380 && lamp.owned && bought.itemName == "台灯"
+            && NegociationUIManager.Instance.accepts == 1 && PlayerStore.instance.currentNegociatedItem == lamp, "A lone visitor item is bought through the tablet's accept path");
+        var shopper = new StoreClient { identifier = "shopper", displayName = "顾客", clientIntent = StoreClient.ClientIntent.BUY };
+        PlayerStore.instance.currentClientInstance = new StoreClientInstance { client = shopper };
+        var radio = new GameItem { identifier = "radio", name = "收音机", negotiated = 300 };
+        table.children.Add(radio);
+        Check(TradeCommands.Execute(order("sell", null), clock).reason == "item_required", "Two candidates need an item id");
+        PlayerStore.instance.visitorBudgetOk = false;
+        Check(TradeCommands.Execute(order("sell", "radio"), clock).reason == "visitor_refuses" && PlayerStore.instance.playerCash == 380, "A sale the visitor cannot afford opens no dialog and sells nothing");
+        PlayerStore.instance.visitorBudgetOk = true;
+        var soldRadio = TradeCommands.Execute(order("sell", "radio"), clock);
+        Check(soldRadio.ok && soldRadio.cashAfter == 680 && !radio.owned, "The player's item on the table is sold at the tablet price");
+        Check(TradeCommands.Execute(order("haggle", null), clock).reason == "unknown_action", "Unknown actions are refused");
+        shopper.dismissable = false;
+        Check(TradeCommands.Execute(order("dismiss", null), clock).reason == "not_dismissable" && !PlayerStore.instance.dismissed, "A visitor who cannot be sent away stays");
+        shopper.dismissable = true;
+        Check(TradeCommands.Execute(order("dismiss", null), clock).ok && PlayerStore.instance.dismissed, "Dismissing uses the game's own dismiss");
+        shopper.isBusinessComplete = true;
+        Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "business_complete", "A finished visitor takes no more trades");
+        PlayerStore.instance.isClientArrived = false;
+        Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "no_client", "No visitor, no trade");
+        Console.WriteLine("PASS: experimental trade commands");
         Console.WriteLine("PASS: scene, health, difficulty, visits, scavenging, night report and bargains");
         Console.WriteLine("PASS: collector ownership, nesting, quantities, cycles, pockets, readiness, and read-only behavior, dialogue journal, sales and money moves");
         return 0;

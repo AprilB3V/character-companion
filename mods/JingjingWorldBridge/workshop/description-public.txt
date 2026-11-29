@@ -1,4 +1,4 @@
-[b]Jingjing World Bridge · 鲸鲸游戏世界接口[/b]
+[b]深空当铺：可能有人陪 | Probably AI Companion[/b]
 
 让鲸鲸桌宠读取《Probably Stolen》的资金、库存、完整对话和交易事件，
 以及你在哪（店里、地图、垃圾场、夜间商店）、伤势、拾荒收获、议价结果和当前难度。

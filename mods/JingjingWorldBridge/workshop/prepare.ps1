@@ -35,7 +35,7 @@ $fields = [ordered]@{
     contentfolder = $contentDir
     previewfile = (Join-Path $PSScriptRoot 'preview.png')
     visibility = $Visibility
-    title = if ($PublicListing) { 'Jingjing World Bridge 鲸鲸游戏世界接口' } else { 'Jingjing World Bridge 鲸鲸游戏世界接口（测试）' }
+    title = if ($PublicListing) { '深空当铺：可能有人陪 | Probably AI Companion' } else { '深空当铺：可能有人陪 | Probably AI Companion（测试）' }
     description = $description.TrimEnd()
     changenote = $ChangeNote
 }

@@ -38,10 +38,12 @@ namespace JingjingWorldBridge
     public sealed class SnapshotWriter : MonoBehaviour
     {
         private const float SAMPLE_INTERVAL_SECONDS = 2f;
+        private const float COMMAND_INTERVAL_SECONDS = 0.25f;
         private const int MAX_ITEMS = 1000;
         private const int MAX_NODES = 20000;
         private readonly string sessionId = Guid.NewGuid().ToString("N");
         private float nextSample;
+        private float nextCommand;
         private float nextLog;
         private string statePath;
 
@@ -52,6 +54,12 @@ namespace JingjingWorldBridge
 
         private void Update()
         {
+            if (Time.realtimeSinceStartup >= nextCommand)
+            {
+                nextCommand = Time.realtimeSinceStartup + COMMAND_INTERVAL_SECONDS;
+                // Experimental trade commands: only present when the companion's experimental switch is on.
+                try { CommandChannel.Poll(Path.GetDirectoryName(statePath)); } catch { }
+            }
             if (Time.realtimeSinceStartup < nextSample) return;
             nextSample = Time.realtimeSinceStartup + SAMPLE_INTERVAL_SECONDS;
             try
@@ -130,7 +138,8 @@ namespace JingjingWorldBridge
             {
                 snapshot.client = new ClientSnapshot { id = client.identifier, name = client.displayName,
                     faction = client.clientFaction, isSecurity = client.isSecurity,
-                    visit = ClientVisits.Observe(store, store.currentClientInstance) };
+                    visit = ClientVisits.Observe(store, store.currentClientInstance),
+                    intent = TradeCommands.IntentName(client), businessComplete = client.isBusinessComplete };
             }
             // Optional context: each part fails alone, so a game update can never blank the inventory.
             snapshot.scene = WorldReader.Scene(store);
@@ -165,14 +174,16 @@ namespace JingjingWorldBridge
                 var id = String.IsNullOrEmpty(item.identifier) ? "unknown" : item.identifier;
                 var name = item.GetDisplayName(true);
                 var features = Appraisal.Read(item);
-                var key = location + "\n" + id + "\n" + name + "\n" + owned + "\n" + Appraisal.Signature(features);
+                // Counter items carry the price shown on the negotiation tablet; same items at different prices stay apart.
+                var offer = Locations.IsCounter(location) ? TradeCommands.OfferOf(item) : null;
+                var key = location + "\n" + id + "\n" + name + "\n" + owned + "\n" + Appraisal.Signature(features) + "\n" + offer;
                 ItemSnapshot record;
                 if (!items.TryGetValue(key, out record))
                 {
                     if (items.Count >= MAX_ITEMS) throw new InvalidOperationException("Inventory exceeds limit");
                     record = new ItemSnapshot { id = id, name = name, location = location,
                         owner = owned ? "player" : "client", role = Locations.Role(location, owned),
-                        features = features.Count == 0 ? null : features };
+                        features = features.Count == 0 ? null : features, offer = offer };
                     items.Add(key, record);
                 }
                 record.quantity = checked(record.quantity + Math.Max(0, item.unitCount));
@@ -187,10 +198,7 @@ namespace JingjingWorldBridge
 
         private void WriteSnapshot(Snapshot snapshot)
         {
-            var temporaryPath = statePath + ".tmp";
-            File.WriteAllText(temporaryPath, JsonConvert.SerializeObject(snapshot));
-            if (File.Exists(statePath)) File.Replace(temporaryPath, statePath, null);
-            else File.Move(temporaryPath, statePath);
+            AtomicFile.Write(statePath, JsonConvert.SerializeObject(snapshot));
         }
 
         private void OnDestroy()
@@ -256,6 +264,10 @@ namespace JingjingWorldBridge
         public bool isSecurity;
         // Increments whenever a different visitor instance stands at the counter (same blueprint twice = two visits).
         public int visit;
+        // What the visitor came for, from the visitor's side: "buy" (wants to buy from the player), "sell",
+        // "sell_and_buy", or the game's own intent name lowercased (e.g. "barter", "rent").
+        public string intent;
+        public bool businessComplete;
     }
 
     public sealed class SceneSnapshot
@@ -806,6 +818,226 @@ namespace JingjingWorldBridge
         { Bargains.Record("threaten", __state, ___threatenOffered, 20, ___threatenApplied ? "worked" : "failed", ___trackedClient); }
     }
 
+    public static class AtomicFile
+    {
+        public static void Write(string path, string text)
+        {
+            var temporaryPath = path + ".tmp";
+            File.WriteAllText(temporaryPath, text);
+            if (File.Exists(path)) File.Replace(temporaryPath, path, null);
+            else File.Move(temporaryPath, path);
+        }
+    }
+
+    // Experimental: the companion asks for one trade at a time by writing command.json next to state.json.
+    // Nothing is ever executed unless that file appears; the companion only writes it when the player has
+    // switched the experimental trading option on.
+    public sealed class TradeCommand
+    {
+        public string id;
+        // "buy" (take the visitor's item at the tablet price), "sell" (hand over the player's item on the table), "dismiss".
+        public string action;
+        public string itemId;
+        // Unix milliseconds when the companion issued it; stale commands are refused.
+        public long issuedAt;
+    }
+
+    public sealed class TradeResult
+    {
+        public string id, action, itemId, itemName, reason;
+        public bool ok;
+        public long? price;
+        public int? cashBefore, cashAfter;
+        public long at;
+    }
+
+    public static class CommandChannel
+    {
+        public const string COMMAND_FILE = "command.json";
+        public const string RESULT_FILE = "command-result.json";
+        private static string lastId;
+
+        public static long NowMs() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
+
+        public static void Poll(string directory)
+        {
+            if (String.IsNullOrEmpty(directory)) return;
+            var path = Path.Combine(directory, COMMAND_FILE);
+            if (!File.Exists(path)) return;
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+                // Delete before executing: a command that cannot be removed is retried, never executed twice.
+                File.Delete(path);
+            }
+            catch { return; }
+            TradeResult result;
+            TradeCommand command = null;
+            try { command = JsonConvert.DeserializeObject<TradeCommand>(text); } catch { }
+            if (command == null || String.IsNullOrEmpty(command.id) || command.id.Length > 64)
+                result = new TradeResult { ok = false, reason = "invalid_command", at = NowMs() };
+            else if (command.id == lastId) return;
+            else
+            {
+                lastId = command.id;
+                result = TradeCommands.Execute(command, NowMs());
+            }
+            AtomicFile.Write(Path.Combine(directory, RESULT_FILE), JsonConvert.SerializeObject(result));
+        }
+    }
+
+    public static class TradeCommands
+    {
+        public const long MAX_AGE_MS = 15000;
+        public const long MAX_FUTURE_MS = 5000;
+
+        public static string IntentName(StoreClient client)
+        {
+            try
+            {
+                switch (client.clientIntent)
+                {
+                    case StoreClient.ClientIntent.BUY: return "buy";
+                    case StoreClient.ClientIntent.SELL: return "sell";
+                    case StoreClient.ClientIntent.SELLNBUY: return "sell_and_buy";
+                    default: return client.clientIntent.ToString().ToLowerInvariant();
+                }
+            }
+            catch { return null; }
+        }
+
+        public static long? OfferOf(GameItem item)
+        {
+            try { return item.GetNegociatedValue(); } catch { return null; }
+        }
+
+        public static TradeResult Execute(TradeCommand command, long now)
+        {
+            var result = new TradeResult { id = command.id, action = command.action, itemId = command.itemId, at = now };
+            try
+            {
+                if (command.issuedAt <= 0 || now - command.issuedAt > MAX_AGE_MS || command.issuedAt - now > MAX_FUTURE_MS)
+                    return Fail(result, "expired");
+                var entry = EmporiumEntry.Instance;
+                if (!PlayerStore.HasInstance || entry == null || entry.backInvinvElement == null) return Fail(result, "no_game");
+                if (WorldReader.SceneId() != WorldReader.STORE) return Fail(result, "not_in_store");
+                var store = PlayerStore.Instance;
+                var client = store.isClientArrived && store.currentClientInstance != null ? store.currentClientInstance.GetClientBlueprint() : null;
+                if (client == null) return Fail(result, "no_client");
+                if (client.isBusinessComplete) return Fail(result, "business_complete");
+                if (NegociationUIManager.IsTradeLocked()) return Fail(result, "trade_locked");
+                result.cashBefore = store.playerCash;
+                if (command.action == "buy") Buy(store, entry, client, command, result);
+                else if (command.action == "sell") Sell(store, entry, client, command, result);
+                else if (command.action == "dismiss") Dismiss(store, result);
+                else return Fail(result, "unknown_action");
+                result.cashAfter = store.playerCash;
+            }
+            catch (Exception)
+            {
+                result.ok = false;
+                result.reason = "error";
+            }
+            return result;
+        }
+
+        private static TradeResult Fail(TradeResult result, string reason)
+        {
+            result.ok = false;
+            result.reason = reason;
+            return result;
+        }
+
+        // Items on the negotiation table (the inner counter) with the wanted ownership.
+        private static GameItem FindTableItem(EmporiumEntry entry, string itemId, bool owned, TradeResult result)
+        {
+            var matches = new List<GameItem>();
+            var children = entry.backInvinvElement.children;
+            if (children != null) foreach (var node in children)
+            {
+                var item = node as GameItem;
+                if (item == null || GeneralHelper.IsItemOwned(item) != owned) continue;
+                if (!String.IsNullOrEmpty(itemId) && item.identifier != itemId) continue;
+                matches.Add(item);
+            }
+            if (matches.Count == 0)
+            {
+                // Visitors lay goods on the outer counter; the player drags them onto the table to haggle.
+                Fail(result, OnOuterCounter(entry, itemId, owned) ? "item_on_outer_counter" : "item_not_found");
+                return null;
+            }
+            // Without an id the target must be unambiguous.
+            if (String.IsNullOrEmpty(itemId) && matches.Count > 1) { Fail(result, "item_required"); return null; }
+            return matches[0];
+        }
+
+        private static bool OnOuterCounter(EmporiumEntry entry, string itemId, bool owned)
+        {
+            var outer = entry.frontInvinvElement;
+            if (outer == null || outer.children == null) return false;
+            foreach (var node in outer.children)
+            {
+                var item = node as GameItem;
+                if (item != null && GeneralHelper.IsItemOwned(item) == owned && (String.IsNullOrEmpty(itemId) || item.identifier == itemId)) return true;
+            }
+            return false;
+        }
+
+        private static void Focus(PlayerStore store, GameItem item, TradeResult result)
+        {
+            store.currentNegociatedItem = item;
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.currentNegociatedItem = item;
+            result.itemId = item.identifier;
+            result.itemName = WorldReader.Plain(item.GetDisplayName(true), 60);
+            result.price = OfferOf(item);
+        }
+
+        // The visitor sells; the player pays the tablet price. Same path as the tablet's accept button.
+        private static void Buy(PlayerStore store, EmporiumEntry entry, StoreClient client, TradeCommand command, TradeResult result)
+        {
+            if (client.clientIntent != StoreClient.ClientIntent.SELL && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
+            { Fail(result, "visitor_not_selling"); return; }
+            var item = FindTableItem(entry, command.itemId, false, result);
+            if (item == null) return;
+            Focus(store, item, result);
+            if (result.price.HasValue && result.price.Value > store.playerCash) { Fail(result, "not_enough_cash"); return; }
+            if (!store.CanBuyItemFromTable()) { Fail(result, "cannot_buy"); return; }
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.BuyItem();
+            else store.BuyItemFromTable();
+            if (GeneralHelper.IsItemOwned(item)) result.ok = true;
+            else Fail(result, "not_completed");
+        }
+
+        // The visitor buys the player's item on the table. Same path as the tablet's accept button; a sale that
+        // needs the over-budget confirmation is refused instead of opening the dialog.
+        private static void Sell(PlayerStore store, EmporiumEntry entry, StoreClient client, TradeCommand command, TradeResult result)
+        {
+            if (client.clientIntent != StoreClient.ClientIntent.BUY && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
+            { Fail(result, "visitor_not_buying"); return; }
+            var item = FindTableItem(entry, command.itemId, true, result);
+            if (item == null) return;
+            Focus(store, item, result);
+            if (!store.CanSellItemFromTable(false)) { Fail(result, "visitor_refuses"); return; }
+            var before = store.playerCash;
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.TrySellItem();
+            else store.SellItemFromTable();
+            // The game may stop to re-inspect the item first; then nothing was sold.
+            if (store.playerCash != before || !GeneralHelper.IsItemOwned(item)) result.ok = true;
+            else Fail(result, "not_completed");
+        }
+
+        private static void Dismiss(PlayerStore store, TradeResult result)
+        {
+            if (!store.CanDismissCurrentClient()) { Fail(result, "not_dismissable"); return; }
+            store.TryPlayerDismissCurrentClient(true);
+            result.ok = true;
+        }
+    }
+
     public sealed class ItemSnapshot
     {
         public string id;
@@ -817,6 +1049,8 @@ namespace JingjingWorldBridge
         // "client_offer": the visitor is selling it; "player_offer": the player put it on the table to sell; else null.
         public string role;
         public List<FeatureSnapshot> features;
+        // Counter items only: the price on the negotiation tablet (what the player pays or receives); null elsewhere.
+        public long? offer;
     }
 
     public static class Locations

@@ -2,7 +2,7 @@
 
 面向 Probably Stolen 0.46（游戏版本号 `0.46D`；模组列表比对版本时会去掉末尾字母，所以 manifest 写 `0.46`）。使用游戏内置 `IMod` 加载器，无需修改原版 DLL。每两秒在 Unity 主线程读取一次并原子写入 `%LOCALAPPDATA%\CharacterCompanion\probably-stolen\state.json`（1.2.0 起；与安装位置无关，工坊订阅也能用。1.1 写在游戏 `Mods/JingjingWorldBridge/` 下，浮窗两处都会找，读最近写入的那份）。
 
-读取资金、存档槽、周目 ID，以及玩家拥有的物品名称、标识、数量、库存位置。覆盖主库存、柜台、后仓、展示柜、暗仓、文件区、播放器、自动贩卖设备、雇员库存和外出口袋；递归读取容器内容，排除顾客未成交物品、已售区、垃圾区和查看界面的虚拟物品。同时记录游戏写入对话记录的每句完整台词（柜台与电话，最多保留 40 句，单句截断到 180 字），说话人取自游戏显示的名字，店主自己的台词标为 player。1.3.0 起读取柜台物品的鉴定结果：游戏自己算出的标称成色与实际成色是否一致（ItemFeature 的 fake/real condition，游戏标为隐藏的标称不读），以及报价方是客人（client_offer）还是店主（player_offer）。不读取隐藏估价，也不执行买卖或修改存档。
+以读取为主（1.5.0 的交易指令见下文）。读取资金、存档槽、周目 ID，以及玩家拥有的物品名称、标识、数量、库存位置。覆盖主库存、柜台、后仓、展示柜、暗仓、文件区、播放器、自动贩卖设备、雇员库存和外出口袋；递归读取容器内容，排除顾客未成交物品、已售区、垃圾区和查看界面的虚拟物品。同时记录游戏写入对话记录的每句完整台词（柜台与电话，最多保留 40 句，单句截断到 180 字），说话人取自游戏显示的名字，店主自己的台词标为 player。1.3.0 起读取柜台物品的鉴定结果：游戏自己算出的标称成色与实际成色是否一致（ItemFeature 的 fake/real condition，游戏标为隐藏的标称不读），以及报价方是客人（client_offer）还是店主（player_offer）。不读取隐藏估价，不修改存档。
 
 1.4.0 起新增以下读取，全部只读，任何一项失败只会把该项置空，不影响库存快照：
 
@@ -18,6 +18,17 @@
     - `night_log`：晨报，在游戏清空之前读取。
 
 这些全部通过 Harmony 的后置钩子（议价另加前置钩子）读取，不改变游戏结果。
+
+1.5.0 起新增读取：来客的 `client.intent`（从来客角度：`buy` 来买、`sell` 来卖、`sell_and_buy`，其他意图用游戏枚举名的小写）和 `client.businessComplete`；柜台物品的 `offer`，即谈判平板上显示的价格。
+
+1.5.0 起新增**实验性的交易指令**，默认不会触发。模组每 0.25 秒检查一次 `state.json` 同目录下有没有 `command.json`。只有角色伴侣在启动器里打开“允许鲸鲸直接买卖”后，才会写这个文件。
+
+- 指令格式：`{"id":"…","action":"buy|sell|dismiss","itemId":"可选","issuedAt":毫秒时间戳}`。模组先读取并删除文件，删除成功才执行，所以同一条指令不会执行两次。超过 15 秒的旧指令会被拒绝。
+- `buy`：来客要卖时，买下谈判桌上他的货（内柜台，不含外柜台）。`sell`：来客要买时，把谈判桌上店主的货卖给他。两者都走游戏平板“成交”按钮的同一条路径（`NegociationUIManager.BuyItem` / `TrySellItem`），执行前先过游戏自己的 `CanBuyItemFromTable` / `CanSellItemFromTable(false)` 检查。如果超出来客预算，游戏需要弹窗确认，这种情况直接拒绝，不会打开弹窗。
+- `dismiss`：用游戏自己的 `TryPlayerDismissCurrentClient` 送客，前提是这位来客允许被送走。
+- 不在店里、正在逮捕或枪战、来客生意已做完、现金不够、桌上有多件同类货却没指明 `itemId` 时，一律拒绝。
+- 结果写进 `command-result.json`：`{id, action, itemId, itemName, ok, reason, price, cashBefore, cashAfter, at}`。`reason` 的取值见 `pet/game-actions.mjs` 的 `REASON_LABELS`。
+- 不改存档文件；成交之后由游戏自己存档。
 
 ```powershell
 # Build and install with the existing .NET Framework compiler and game assemblies.

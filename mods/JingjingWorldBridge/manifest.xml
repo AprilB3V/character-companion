@@ -3,8 +3,8 @@
     <ID>jingjing.world-bridge</ID>
     <Name>Jingjing World Bridge</Name>
     <Author>AprilB3V</Author>
-    <ModVersion>1.4.0</ModVersion>
-    <Description>Read-only cash, inventory, location, health, difficulty, scavenging and bargain snapshots for Jingjing / CharacterLife. Writes state.json to %LOCALAPPDATA%\CharacterCompanion\probably-stolen every two seconds for the Character Companion desktop app. Does not trade or modify saves.</Description>
+    <ModVersion>1.5.0</ModVersion>
+    <Description>Cash, inventory, location, health, difficulty, scavenging and bargain snapshots for Jingjing / CharacterLife. Writes state.json to %LOCALAPPDATA%\CharacterCompanion\probably-stolen every two seconds for the Character Companion desktop app. Experimental and off by default: when the companion's experimental trading switch is on, it can accept a deal or dismiss the visitor through the game's own accept path (command.json in the same folder). Never edits saves.</Description>
     <GameVersions><Version>0.46</Version></GameVersions>
     <Prerequisites />
     <Assemblies><Assembly>JingjingWorldBridge.dll</Assembly></Assemblies>
