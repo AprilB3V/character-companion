@@ -88,7 +88,7 @@ async function inventory(directory, prefix = '') {
 
 await mkdir(outputDir, { recursive: true });
 console.log('Snapshotting committed application sources.');
-const rootSnapshot = await snapshot('.', 'companion', ['pet', 'tools/portable.cmd', 'tools/portable-setup.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
+const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'worlds', 'tools/portable.cmd', 'tools/portable-setup.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
 const cohostSnapshot = await snapshot(COHOST, 'cohost', ['examples', 'package.json']);
 const expectedCohost = git(ROOT, ['rev-parse', 'HEAD:' + COHOST]);
 if (cohostSnapshot.commit !== expectedCohost) throw new Error('VideoCohost differs from the pinned revision.');
@@ -99,7 +99,7 @@ if (coreSnapshot.commit !== expectedCore) throw new Error('CharacterLife differs
 await mkdir(packageDir, { recursive: true });
 const petFiles = (await readdir(join(archiveDir, 'companion', 'pet'))).filter(name => /\.(?:mjs|html)$/.test(name));
 for (const name of petFiles) await copy('pet/' + name);
-for (const path of ['pet/shell', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
+for (const path of ['pet/shell', 'pet/launcher', 'characters/jingjing/character.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
 await copy('tools/portable.cmd', 'CharacterCompanion.cmd');
 await writeFile(join(packageDir, 'Configure.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" setup\r\n');
 await writeFile(join(packageDir, 'Stop.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" stop\r\n');

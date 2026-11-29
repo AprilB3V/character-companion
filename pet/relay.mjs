@@ -12,7 +12,8 @@ import { dirname, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { ConversationStore } from './history-store.mjs'
 import { randomUUID } from 'node:crypto'
-import { GameWorldBridge, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
+import { GameWorldBridge, DEFAULT_GAME_STATE_PATH, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
+import { ACTIONS as GAME_ACTION_NAMES, AutoTrader, GameCommandChannel, REASON_LABELS, decideWithModel, gameActionsEnabled } from './game-actions.mjs'
 import { readNativeReply } from './native-stream.mjs'
 import { normalizeMicSettings } from './voice-input.mjs'
 import { servePresentation } from './presentation-http.mjs'
@@ -110,10 +111,37 @@ function sendJson(res, status, payload) {
     res.end(JSON.stringify(payload))
 }
 
+// Experimental trading (world setting "实验性功能"): commands go through the reader mod's command channel.
+// The mod always writes next to %LOCALAPPDATA%\CharacterCompanion\probably-stolen\state.json.
+const tradeModel = { baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com', apiKey: process.env.DEEPSEEK_API_KEY ?? '', model: modelStatus.model ?? '' }
+const autoTrader = gameActionsEnabled() ? new AutoTrader({
+    channel: new GameCommandChannel({ dir: dirname(process.env.JINGJING_GAME_STATE_PATH ?? DEFAULT_GAME_STATE_PATH) }),
+    // Only a real model judges deals; demo mode keeps the manual test command.
+    decide: modelStatus.mode === 'model' ? deal => decideWithModel(deal, tradeModel) : async () => ({ action: 'pass', reason: '演示模式不自动成交' }),
+    log: entry => logEvent(entry),
+}) : null
+
+async function handleGameAction(req, res) {
+    if (!autoTrader) return sendJson(res, 403, { error: '实验性买卖未开启：在启动器的世界设置里打开后重新进入世界。' })
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return sendJson(res, 415, { error: '需要 JSON。' })
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const input = (() => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return null } })()
+    const action = input?.action
+    const itemId = typeof input?.itemId === 'string' && input.itemId.length <= 80 ? input.itemId : null
+    if (!GAME_ACTION_NAMES.includes(action)) return sendJson(res, 400, { error: `action 只能是 ${GAME_ACTION_NAMES.join(' / ')}。` })
+    const entry = await autoTrader.manual(action, itemId)
+    return sendJson(res, entry.ok ? 200 : 409, { ...entry, message: entry.ok ? '已执行' : (REASON_LABELS[entry.reason] ?? entry.reason) })
+}
+
 async function handleLocalApi(req, res, path) {
     if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
         return sendJson(res, 403, { error: '请从本机浮窗使用此接口。' })
     }
+    if (req.method === 'GET' && path === '/api/game/trades') {
+        return sendJson(res, 200, autoTrader ? { ...autoTrader.status(), auto: modelStatus.mode === 'model' } : { enabled: false, recent: [] })
+    }
+    if (req.method === 'POST' && path === '/api/game/action') return handleGameAction(req, res)
     if (req.method === 'GET' && path === '/api/microphone/settings') {
         const settings = await readFile(MIC_SETTINGS_PATH, 'utf8').then(JSON.parse).catch(() => ({}))
         return sendJson(res, 200, normalizeMicSettings(settings))
@@ -138,6 +166,7 @@ async function handleLocalApi(req, res, path) {
             cl: clResult.status === 'fulfilled' ? clResult.value : { connected: false },
             asr: asrResult.status === 'fulfilled' ? asrResult.value : { ready: false },
             game: gameBridge.status(),
+            gameActions: Boolean(autoTrader),
             model: modelStatus,
         })
     }
@@ -766,7 +795,9 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`  转发到 CL：          ${UPSTREAM.origin}`)
 })
 
-const gameTimer = setInterval(() => { void gameBridge.poll().catch(() => {}) }, 2000)
+const gameTimer = setInterval(() => {
+    void gameBridge.poll().catch(() => {}).then(() => autoTrader?.observe(gameBridge.snapshot())).catch(() => {})
+}, 2000)
 gameTimer.unref()
 if (WORLD_TOKEN) void gameBridge.poll().catch(() => {})
 proactiveRunner?.start()

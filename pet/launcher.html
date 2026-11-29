@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸鲸 · 启动器</title>
+<style>
+    /* CL paper-lab style; tokens copied from CL/design/tokens.css */
+    :root {
+        --cl-paper: #fbf4e4; --cl-paper-dot: #e3d6b8; --cl-card: #fffef8; --cl-rule: #e3d5b8;
+        --cl-ink: #2b2d42; --cl-ink-soft: #5c5f78; --cl-tag: #9a917c;
+        --cl-orange: #f28c38; --cl-action: #e9781f; --cl-tape: #ffd23f; --cl-sky: #8cd3f5; --cl-mint: #b7e4c7;
+        --cl-glass: #ddf2fb; --cl-glass-grid: #bfe3f3;
+        --cl-ok: #2f9e6a; --cl-warn: #e0a019; --cl-danger: #d64545;
+        --cl-line-w: 2.5px; --cl-radius: 14px; --cl-shadow: 4px 4px 0 var(--cl-ink);
+        --cl-font: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+        --cl-font-hand: "LXGW WenKai", KaiTi, "Microsoft YaHei", sans-serif;
+        --cl-font-mono: Consolas, ui-monospace, "Microsoft YaHei", monospace;
+        color-scheme: light;
+        font-family: var(--cl-font);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+        margin: 0; color: var(--cl-ink); font-size: 15px; line-height: 1.6;
+        background-color: var(--cl-paper);
+        background-image: radial-gradient(var(--cl-paper-dot) 2px, transparent 2px);
+        background-size: 26px 26px;
+        display: flex; flex-direction: column;
+    }
+    main { flex: 1; width: 100%; max-width: 920px; margin: 0 auto; padding: 28px 24px 16px; }
+    .view { display: none; }
+    .view.active { display: block; }
+    h1 { font-size: 30px; margin: 0; display: inline-block; background: linear-gradient(transparent 58%, var(--cl-tape) 58%, var(--cl-tape) 92%, transparent 92%); padding: 0 6px; }
+    h2 { font-size: 22px; margin: 0; display: inline-block; background: linear-gradient(transparent 60%, var(--cl-tape) 60%, var(--cl-tape) 92%, transparent 92%); padding: 0 4px; }
+    .sub { color: var(--cl-ink-soft); margin: 6px 0 0; font-family: var(--cl-font-hand); font-size: 17px; }
+    .crumbs { font-family: var(--cl-font-mono); color: var(--cl-tag); font-size: 13px; margin-bottom: 6px; }
+    .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+
+    button.btn {
+        border: 2px solid var(--cl-ink); border-radius: 10px; padding: 8px 18px; font: inherit; font-weight: 600;
+        cursor: pointer; background: var(--cl-card); color: var(--cl-ink); box-shadow: 3px 3px 0 var(--cl-ink);
+        transition: transform .08s, box-shadow .08s;
+    }
+    button.btn:hover:not(:disabled) { background: #fff6d6; }
+    button.btn:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--cl-ink); }
+    button.primary { background: var(--cl-orange); color: #fff; }
+    button.primary:hover:not(:disabled) { background: var(--cl-action); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid var(--cl-sky); outline-offset: 2px; }
+    .link { background: none; border: none; color: var(--cl-ink-soft); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
+
+    /* main menu */
+    #home { text-align: center; padding-top: 4vh; }
+    #home .title { margin-bottom: 30px; }
+    .menu { display: grid; gap: 16px; width: min(420px, 100%); margin: 0 auto; }
+    .menu .btn { font-size: 18px; padding: 12px 20px; }
+    .continue { display: flex; align-items: center; gap: 14px; text-align: left; padding: 12px 18px !important; }
+    .continue img { width: 56px; height: 56px; object-fit: contain; border-radius: 10px; background: var(--cl-glass); border: 2px solid var(--cl-ink); }
+    .continue .meta { display: flex; flex-direction: column; line-height: 1.35; }
+    .continue .meta small { font-weight: 400; font-size: 13px; opacity: .92; }
+    .menu-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+    /* cards */
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 20px; }
+    .card {
+        position: relative; text-align: left; font: inherit; color: inherit; cursor: pointer;
+        background: var(--cl-card); border: var(--cl-line-w) solid var(--cl-ink); border-radius: var(--cl-radius);
+        box-shadow: var(--cl-shadow); padding: 16px 18px; transition: transform .08s, box-shadow .08s;
+    }
+    .card:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--cl-ink); }
+    .card.selected { outline: 4px solid var(--cl-orange); outline-offset: 2px; }
+    .card.selected::before {
+        content: "已选"; position: absolute; top: -12px; left: 18px; padding: 0 10px;
+        background: var(--cl-tape); border: 2px solid var(--cl-ink); border-radius: 4px; font-size: 13px; font-weight: 700; transform: rotate(-3deg);
+    }
+    .card.disabled { opacity: .6; cursor: not-allowed; }
+    .card h3 { margin: 0 0 4px; font-size: 18px; }
+    .card p { margin: 0; color: var(--cl-ink-soft); font-size: 14px; }
+    /* characters belong to the sandbox (bot) world: light-blue glass with a grid */
+    .portrait {
+        height: 170px; border: 2px solid var(--cl-ink); border-radius: 10px; margin-bottom: 12px;
+        background-color: var(--cl-glass);
+        background-image: linear-gradient(var(--cl-glass-grid) 1px, transparent 1px), linear-gradient(90deg, var(--cl-glass-grid) 1px, transparent 1px);
+        background-size: 16px 16px; display: grid; place-items: center; overflow: hidden;
+    }
+    .portrait img { width: 100%; height: 100%; object-fit: contain; }
+    .card.add { display: grid; place-items: center; min-height: 260px; border-style: dashed; box-shadow: none; color: var(--cl-tag); }
+    .card.add:hover { transform: none; }
+    .tag { display: inline-block; font-family: var(--cl-font-mono); font-size: 12px; padding: 0 8px; border: 1.5px solid var(--cl-ink); border-radius: 999px; background: var(--cl-sky); margin-bottom: 8px; }
+    .checks { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13.5px; }
+    .checks li::before { display: inline-block; width: 1.4em; font-weight: 700; }
+    .checks .ok::before { content: "✔"; color: var(--cl-ok); }
+    .checks .soft::before { content: "!"; color: var(--cl-warn); }
+    .checks .bad::before { content: "✖"; color: var(--cl-danger); }
+    .checks button { margin-left: 6px; font-size: 13px; }
+
+    /* per-world settings, below the world cards */
+    .settings-panel { margin-top: 24px; background: var(--cl-card); border: var(--cl-line-w) solid var(--cl-ink); border-radius: var(--cl-radius); box-shadow: var(--cl-shadow); padding: 14px 18px 10px; }
+    .settings-panel h3 { margin: 0 0 4px; font-size: 17px; }
+    .setting { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 2px dashed var(--cl-rule); cursor: pointer; }
+    .settings-panel h3 + .setting { border-top: none; }
+    .setting input { width: 20px; height: 20px; margin: 3px 0 0; accent-color: var(--cl-orange); flex: none; cursor: pointer; }
+    .setting .body { display: flex; flex-direction: column; gap: 2px; }
+    .setting .name { font-weight: 700; }
+    .setting small { color: var(--cl-ink-soft); font-size: 13.5px; }
+    .setting .warn { color: #9a5b00; }
+    .exp { display: inline-block; font-size: 12px; font-weight: 700; padding: 0 8px; margin-left: 6px; border: 1.5px solid var(--cl-ink); border-radius: 4px; background: var(--cl-tape); transform: rotate(-2deg); }
+
+    .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 24px; }
+    .notice { border: 2px solid var(--cl-ink); border-radius: 10px; padding: 9px 12px; margin: 0 0 16px; font-size: 14px; }
+    .notice.warn { background: #fff1c2; }
+    .notice.ok { background: #e3f5ea; }
+    .notice.bad { background: #ffe1dc; }
+    pre { white-space: pre-wrap; word-break: break-all; background: #fff; border: 2px dashed var(--cl-rule); padding: 10px; border-radius: 10px; font: 12.5px/1.5 var(--cl-font-mono); max-height: 160px; overflow: auto; margin: 8px 0 0; }
+
+    /* entering overlay */
+    #busy { position: fixed; inset: 0; background: rgba(251, 244, 228, .86); display: none; place-items: center; z-index: 10; }
+    #busy.show { display: grid; }
+    #busy .box { background: var(--cl-card); border: var(--cl-line-w) solid var(--cl-ink); border-radius: var(--cl-radius); box-shadow: var(--cl-shadow); padding: 22px 30px; text-align: center; min-width: 300px; }
+    #busy .hand { font-family: var(--cl-font-hand); font-size: 18px; }
+    .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
+    @keyframes dots { 0% { content: ""; } 25% { content: "·"; } 50% { content: "··"; } 75% { content: "···"; } }
+
+    footer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 10px 16px 14px; font-size: 13px; color: var(--cl-ink-soft); }
+    .pill { padding: 1px 12px; border-radius: 999px; border: 2px solid var(--cl-ink); background: var(--cl-card); }
+    .pill.ok { background: var(--cl-mint); }
+    .pill.bad { background: #ffc9c0; }
+    kbd { font-family: var(--cl-font-mono); font-size: 12px; border: 1.5px solid var(--cl-ink-soft); border-radius: 4px; padding: 0 4px; background: var(--cl-card); }
+</style>
+</head>
+<body>
+<main>
+    <section id="home" class="view active" aria-labelledby="homeTitle">
+        <div class="title">
+            <h1 id="homeTitle">CharacterLife · 角色伴侣</h1>
+            <p class="sub">选一个角色，带 TA 去一个世界。</p>
+        </div>
+        <div id="homeNotice"></div>
+        <div class="menu">
+            <button class="btn primary continue" id="continueBtn" hidden>
+                <img id="continueImg" alt="">
+                <span class="meta"><span id="continueTitle">继续</span><small id="continueSub"></small></span>
+            </button>
+            <button class="btn" id="leaveBtn" hidden>离开当前世界</button>
+            <button class="btn" id="startBtn">开始 · 选角色</button>
+            <div class="menu-row">
+                <button class="btn" id="worldsBtn">世界一览</button>
+                <button class="btn" id="settingsBtn">模型设置</button>
+            </div>
+            <button class="btn" id="quitBtn">退出启动器</button>
+        </div>
+    </section>
+
+    <section id="characters" class="view" aria-labelledby="charTitle">
+        <div class="head">
+            <div>
+                <div class="crumbs">主界面 / 角色</div>
+                <h2 id="charTitle">选择角色</h2>
+                <p class="sub">单击选中，双击直接去选世界。</p>
+            </div>
+        </div>
+        <div class="grid" id="charGrid"></div>
+        <div class="bar">
+            <button class="btn" data-back>← 返回 <kbd>Esc</kbd></button>
+            <button class="btn primary" id="toWorldsBtn" disabled>下一步：选世界 →</button>
+        </div>
+    </section>
+
+    <section id="worlds" class="view" aria-labelledby="worldTitle">
+        <div class="head">
+            <div>
+                <div class="crumbs" id="worldCrumbs">主界面 / 角色 / 世界</div>
+                <h2 id="worldTitle">选择世界</h2>
+                <p class="sub" id="worldSub">单击选中，双击进入。</p>
+            </div>
+        </div>
+        <div id="worldNotice"></div>
+        <div class="grid" id="worldGrid"></div>
+        <div id="worldSettings"></div>
+        <div class="bar">
+            <button class="btn" data-back>← 返回 <kbd>Esc</kbd></button>
+            <button class="btn primary" id="enterBtn" disabled>进入世界 <kbd style="color:#fff;border-color:#fff;background:transparent">Enter</kbd></button>
+        </div>
+    </section>
+</main>
+
+<footer id="status" aria-live="polite"></footer>
+
+<div id="busy" role="status" aria-live="assertive">
+    <div class="box"><div class="hand" id="busyText">正在进入<span class="dots"></span></div><p class="sub" style="font-size:14px">首次启动可能要半分钟。</p></div>
+</div>
+
+<script>
+const PAGE_SESSION = '__SESSION_TOKEN__';
+const $ = id => document.getElementById(id);
+const state = { catalog: null, view: 'home', characterId: null, worldId: null, browseOnly: false };
+
+async function api(path, body) {
+    const options = body === undefined
+        ? { headers: { 'X-Launcher-Token': PAGE_SESSION } }
+        : { method: 'POST', headers: { 'X-Launcher-Token': PAGE_SESSION, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const response = await fetch(path, options);
+    const data = await response.json().catch(() => ({ ok: false, message: `HTTP ${response.status}` }));
+    if (!response.ok && data.ok === undefined) data.ok = false;
+    return data;
+}
+
+const portraitUrl = id => `/portrait/${encodeURIComponent(id)}?t=${PAGE_SESSION}`;
+const character = id => state.catalog?.characters.find(item => item.id === id);
+const world = id => state.catalog?.worlds.find(item => item.id === id);
+const allows = (w, cid) => w.characters.includes('*') || w.characters.includes(cid);
+
+function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+        if (key === 'class') node.className = value;
+        else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+        else if (value !== false && value != null) node.setAttribute(key, value === true ? '' : value);
+    }
+    for (const child of children.flat()) if (child != null) node.append(child);
+    return node;
+}
+
+function notice(target, kind, text, output) {
+    target.replaceChildren(text ? el('div', { class: `notice ${kind}` }, text, output ? el('pre', {}, output) : null) : '');
+}
+
+function show(view) {
+    state.view = view;
+    for (const section of document.querySelectorAll('.view')) section.classList.toggle('active', section.id === view);
+    render();
+    const focusTarget = { home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'), characters: document.querySelector('#charGrid .card'), worlds: document.querySelector('#worldGrid .card') }[view];
+    focusTarget?.focus();
+}
+
+function back() {
+    if (state.view === 'worlds' && !state.browseOnly) show('characters');
+    else show('home');
+}
+
+function renderHome() {
+    const { session } = state.catalog;
+    const pair = session.active ?? session.last;
+    const c = pair && character(pair.characterId);
+    const w = pair && world(pair.worldId);
+    const btn = $('continueBtn');
+    btn.hidden = !(c && w);
+    if (c && w) {
+        const running = Boolean(session.active);
+        $('continueImg').src = portraitUrl(c.id);
+        $('continueTitle').textContent = running ? `回到：${c.name}` : `继续：${c.name}`;
+        const pending = running && w.settings?.some(setting => setting.pending);
+        $('continueSub').textContent = running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`;
+        btn.disabled = !running && !w.canEnter;
+        btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
+    }
+    $('leaveBtn').hidden = !session.running;
+    $('leaveBtn').textContent = session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的鲸鲸';
+}
+
+function renderCharacters() {
+    const grid = $('charGrid');
+    grid.replaceChildren(...state.catalog.characters.map(c => el('button', {
+        class: `card${state.characterId === c.id ? ' selected' : ''}${c.available ? '' : ' disabled'}`,
+        'aria-pressed': String(state.characterId === c.id),
+        disabled: !c.available,
+        onclick: () => { state.characterId = c.id; render(); },
+        ondblclick: () => { state.characterId = c.id; toWorlds(); },
+    }, el('div', { class: 'portrait' }, el('img', { src: portraitUrl(c.id), alt: c.name })),
+        el('h3', {}, c.name), el('p', {}, c.available ? c.tagline : '内核暂只支持鲸鲸'))),
+    el('div', { class: 'card add', title: '下一期开放：从人设模板新建角色' }, el('div', {}, '＋ 新建角色', el('br'), el('small', {}, '即将开放'))));
+    $('toWorldsBtn').disabled = !character(state.characterId)?.available;
+}
+
+function checkItem(check) {
+    const cls = check.ok ? 'ok' : check.level === 'soft' ? 'soft' : 'bad';
+    const fix = check.fix === 'settings' ? el('button', { class: 'link', onclick: event => { event.stopPropagation(); openSettings(); } }, '去设置')
+        : check.fix === 'reader' ? el('button', { class: 'link', onclick: event => { event.stopPropagation(); api('/api/open-reader', {}); } }, '订阅模组')
+        : null;
+    return el('li', { class: cls }, check.label, fix);
+}
+
+function renderWorlds() {
+    const c = character(state.characterId);
+    $('worldCrumbs').textContent = state.browseOnly ? '主界面 / 世界' : `主界面 / 角色：${c?.name ?? ''} / 世界`;
+    $('worldTitle').textContent = state.browseOnly ? '世界一览' : `带${c?.name ?? ''}去哪？`;
+    $('worldSub').textContent = state.browseOnly ? '这里只看世界和准备情况；要进入请从「开始」选角色。' : '单击选中，双击进入。';
+    const active = state.catalog.session.active;
+    $('worldGrid').replaceChildren(...state.catalog.worlds.map(w => {
+        const usable = state.browseOnly || (c && allows(w, c.id));
+        const here = active && active.worldId === w.id && active.characterId === c?.id;
+        return el('button', {
+            class: `card${!state.browseOnly && state.worldId === w.id ? ' selected' : ''}${usable ? '' : ' disabled'}`,
+            'aria-pressed': String(state.worldId === w.id),
+            disabled: !usable,
+            onclick: () => { if (!state.browseOnly) { state.worldId = w.id; render(); } },
+            ondblclick: () => { if (!state.browseOnly && w.canEnter) { state.worldId = w.id; enter(); } },
+        }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : '桌面'),
+            el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.summary),
+            el('ul', { class: 'checks' }, w.checks.map(checkItem)));
+    }));
+    renderWorldSettings();
+    const w = world(state.worldId);
+    $('enterBtn').hidden = state.browseOnly;
+    $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter);
+}
+
+function settingRow(w, setting) {
+    const box = el('input', { type: 'checkbox', id: `set-${w.id}-${setting.id}` });
+    box.checked = setting.value;
+    box.addEventListener('change', async () => {
+        box.disabled = true;
+        const result = await api('/api/world-setting', { worldId: w.id, settingId: setting.id, value: box.checked });
+        notice($('worldNotice'), result.ok ? 'ok' : 'bad', result.message);
+        await refresh();
+    });
+    return el('label', { class: 'setting', for: box.id }, box, el('span', { class: 'body' },
+        el('span', { class: 'name' }, setting.label, setting.experimental ? el('span', { class: 'exp' }, '实验性功能') : null),
+        setting.description ? el('small', {}, setting.description) : null,
+        setting.experimental ? el('small', { class: 'warn' }, '可能买错或卖亏，建议先在不要紧的存档里试。') : null,
+        setting.pending ? el('small', { class: 'warn' }, '运行中的世界还在用旧设置：点「进入世界」或主界面的「回到」后生效。') : null));
+}
+
+function renderWorldSettings() {
+    const panels = state.catalog.worlds.filter(w => w.settings?.length).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
+        el('h3', {}, `「${w.name}」设置`), w.settings.map(setting => settingRow(w, setting))));
+    $('worldSettings').replaceChildren(...panels);
+}
+
+function renderStatus() {
+    const { session, problems } = state.catalog;
+    const model = state.catalog.worlds.flatMap(w => w.checks).find(check => check.id === 'model-config');
+    const pills = [
+        el('span', { class: `pill ${model?.ok ? 'ok' : 'bad'}` }, model?.label ?? '模型'),
+        el('span', { class: `pill ${session.running ? 'ok' : ''}` }, session.running ? '鲸鲸运行中' : '鲸鲸未运行'),
+    ];
+    if (session.ports && session.ports.relay !== 8790) pills.push(el('span', { class: 'pill', title: '默认端口被其他程序占用，已自动换用' }, `端口 ${session.ports.relay}`));
+    if (problems) pills.push(el('span', { class: 'pill bad' }, `${problems} 个清单文件无效`));
+    pills.push(el('button', { class: 'link', onclick: () => api('/api/open-logs', {}) }, '日志目录'));
+    $('status').replaceChildren(...pills);
+}
+
+function render() {
+    if (!state.catalog) return;
+    renderHome();
+    if (state.view === 'characters') renderCharacters();
+    if (state.view === 'worlds') renderWorlds();
+    renderStatus();
+}
+
+async function refresh() {
+    const data = await api('/api/catalog');
+    if (data.ok === false) return notice($('homeNotice'), 'bad', data.message);
+    state.catalog = data;
+    if (!state.characterId) state.characterId = (data.session.active ?? data.session.last)?.characterId ?? data.characters.find(c => c.available)?.id ?? null;
+    if (!state.worldId) state.worldId = (data.session.active ?? data.session.last)?.worldId ?? null;
+    render();
+}
+
+function toWorlds() {
+    if (!character(state.characterId)?.available) return;
+    state.browseOnly = false;
+    notice($('worldNotice'), '', '');
+    show('worlds');
+}
+
+async function run(label, path, body, target) {
+    $('busyText').firstChild.textContent = label;
+    $('busy').classList.add('show');
+    try {
+        const result = await api(path, body);
+        await refresh();
+        notice(target, result.ok ? 'ok' : 'bad', result.message, result.ok ? null : result.output);
+        return result;
+    } finally {
+        $('busy').classList.remove('show');
+    }
+}
+
+async function enter(characterId = state.characterId, worldId = state.worldId) {
+    const w = world(worldId);
+    const result = await run(`正在进入「${w?.name ?? ''}」`, '/api/enter', { characterId, worldId }, state.view === 'worlds' ? $('worldNotice') : $('homeNotice'));
+    if (result.ok && state.view === 'worlds') {
+        notice($('homeNotice'), 'ok', result.message);
+        show('home');
+    }
+}
+
+function openSettings() {
+    api('/api/open-settings', {});
+    notice($('homeNotice'), 'warn', '设置页已在浏览器中打开；保存后回到这里，状态会自动刷新。');
+}
+
+$('continueBtn').addEventListener('click', () => {
+    const pair = state.catalog.session.active ?? state.catalog.session.last;
+    if (pair) enter(pair.characterId, pair.worldId);
+});
+$('leaveBtn').addEventListener('click', () => run('正在离开', '/api/leave', {}, $('homeNotice')));
+$('startBtn').addEventListener('click', () => show('characters'));
+$('worldsBtn').addEventListener('click', () => { state.browseOnly = true; show('worlds'); });
+$('settingsBtn').addEventListener('click', openSettings);
+$('quitBtn').addEventListener('click', async () => { await api('/api/close', {}); window.close(); document.body.replaceChildren(el('main', {}, el('p', { class: 'sub' }, '启动器已关闭，可以关掉这个页面。'))); });
+$('toWorldsBtn').addEventListener('click', toWorlds);
+$('enterBtn').addEventListener('click', () => enter());
+for (const button of document.querySelectorAll('[data-back]')) button.addEventListener('click', back);
+
+document.addEventListener('keydown', event => {
+    if ($('busy').classList.contains('show')) return;
+    if (event.key === 'Escape' && state.view !== 'home') { event.preventDefault(); back(); }
+    // Enter confirms the current selection; on a focused card it also selects that card first.
+    // preventDefault stops the native click from landing on the card that receives focus next.
+    if (event.key === 'Enter' && (event.target === document.body || event.target.classList?.contains('card'))) {
+        event.preventDefault();
+        event.target.classList?.contains('card') && event.target.click();
+        if (state.view === 'characters' && !$('toWorldsBtn').disabled) toWorlds();
+        else if (state.view === 'worlds' && !$('enterBtn').disabled && !$('enterBtn').hidden) enter();
+    }
+});
+
+// Keep the server alive while the page is open, and pick up settings saved in the other page.
+setInterval(() => api('/api/heartbeat', {}), 30_000);
+window.addEventListener('focus', refresh);
+setInterval(() => { if (document.visibilityState === 'visible' && !$('busy').classList.contains('show')) refresh(); }, 8_000);
+refresh();
+</script>
+</body>
+</html>
