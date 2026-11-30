@@ -1,0 +1,21 @@
+{
+    "schema": 1,
+    "id": "probably-stolen",
+    "name": "深空当铺陪玩",
+    "kind": "game-companion",
+    "summary": "陪你玩《Probably Stolen》：看账本、库存和来客，该提醒时提醒。",
+    "characters": ["jingjing"],
+    "requires": ["model-config", "overlay-window", "game-reader"],
+    "env": {},
+    "settings": [
+        {
+            "id": "game-actions",
+            "type": "toggle",
+            "label": "允许鲸鲸直接买卖",
+            "description": "谈判桌上只有一件货时，鲸鲸用模型判断要不要按平板价格成交，并直接操作游戏。需要读取模组 1.5.0 以上。",
+            "experimental": true,
+            "default": false,
+            "env": "JINGJING_GAME_ACTIONS"
+        }
+    ]
+}

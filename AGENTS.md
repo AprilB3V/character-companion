@@ -4,7 +4,7 @@
 
 For the public portable release, run
 `cmd /d /c install.cmd --portable --non-interactive`.
-This requires the published `v0.1.0-rc.3` release assets. It downloads the
+This requires the published `v0.1.0-rc.4` release assets. It downloads the
 Windows x64 package, verifies SHA-256 and the installed file manifest, then
 creates local configuration. Git, Node.js and private submodule access are
 unnecessary for the portable release. If the release is still a draft,
@@ -25,7 +25,9 @@ Do not ask for model credentials in chat or inspect the contents of local
 credential files. Installed startup requires model configuration: point the
 user to `Configure.cmd` (portable) or `node pet\config-app.mjs` (source), a
 local settings page where they enter and test the model settings themselves.
-`CharacterCompanion.cmd` also opens it when the configuration is incomplete. Explicit
+`CharacterCompanion.cmd` with no arguments opens the launcher (main menu, characters,
+worlds), which links to the settings page when the configuration is incomplete;
+`CharacterCompanion.cmd start` keeps the direct start. See [Launcher](docs/launcher.md). Explicit
 `CharacterCompanion.cmd -Demo` enables offline fixed responses and labels the
 window as a demo. Treat demo success separately from live model verification.
 

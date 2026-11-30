@@ -1,0 +1,9 @@
+{
+    "schema": 1,
+    "id": "jingjing",
+    "name": "鲸鲸",
+    "tagline": "在不同游戏之间洄游的 AI 鲸，嘴上不饶人的搭档。",
+    "portrait": "pet/assets/jingjing/neutral_closed.png",
+    "kernelCharacterId": "jingjing",
+    "memoryScope": "character"
+}

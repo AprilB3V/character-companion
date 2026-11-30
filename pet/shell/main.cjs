@@ -194,7 +194,8 @@ function menuTemplate() {
         { label: `鼠标穿透\t${SHORTCUT_CLICK_THROUGH}`, type: 'checkbox', checked: state.clickThrough, click: item => setClickThrough(item.checked) },
         { label: '面板背景', submenu: alphaItems },
         { type: 'separator' },
-        { label: '模型 / API 设置…', click: openSettingsPage },
+        { label: '返回主界面…', click: () => openLocalPage('launcher-app.mjs') },
+        { label: '模型 / API 设置…', click: () => openLocalPage('config-app.mjs') },
         { label: '重置位置', click: resetPosition },
         { label: '重新加载', click: () => win.loadURL(overlayUrl()) },
         { type: 'separator' },
@@ -202,14 +203,14 @@ function menuTemplate() {
     ];
 }
 
-// The settings page is a separate local Node server; node comes from PATH (the portable launcher adds its runtime).
-function openSettingsPage() {
+// The launcher and settings pages are separate local Node servers; node comes from PATH (the portable launcher adds its runtime).
+function openLocalPage(script) {
     try {
-        const child = spawn('node', [path.join(OVERLAY_DIR, 'config-app.mjs')], { cwd: OVERLAY_DIR, detached: true, stdio: 'ignore', windowsHide: true });
-        child.on('error', error => console.error('Cannot open settings page:', error.message));
+        const child = spawn('node', [path.join(OVERLAY_DIR, script)], { cwd: OVERLAY_DIR, detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', error => console.error(`Cannot open ${script}:`, error.message));
         child.unref();
     } catch (error) {
-        console.error('Cannot open settings page:', error.message);
+        console.error(`Cannot open ${script}:`, error.message);
     }
 }
 

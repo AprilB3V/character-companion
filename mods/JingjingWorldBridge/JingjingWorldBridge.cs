@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using UnityEngine;
@@ -38,10 +39,12 @@ namespace JingjingWorldBridge
     public sealed class SnapshotWriter : MonoBehaviour
     {
         private const float SAMPLE_INTERVAL_SECONDS = 2f;
+        private const float COMMAND_INTERVAL_SECONDS = 0.25f;
         private const int MAX_ITEMS = 1000;
         private const int MAX_NODES = 20000;
         private readonly string sessionId = Guid.NewGuid().ToString("N");
         private float nextSample;
+        private float nextCommand;
         private float nextLog;
         private string statePath;
 
@@ -52,6 +55,12 @@ namespace JingjingWorldBridge
 
         private void Update()
         {
+            if (Time.realtimeSinceStartup >= nextCommand)
+            {
+                nextCommand = Time.realtimeSinceStartup + COMMAND_INTERVAL_SECONDS;
+                // Experimental trade commands: only present when the companion's experimental switch is on.
+                try { CommandChannel.Poll(Path.GetDirectoryName(statePath)); } catch { }
+            }
             if (Time.realtimeSinceStartup < nextSample) return;
             nextSample = Time.realtimeSinceStartup + SAMPLE_INTERVAL_SECONDS;
             try
@@ -128,9 +137,17 @@ namespace JingjingWorldBridge
                 ? store.currentClientInstance.GetClientBlueprint() : null;
             if (client != null)
             {
+                var visit = ClientVisits.Observe(store, store.currentClientInstance);
                 snapshot.client = new ClientSnapshot { id = client.identifier, name = client.displayName,
-                    faction = client.clientFaction, isSecurity = client.isSecurity };
+                    faction = client.clientFaction, isSecurity = client.isSecurity,
+                    visit = visit, visitKey = TradeCommands.VisitKey(store, visit),
+                    intent = TradeCommands.IntentName(client), businessComplete = client.isBusinessComplete };
             }
+            // Optional context: each part fails alone, so a game update can never blank the inventory.
+            snapshot.scene = WorldReader.Scene(store);
+            snapshot.health = WorldReader.Health(store);
+            snapshot.difficulty = WorldReader.ReadDifficulty(store);
+            snapshot.scavLeft = WorldReader.ScavLeft();
             snapshot.events.AddRange(ReaderJournal.events);
             snapshot.eventSequence = ReaderJournal.lastSequence;
             DialogueJournal.Bind(store);
@@ -146,7 +163,7 @@ namespace JingjingWorldBridge
         }
 
         private static void Collect(GraphNodeStorage root, string location, HashSet<GraphNodeStorage> visited,
-            Dictionary<string, ItemSnapshot> items)
+            Dictionary<string, ItemSnapshot> items, bool directlyOnTable = false)
         {
             if (root == null || !visited.Add(root)) return;
             if (visited.Count > MAX_NODES) throw new InvalidOperationException("Inventory graph exceeds limit");
@@ -159,16 +176,20 @@ namespace JingjingWorldBridge
                 var id = String.IsNullOrEmpty(item.identifier) ? "unknown" : item.identifier;
                 var name = item.GetDisplayName(true);
                 var features = Appraisal.Read(item);
-                var key = location + "\n" + id + "\n" + name + "\n" + owned + "\n" + Appraisal.Signature(features);
+                // Counter items carry the price shown on the negotiation tablet; same items at different prices stay apart.
+                var offer = Locations.IsCounter(location) ? TradeCommands.OfferOf(item) : null;
+                var key = location + "\n" + id + "\n" + name + "\n" + owned + "\n" + Appraisal.Signature(features) + "\n" + offer;
                 ItemSnapshot record;
                 if (!items.TryGetValue(key, out record))
                 {
                     if (items.Count >= MAX_ITEMS) throw new InvalidOperationException("Inventory exceeds limit");
                     record = new ItemSnapshot { id = id, name = name, location = location,
                         owner = owned ? "player" : "client", role = Locations.Role(location, owned),
-                        features = features.Count == 0 ? null : features };
+                        features = features.Count == 0 ? null : features, offer = offer,
+                        quoteId = directlyOnTable ? TradeCommands.QuoteId(item, offer) : null };
                     items.Add(key, record);
                 }
+                else record.quoteId = null; // An aggregated inventory row cannot identify a single physical item.
                 record.quantity = checked(record.quantity + Math.Max(0, item.unitCount));
                 // Only traverse actual contents, excluding the inspection UI graph.
                 Collect(item.child, location, visited, items);
@@ -176,15 +197,13 @@ namespace JingjingWorldBridge
             }
             var children = root.children;
             if (children == null) return;
-            foreach (var child in children) Collect(child, location, visited, items);
+            var isTable = System.Object.ReferenceEquals(root, EmporiumEntry.Instance.backInvinvElement);
+            foreach (var child in children) Collect(child, location, visited, items, isTable);
         }
 
         private void WriteSnapshot(Snapshot snapshot)
         {
-            var temporaryPath = statePath + ".tmp";
-            File.WriteAllText(temporaryPath, JsonConvert.SerializeObject(snapshot));
-            if (File.Exists(statePath)) File.Replace(temporaryPath, statePath, null);
-            else File.Move(temporaryPath, statePath);
+            AtomicFile.Write(statePath, JsonConvert.SerializeObject(snapshot));
         }
 
         private void OnDestroy()
@@ -227,6 +246,12 @@ namespace JingjingWorldBridge
         public int? rentPaid;
         public int? augsShot;
         public string location;
+        // Where the player actually is ("store", "map", "end_of_day" or an after-hours location id); null if unreadable.
+        public SceneSnapshot scene;
+        public HealthSnapshot health;
+        public DifficultySnapshot difficulty;
+        // Dumping ground searches left tonight.
+        public int? scavLeft;
         public ClientSnapshot client;
         public Dictionary<string, double> reputation = new Dictionary<string, double>();
         public List<ReaderEvent> events = new List<ReaderEvent>();
@@ -242,6 +267,44 @@ namespace JingjingWorldBridge
     {
         public string id, name, faction;
         public bool isSecurity;
+        // Increments whenever a different visitor instance stands at the counter (same blueprint twice = two visits).
+        public int visit;
+        public string visitKey;
+        // What the visitor came for, from the visitor's side: "buy" (wants to buy from the player), "sell",
+        // "sell_and_buy", or the game's own intent name lowercased (e.g. "barter", "rent").
+        public string intent;
+        public bool businessComplete;
+    }
+
+    public sealed class SceneSnapshot
+    {
+        public string id, title;
+        // After-hours locations only: the game's own visit count and the day of the last visit.
+        public int? visits, lastVisitDay;
+    }
+
+    public sealed class HealthSnapshot
+    {
+        // 0 healthy, 1-5 minor, above 5 serious (the game's own threshold).
+        public int wound;
+        public bool stable, fresh, serious;
+    }
+
+    public sealed class DifficultySnapshot
+    {
+        public string id, title;
+        // Selling markup actually applied by this store, and the rule values she may quote.
+        public int retailMarkup, inventorMarkup, retiredSupplierMarkup, merchantDiscount;
+        // The game's own localized rule lines, e.g. "Retail markup of 15% when selling".
+        public List<string> effects;
+    }
+
+    public sealed class LootSnapshot
+    {
+        public string id, name;
+        public int quantity;
+        // Current value of one unit (no retail markup); null when the game could not price it.
+        public long? value;
     }
 
     public sealed class ReaderEvent
@@ -254,6 +317,12 @@ namespace JingjingWorldBridge
         public string clientId, clientName, detail;
         // Label vs actual of the traded item at the moment of the trade (null when it has none).
         public List<FeatureSnapshot> features;
+        // Bargains: "accepted" / "refused" / "worked" / "failed" / "innocent" (blackmailing someone with nothing to hide).
+        public string outcome;
+        // Scavenging: what was found.
+        public List<LootSnapshot> loot;
+        // Night report lines, plain text.
+        public List<string> lines;
     }
 
     public static class ReaderJournal
@@ -283,16 +352,23 @@ namespace JingjingWorldBridge
 
         public static void Record(string type, GameItem item, int amount, int? boughtFor, StoreClient client, string detail)
         {
-            if (!enabled || !PlayerStore.HasInstance) return;
-            var store = PlayerStore.Instance;
-            Bind(store);
-            events.Add(new ReaderEvent { id = sessionId + ":" + (++sequence), type = type, amount = amount,
+            Add(new ReaderEvent { type = type, amount = amount,
                 itemId = item == null ? null : item.identifier, itemName = item == null ? null : item.GetDisplayName(true),
-                runId = store.saveSlotId + ":" + (String.IsNullOrEmpty(store.runID) ? "slot-" + store.saveSlotId : store.runID),
-                at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds,
                 boughtFor = boughtFor, clientId = client == null ? null : client.identifier,
                 clientName = client == null ? null : client.displayName, detail = detail,
                 features = item == null ? null : Appraisal.ReadOrNull(item) });
+        }
+
+        // Stamps identity, run and time; the caller fills in what happened.
+        public static void Add(ReaderEvent entry)
+        {
+            if (!enabled || !PlayerStore.HasInstance) return;
+            var store = PlayerStore.Instance;
+            Bind(store);
+            entry.id = sessionId + ":" + (++sequence);
+            entry.runId = store.saveSlotId + ":" + (String.IsNullOrEmpty(store.runID) ? "slot-" + store.saveSlotId : store.runID);
+            entry.at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+            events.Add(entry);
             if (events.Count > 128) events.RemoveAt(0);
         }
 
@@ -301,12 +377,22 @@ namespace JingjingWorldBridge
         {
             try { Record(type, item, amount, boughtFor, client, detail); } catch { }
         }
+
+        public static void SafeAdd(Func<ReaderEvent> build)
+        {
+            try { var entry = build(); if (entry != null) Add(entry); } catch { }
+        }
     }
 
     public sealed class DialogueLine
     {
-        public string id, role, channel, speaker, text, runId, clientId;
+        // clientName: display name of the visitor at the counter when the line was written (counter NPC lines only).
+        // scene: where the player was, so a shopkeeper at a night location is not taken for a visitor.
+        public string id, role, channel, speaker, text, runId, clientId, clientName, scene;
         public int seq;
+        // Visit number of that visitor (see ClientVisits); null when no visitor was at the counter.
+        public int? visit;
+        public bool security;
         public long at;
     }
 
@@ -366,9 +452,13 @@ namespace JingjingWorldBridge
             line.seq = ++sequence;
             line.id = sessionId + ":" + line.seq;
             line.runId = store.saveSlotId + ":" + (String.IsNullOrEmpty(store.runID) ? "slot-" + store.saveSlotId : store.runID);
-            var client = line.role == "npc" && channel == "counter" && store.currentClientInstance != null
-                ? store.currentClientInstance.GetClientBlueprint() : null;
+            var instance = line.role == "npc" && channel == "counter" ? store.currentClientInstance : null;
+            var client = instance != null ? instance.GetClientBlueprint() : null;
             line.clientId = client == null ? null : client.identifier;
+            line.clientName = client == null ? null : client.displayName;
+            line.security = client != null && client.isSecurity;
+            line.visit = client == null ? (int?)null : ClientVisits.Observe(store, instance);
+            line.scene = WorldReader.SceneId();
             line.at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
             lines.Add(line);
             if (lines.Count > MAX_LINES) lines.RemoveAt(0);
@@ -491,6 +581,495 @@ namespace JingjingWorldBridge
         public static void Postfix() { ReaderJournal.Record("kill:ai_controlled", null, 1); }
     }
 
+    // Counts visitor instances, so lines and trades of two people in a row never blur into one.
+    public static class ClientVisits
+    {
+        private static PlayerStore boundStore;
+        private static object lastInstance;
+        private static int visit;
+
+        public static int Observe(PlayerStore store, object instance)
+        {
+            if (!System.Object.ReferenceEquals(boundStore, store)) { boundStore = store; lastInstance = null; visit = 0; }
+            if (instance != null && !System.Object.ReferenceEquals(lastInstance, instance)) { lastInstance = instance; visit++; }
+            return visit;
+        }
+    }
+
+    // Read-only context: where the player is, how hurt, which difficulty. Each reader returns null on failure.
+    public static class WorldReader
+    {
+        public const string STORE = "store";
+        public const string MAP = "map";
+        public const string END_OF_DAY = "end_of_day";
+        private const int MAX_TEXT = 120;
+        private const int MAX_EFFECTS = 12;
+        private static string difficultyKey;
+        private static List<string> difficultyEffects;
+
+        public static string SceneId()
+        {
+            try
+            {
+                var map = MapUIManager.Instance;
+                if (map != null && map.Current != null) return map.Current.Id;
+                if (TransitUI.IsOpen) return MAP;
+                var endOfDay = EndOfDayUIManager.Instance;
+                if (endOfDay != null && endOfDay.IsOpen) return END_OF_DAY;
+                return STORE;
+            }
+            catch { return null; }
+        }
+
+        public static SceneSnapshot Scene(PlayerStore store)
+        {
+            try
+            {
+                var id = SceneId();
+                if (id == null) return null;
+                var scene = new SceneSnapshot { id = id };
+                var map = MapUIManager.Instance;
+                var location = map == null ? null : map.Current;
+                if (location != null)
+                {
+                    scene.title = Plain(location.GetTitle(), 48);
+                    // Travel() has already created and counted this location's state; reading it adds nothing new.
+                    var state = store.GetAfterhourState(location.Id);
+                    scene.visits = state.visits;
+                    scene.lastVisitDay = state.lastVisitDay;
+                }
+                return scene;
+            }
+            catch { return null; }
+        }
+
+        public static HealthSnapshot Health(PlayerStore store)
+        {
+            try
+            {
+                var health = store.healthData;
+                if (health == null) return null;
+                return new HealthSnapshot { wound = health.woundState, stable = health.isWoundStable, fresh = health.isWoundedFresh,
+                    serious = health.woundState > HealthData.SERIOUS_WOUND_THRESHOLD };
+            }
+            catch { return null; }
+        }
+
+        public static DifficultySnapshot ReadDifficulty(PlayerStore store)
+        {
+            try
+            {
+                var current = Difficulty.Current;
+                if (current == null || current.rules == null) return null;
+                var rules = current.rules;
+                // Localized lines are built once per difficulty and markup, not every two seconds.
+                var key = current.id + "|" + store.retailMarkup + "|" + rules.retailMarkup;
+                if (key != difficultyKey)
+                {
+                    var effects = new List<string>();
+                    foreach (var line in Difficulty.GetEffectLines(current))
+                    {
+                        var text = Plain(line, MAX_TEXT);
+                        if (text != null && effects.Count < MAX_EFFECTS) effects.Add(text);
+                    }
+                    difficultyEffects = effects;
+                    difficultyKey = key;
+                }
+                return new DifficultySnapshot { id = current.id, title = Plain(current.GetTitle(), 48), retailMarkup = store.retailMarkup,
+                    inventorMarkup = rules.inventorMarkup, retiredSupplierMarkup = rules.retiredSupplierMarkup,
+                    merchantDiscount = rules.merchantDiscount, effects = new List<string>(difficultyEffects) };
+            }
+            catch { return null; }
+        }
+
+        public static int? ScavLeft()
+        {
+            try { return ScavHelper.GetScavTimeLeft(); } catch { return null; }
+        }
+
+        public static string Plain(string text, int max)
+        {
+            if (String.IsNullOrEmpty(text)) return null;
+            var plain = Regex.Replace(Regex.Replace(text, "<[^>]*>", ""), @"\s+", " ").Trim();
+            if (plain.Length == 0) return null;
+            return plain.Length > max ? plain.Substring(0, max) : plain;
+        }
+    }
+
+    // Scavenging at the dumping ground: what was found and who got hurt. Observes only.
+    [HarmonyPatch(typeof(RunStats), "OnScavengedItems")]
+    public static class ScavengedItemsObserver
+    {
+        public const int MAX_LOOT = 12;
+
+        [HarmonyPostfix]
+        public static void Postfix(List<GameItem> __0)
+        {
+            ReaderJournal.SafeAdd(delegate
+            {
+                if (__0 == null || __0.Count == 0) return null;
+                var loot = new List<LootSnapshot>();
+                foreach (var item in __0)
+                {
+                    if (item == null || loot.Count >= MAX_LOOT) continue;
+                    long? value = null;
+                    try { value = item.GetCurrentValue(); } catch { }
+                    loot.Add(new LootSnapshot { id = String.IsNullOrEmpty(item.identifier) ? "unknown" : item.identifier,
+                        name = WorldReader.Plain(item.GetDisplayName(true), 48) ?? "unknown", quantity = Math.Max(1, item.unitCount), value = value });
+                }
+                return loot.Count == 0 ? null : new ReaderEvent { type = "scav_loot", amount = loot.Count, loot = loot };
+            });
+        }
+    }
+
+    [HarmonyPatch(typeof(RunStats), "OnScavengeInjury")]
+    public static class ScavengeInjuryObserver
+    {
+        [HarmonyPostfix]
+        public static void Postfix(bool __0)
+        {
+            ReaderJournal.SafeAdd(delegate { return new ReaderEvent { type = "scav_injury", amount = 1, detail = __0 ? "major" : "minor" }; });
+        }
+    }
+
+    // The night report shown each morning; read just before the game clears it.
+    [HarmonyPatch(typeof(StartOfDayUIManager), "InitPanel")]
+    public static class NightLogObserver
+    {
+        public const int MAX_LINES = 12;
+
+        [HarmonyPrefix]
+        public static void Prefix()
+        {
+            ReaderJournal.SafeAdd(delegate
+            {
+                if (!PlayerStore.HasInstance) return null;
+                var logs = PlayerStore.Instance.nightLogs;
+                if (logs == null || logs.Count == 0) return null;
+                var lines = new List<string>();
+                foreach (var log in logs)
+                {
+                    var text = WorldReader.Plain(log, 120);
+                    if (text != null && lines.Count < MAX_LINES) lines.Add(text);
+                }
+                return lines.Count == 0 ? null : new ReaderEvent { type = "night_log", amount = lines.Count, lines = lines };
+            });
+        }
+    }
+
+    // One-shot bargains at the counter. The game rolls acceptance inside the call, so the postfix sees the result.
+    public static class Bargains
+    {
+        public static void Record(string kind, bool offeredBefore, bool offeredAfter, int percent, string outcome, StoreClient client)
+        {
+            if (offeredBefore || !offeredAfter) return;
+            ReaderJournal.SafeAdd(delegate
+            {
+                return new ReaderEvent { type = "bargain", detail = kind, amount = Math.Abs(percent), outcome = outcome,
+                    clientId = client == null ? null : client.identifier, clientName = client == null ? null : client.displayName };
+            });
+        }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "OfferDiscount")]
+    public static class DiscountObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___discountOffered, out bool __state) { __state = ___discountOffered; }
+        [HarmonyPostfix] public static void Postfix(int __0, bool ___discountOffered, StoreClient ___trackedClient, bool __state)
+        { Bargains.Record("discount", __state, ___discountOffered, __0, "accepted", ___trackedClient); }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "OfferMarkup")]
+    public static class MarkupObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___markupOffered, out bool __state) { __state = ___markupOffered; }
+        [HarmonyPostfix] public static void Postfix(int __0, bool ___markupOffered, bool ___markupApplied, StoreClient ___trackedClient, bool __state)
+        { Bargains.Record("markup", __state, ___markupOffered, __0, ___markupApplied ? "accepted" : "refused", ___trackedClient); }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "OfferBuyingMarkup")]
+    public static class BuyingMarkupObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___buyingMarkupOffered, out bool __state) { __state = ___buyingMarkupOffered; }
+        [HarmonyPostfix] public static void Postfix(int __0, bool ___buyingMarkupOffered, StoreClient ___trackedClient, bool __state)
+        { Bargains.Record("buying_markup", __state, ___buyingMarkupOffered, __0, "accepted", ___trackedClient); }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "DemandBuyingDiscount")]
+    public static class BuyingDiscountObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___buyingDiscountOffered, out bool __state) { __state = ___buyingDiscountOffered; }
+        [HarmonyPostfix] public static void Postfix(int __0, bool ___buyingDiscountOffered, bool ___buyingDiscountApplied, StoreClient ___trackedClient, bool __state)
+        { Bargains.Record("buying_discount", __state, ___buyingDiscountOffered, __0, ___buyingDiscountApplied ? "accepted" : "refused", ___trackedClient); }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "Blackmail")]
+    public static class BlackmailObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___blackmailOffered, out bool __state) { __state = ___blackmailOffered; }
+        [HarmonyPostfix] public static void Postfix(BargainUIManager __instance, bool ___blackmailOffered, bool ___blackmailApplied, StoreClient ___trackedClient, bool __state)
+        {
+            // A wanted visitor can still refuse (random roll); an innocent one cannot be blackmailed at all.
+            var outcome = ___blackmailApplied ? "worked" : "failed";
+            if (!___blackmailApplied) try { outcome = __instance.IsCriminal() ? "refused" : "innocent"; } catch { }
+            Bargains.Record("blackmail", __state, ___blackmailOffered, 20, outcome, ___trackedClient);
+        }
+    }
+
+    [HarmonyPatch(typeof(BargainUIManager), "ThreatenAug")]
+    public static class ThreatenObserver
+    {
+        [HarmonyPrefix] public static void Prefix(bool ___threatenOffered, out bool __state) { __state = ___threatenOffered; }
+        [HarmonyPostfix] public static void Postfix(bool ___threatenOffered, bool ___threatenApplied, StoreClient ___trackedClient, bool __state)
+        { Bargains.Record("threaten", __state, ___threatenOffered, 20, ___threatenApplied ? "worked" : "failed", ___trackedClient); }
+    }
+
+    public static class AtomicFile
+    {
+        public static void Write(string path, string text)
+        {
+            var temporaryPath = path + ".tmp";
+            File.WriteAllText(temporaryPath, text);
+            if (File.Exists(path)) File.Replace(temporaryPath, path, null);
+            else File.Move(temporaryPath, path);
+        }
+    }
+
+    // Experimental: the companion asks for one trade at a time by writing command.json next to state.json.
+    // Nothing is ever executed unless that file appears; the companion only writes it when the player has
+    // switched the experimental trading option on.
+    public sealed class TradeCommand
+    {
+        public string id;
+        // "buy" (take the visitor's item at the tablet price), "sell" (hand over the player's item on the table), "dismiss".
+        public string action;
+        public string itemId;
+        public string visitKey, quoteId;
+        public bool requireSingle;
+        // Unix milliseconds when the companion issued it; stale commands are refused.
+        public long issuedAt;
+    }
+
+    public sealed class TradeResult
+    {
+        public string id, action, itemId, itemName, reason;
+        public bool ok;
+        public long? price;
+        public int? cashBefore, cashAfter;
+        public long at;
+    }
+
+    public static class CommandChannel
+    {
+        public const string COMMAND_FILE = "command.json";
+        public const string RESULT_FILE = "command-result.json";
+        private static string lastId;
+
+        public static long NowMs() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
+
+        public static void Poll(string directory)
+        {
+            if (String.IsNullOrEmpty(directory)) return;
+            var path = Path.Combine(directory, COMMAND_FILE);
+            if (!File.Exists(path)) return;
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+                // Delete before executing: a command that cannot be removed is retried, never executed twice.
+                File.Delete(path);
+            }
+            catch { return; }
+            TradeResult result;
+            TradeCommand command = null;
+            try { command = JsonConvert.DeserializeObject<TradeCommand>(text); } catch { }
+            if (command == null || String.IsNullOrEmpty(command.id) || command.id.Length > 64)
+                result = new TradeResult { ok = false, reason = "invalid_command", at = NowMs() };
+            else if (command.id == lastId) return;
+            else
+            {
+                lastId = command.id;
+                result = TradeCommands.Execute(command, NowMs());
+            }
+            AtomicFile.Write(Path.Combine(directory, RESULT_FILE), JsonConvert.SerializeObject(result));
+        }
+    }
+
+    public static class TradeCommands
+    {
+        public const long MAX_AGE_MS = 15000;
+        public const long MAX_FUTURE_MS = 5000;
+        private static readonly ConditionalWeakTable<GameItem, string> itemIds = new ConditionalWeakTable<GameItem, string>();
+
+        public static string VisitKey(PlayerStore store, int visit)
+        {
+            return ReaderJournal.sessionId + ":" + store.saveSlotId + ":" + store.runID + ":" + visit;
+        }
+
+        // The local identity stays with the physical item without assigning or changing a game save ID.
+        public static string QuoteId(GameItem item, long? offer)
+        {
+            if (!offer.HasValue || offer.Value < 0 || item.unitCount <= 0) return null;
+            return itemIds.GetValue(item, ignored => Guid.NewGuid().ToString("N")) + ":" + offer.Value + ":" + item.unitCount;
+        }
+
+        public static string IntentName(StoreClient client)
+        {
+            try
+            {
+                switch (client.clientIntent)
+                {
+                    case StoreClient.ClientIntent.BUY: return "buy";
+                    case StoreClient.ClientIntent.SELL: return "sell";
+                    case StoreClient.ClientIntent.SELLNBUY: return "sell_and_buy";
+                    default: return client.clientIntent.ToString().ToLowerInvariant();
+                }
+            }
+            catch { return null; }
+        }
+
+        public static long? OfferOf(GameItem item)
+        {
+            try { return item.GetNegociatedValue(); } catch { return null; }
+        }
+
+        public static TradeResult Execute(TradeCommand command, long now)
+        {
+            var result = new TradeResult { id = command.id, action = command.action, itemId = command.itemId, at = now };
+            try
+            {
+                if (command.issuedAt <= 0 || now - command.issuedAt > MAX_AGE_MS || command.issuedAt - now > MAX_FUTURE_MS)
+                    return Fail(result, "expired");
+                var entry = EmporiumEntry.Instance;
+                var game = NewGameData.Instance;
+                if (!PlayerStore.HasInstance || game == null || game.isInMainMenu || game.isShowcase || entry == null
+                    || entry.backInvinvElement == null) return Fail(result, "no_game");
+                if (WorldReader.SceneId() != WorldReader.STORE) return Fail(result, "not_in_store");
+                var store = PlayerStore.Instance;
+                var client = store.isClientArrived && store.currentClientInstance != null ? store.currentClientInstance.GetClientBlueprint() : null;
+                if (client == null) return Fail(result, "no_client");
+                if (client.isBusinessComplete) return Fail(result, "business_complete");
+                if (NegociationUIManager.IsTradeLocked()) return Fail(result, "trade_locked");
+                ReaderJournal.Bind(store);
+                if (command.visitKey != VisitKey(store, ClientVisits.Observe(store, store.currentClientInstance)))
+                    return Fail(result, "deal_changed");
+                result.cashBefore = store.playerCash;
+                if (command.action == "buy") Buy(store, entry, client, command, result);
+                else if (command.action == "sell") Sell(store, entry, client, command, result);
+                else if (command.action == "dismiss") Dismiss(store, result);
+                else return Fail(result, "unknown_action");
+                result.cashAfter = store.playerCash;
+            }
+            catch (Exception)
+            {
+                result.ok = false;
+                result.reason = "error";
+            }
+            return result;
+        }
+
+        private static TradeResult Fail(TradeResult result, string reason)
+        {
+            result.ok = false;
+            result.reason = reason;
+            return result;
+        }
+
+        // Items on the negotiation table (the inner counter) with the wanted ownership.
+        private static GameItem FindTableItem(EmporiumEntry entry, StoreClient client, TradeCommand command, bool owned, TradeResult result)
+        {
+            var itemId = command.itemId;
+            var matches = new List<GameItem>();
+            var children = entry.backInvinvElement.children;
+            var eligible = 0;
+            if (children != null) foreach (var node in children)
+            {
+                var item = node as GameItem;
+                if (item == null) continue;
+                var sameOwner = GeneralHelper.IsItemOwned(item) == owned;
+                if (sameOwner || client.clientIntent == StoreClient.ClientIntent.SELLNBUY) eligible++;
+                if (!sameOwner) continue;
+                if (!String.IsNullOrEmpty(itemId) && item.identifier != itemId) continue;
+                matches.Add(item);
+            }
+            if (matches.Count == 0)
+            {
+                // Visitors lay goods on the outer counter; the player drags them onto the table to haggle.
+                Fail(result, OnOuterCounter(entry, itemId, owned) ? "item_on_outer_counter" : "item_not_found");
+                return null;
+            }
+            if (matches.Count > 1 || (command.requireSingle && eligible != 1)) { Fail(result, "item_required"); return null; }
+            if (String.IsNullOrEmpty(command.quoteId) || command.quoteId != QuoteId(matches[0], OfferOf(matches[0])))
+            { Fail(result, "deal_changed"); return null; }
+            return matches[0];
+        }
+
+        private static bool OnOuterCounter(EmporiumEntry entry, string itemId, bool owned)
+        {
+            var outer = entry.frontInvinvElement;
+            if (outer == null || outer.children == null) return false;
+            foreach (var node in outer.children)
+            {
+                var item = node as GameItem;
+                if (item != null && GeneralHelper.IsItemOwned(item) == owned && (String.IsNullOrEmpty(itemId) || item.identifier == itemId)) return true;
+            }
+            return false;
+        }
+
+        private static void Focus(PlayerStore store, GameItem item, TradeResult result)
+        {
+            store.currentNegociatedItem = item;
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.currentNegociatedItem = item;
+            result.itemId = item.identifier;
+            result.itemName = WorldReader.Plain(item.GetDisplayName(true), 60);
+            result.price = OfferOf(item);
+        }
+
+        // The visitor sells; the player pays the tablet price. Same path as the tablet's accept button.
+        private static void Buy(PlayerStore store, EmporiumEntry entry, StoreClient client, TradeCommand command, TradeResult result)
+        {
+            if (client.clientIntent != StoreClient.ClientIntent.SELL && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
+            { Fail(result, "visitor_not_selling"); return; }
+            var item = FindTableItem(entry, client, command, false, result);
+            if (item == null) return;
+            Focus(store, item, result);
+            if (result.price.HasValue && result.price.Value > store.playerCash) { Fail(result, "not_enough_cash"); return; }
+            if (!store.CanBuyItemFromTable()) { Fail(result, "cannot_buy"); return; }
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.BuyItem();
+            else store.BuyItemFromTable();
+            if (GeneralHelper.IsItemOwned(item)) result.ok = true;
+            else Fail(result, "not_completed");
+        }
+
+        // The visitor buys the player's item on the table. Same path as the tablet's accept button; a sale that
+        // needs the over-budget confirmation is refused instead of opening the dialog.
+        private static void Sell(PlayerStore store, EmporiumEntry entry, StoreClient client, TradeCommand command, TradeResult result)
+        {
+            if (client.clientIntent != StoreClient.ClientIntent.BUY && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
+            { Fail(result, "visitor_not_buying"); return; }
+            var item = FindTableItem(entry, client, command, true, result);
+            if (item == null) return;
+            Focus(store, item, result);
+            if (!store.CanSellItemFromTable(false)) { Fail(result, "visitor_refuses"); return; }
+            var before = store.playerCash;
+            var ui = NegociationUIManager.Instance;
+            if (ui != null) ui.TrySellItem();
+            else store.SellItemFromTable();
+            // The game may stop to re-inspect the item first; then nothing was sold.
+            if (store.playerCash != before || !GeneralHelper.IsItemOwned(item)) result.ok = true;
+            else Fail(result, "not_completed");
+        }
+
+        private static void Dismiss(PlayerStore store, TradeResult result)
+        {
+            if (!store.CanDismissCurrentClient()) { Fail(result, "not_dismissable"); return; }
+            store.TryPlayerDismissCurrentClient(true);
+            result.ok = true;
+        }
+    }
+
     public sealed class ItemSnapshot
     {
         public string id;
@@ -502,6 +1081,9 @@ namespace JingjingWorldBridge
         // "client_offer": the visitor is selling it; "player_offer": the player put it on the table to sell; else null.
         public string role;
         public List<FeatureSnapshot> features;
+        // Counter items only: the price on the negotiation tablet (what the player pays or receives); null elsewhere.
+        public long? offer;
+        public string quoteId;
     }
 
     public static class Locations
