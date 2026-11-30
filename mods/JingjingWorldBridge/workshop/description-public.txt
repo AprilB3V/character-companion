@@ -14,17 +14,19 @@
 
 [url=https://github.com/AprilB3V/character-companion/releases/tag/v0.1.0-rc.4]下载 Character Companion Windows 文字版[/url]
 
+[b]让鲸鲸帮你买卖（1.5.0 实验功能）[/b]
+鲸鲸默认只观察。使用带交易开关的角色伴侣时，在启动器的「世界设置」里打开「允许鲸鲸直接买卖」，再进入「深空当铺」。
+把一件商品放到内柜台，等报价稳定后，鲸鲸可以按游戏平板上的价格买入或卖出，也可以应你的要求送客。换人、换货或改价后，之前的报价就会失效。成交金额和物品归属由游戏结算并保存。
+Windows 文字版 rc.4 可用于陪玩。交易开关目前随源码版提供。[url=https://github.com/AprilB3V/character-companion/blob/main/docs/launcher.md]查看启动器与交易说明[/url]
+
 [b]数据与隐私[/b]
-本 Mod 只读游戏状态，不执行买卖或修改存档。每两秒写入本机快照，
-由桌宠转交 CharacterLife。桌宠可能将对话及相关游戏信息发送给
+本模组每两秒写入一次本机快照，供桌宠读取。桌宠可能将对话及相关游戏信息发送给
 你选择的模型服务商，并产生模型调用费用。
 
 这是非官方社区项目，与游戏开发商、DeepSeek 官方无关联。
-当前适配版本为 Probably Stolen 0.46，模组版本 1.4.0。
+模组版本为 1.5.0。已在 Probably Stolen 1.00-REV16 新存档中验证买入、卖出和失效报价保护。
 更新记录和问题反馈方式以对应 Release 说明为准。
 
 [b]English[/b]
-Read-only game bridge for the Jingjing desktop companion.
-Subscribe, enable the mod in-game, allow local-file access, restart if prompted,
-and load a save. The companion is installed separately and uses your configured
-model provider. Relevant conversations and game information may be sent to that provider.
+Jingjing observes your shop by default. Bridge 1.5.0 adds optional trading. With the source version of the companion, enable trading in World Settings and put a single item on the inner counter. Jingjing can accept the price on the tablet or dismiss a visitor. The game handles payment, inventory and saving. The rc.4 Windows download supports observation.
+Subscribe, enable the mod in-game, allow local-file access, restart if prompted, and load a save. The companion is installed separately. It may send conversations and relevant game information to your configured model provider.
