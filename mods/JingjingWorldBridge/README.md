@@ -23,7 +23,7 @@
 
 1.5.0 起新增**实验性的交易指令**，默认不会触发。模组每 0.25 秒检查一次 `state.json` 同目录下有没有 `command.json`。只有角色伴侣在启动器里打开“允许鲸鲸直接买卖”后，才会写这个文件。
 
-- 指令格式：`{"id":"…","action":"buy|sell|dismiss","itemId":"可选","issuedAt":毫秒时间戳}`。模组先读取并删除文件，删除成功才执行，所以同一条指令不会执行两次。超过 15 秒的旧指令会被拒绝。
+- 指令带 `id`、`action`（`buy` / `sell` / `dismiss`）、`issuedAt`（毫秒）和最近快照的 `client.visitKey`（写入 `visitKey`）。买卖还须带目标物品的 `quoteId`，可附 `itemId`；自动交易会设置 `requireSingle: true`。换存档、换来客、换货、改价或数量变动都会使原指令失效。多件同款合计的库存行没有可执行的报价。模组读入并删除文件后才执行，超过 15 秒的旧指令会被拒绝。
 - `buy`：来客要卖时，买下谈判桌上他的货（内柜台，不含外柜台）。`sell`：来客要买时，把谈判桌上店主的货卖给他。两者都走游戏平板“成交”按钮的同一条路径（`NegociationUIManager.BuyItem` / `TrySellItem`），执行前先过游戏自己的 `CanBuyItemFromTable` / `CanSellItemFromTable(false)` 检查。如果超出来客预算，游戏需要弹窗确认，这种情况直接拒绝，不会打开弹窗。
 - `dismiss`：用游戏自己的 `TryPlayerDismissCurrentClient` 送客，前提是这位来客允许被送走。
 - 不在店里、正在逮捕或枪战、来客生意已做完、现金不够、桌上有多件同类货却没指明 `itemId` 时，一律拒绝。

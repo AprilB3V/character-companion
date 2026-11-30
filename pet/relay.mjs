@@ -128,9 +128,10 @@ async function handleGameAction(req, res) {
     for await (const chunk of req) chunks.push(chunk)
     const input = (() => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return null } })()
     const action = input?.action
-    const itemId = typeof input?.itemId === 'string' && input.itemId.length <= 80 ? input.itemId : null
     if (!GAME_ACTION_NAMES.includes(action)) return sendJson(res, 400, { error: `action 只能是 ${GAME_ACTION_NAMES.join(' / ')}。` })
-    const entry = await autoTrader.manual(action, itemId)
+    const itemId = input.itemId ?? null
+    if (itemId !== null && (typeof itemId !== 'string' || !itemId.trim() || itemId.length > 80)) return sendJson(res, 400, { error: '物品编号无效。' })
+    const entry = await autoTrader.manual(action, itemId, gameBridge.snapshot())
     return sendJson(res, entry.ok ? 200 : 409, { ...entry, message: entry.ok ? '已执行' : (REASON_LABELS[entry.reason] ?? entry.reason) })
 }
 

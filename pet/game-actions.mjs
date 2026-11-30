@@ -22,6 +22,7 @@ export const REASON_LABELS = {
     no_client: '柜台没有来客',
     business_complete: '这位来客的生意已经做完',
     trade_locked: '正在逮捕或枪战，不能交易',
+    deal_changed: '来客、货物或报价已变，本次操作已取消',
     visitor_not_selling: '来客不是来卖货的',
     visitor_not_buying: '来客不是来买货的',
     item_on_outer_counter: '货还在外柜台，要先拖到谈判桌上',
@@ -52,7 +53,7 @@ export class GameCommandChannel {
     }
 
     /** Send one command and wait for the mod's answer; resolves to the mod's result or a local failure. */
-    async send({ action, itemId = null }) {
+    async send({ action, itemId = null, visitKey, quoteId, requireSingle = false }) {
         if (!ACTIONS.includes(action)) return { ok: false, action, reason: 'unknown_action' };
         if (this.busy) return { ok: false, action, reason: 'busy' };
         this.busy = true;
@@ -61,7 +62,7 @@ export class GameCommandChannel {
         const resultPath = join(this.dir, RESULT_FILE);
         try {
             const temp = `${commandPath}.${id}.tmp`;
-            await writeFile(temp, JSON.stringify({ id, action, itemId, issuedAt: this.now() }), 'utf8');
+            await writeFile(temp, JSON.stringify({ id, action, itemId, visitKey, quoteId, requireSingle, issuedAt: this.now() }), 'utf8');
             await rename(temp, commandPath);
             const deadline = Date.now() + this.timeoutMs;
             while (Date.now() < deadline) {
@@ -80,22 +81,22 @@ export class GameCommandChannel {
 
 /** The deal currently on the negotiation table, or null. Visitor intent is from the visitor's side. */
 export function findDeal(state) {
-    if (!state?.ready || !state.client || state.client.businessComplete) return null;
-    if (state.scene && state.scene.id !== 'store') return null;
+    if (!state?.ready || !state.client?.visitKey || state.client.businessComplete !== false || state.scene?.id !== 'store') return null;
     const intent = state.client.intent;
     // A visitor who sells: she may buy their goods. A visitor who buys: she may hand over the player's goods.
     const mayBuy = intent === 'sell' || intent === 'sell_and_buy';
     const maySell = intent === 'buy' || intent === 'sell_and_buy';
     if (!mayBuy && !maySell) return null;
-    const candidates = (state.items ?? []).filter(item => item.location === 'inner-counter' && typeof item.offer === 'number'
+    const candidates = (state.items ?? []).filter(item => item.location === 'inner-counter'
         && ((mayBuy && item.owner === 'client') || (maySell && item.owner === 'player')));
     // Only one clear deal at a time; several items on the table are left to the player.
     if (candidates.length !== 1) return null;
     const item = candidates[0];
+    if (!item.quoteId || !Number.isSafeInteger(item.offer) || item.offer < 0 || item.quantity < 1) return null;
     const action = item.owner === 'client' ? 'buy' : 'sell';
     return {
         action,
-        key: `${state.runId}:${state.client.visit}:${action}:${item.id}:${item.offer}:${item.quantity}`,
+        key: JSON.stringify([state.client.visitKey, action, item.quoteId]),
         item,
         client: state.client,
         cash: state.cash,
@@ -187,15 +188,16 @@ export class AutoTrader {
     /** Call after every game state poll. Judges each settled deal once. */
     async observe(state) {
         const deal = findDeal(state);
-        if (!deal || this.decided.has(deal.key)) {
-            if (!deal) this.pending = null;
+        if (!deal) {
+            this.pending = null;
             return null;
         }
         if (this.pending?.key !== deal.key) {
             this.pending = { key: deal.key, since: this.now() };
             return null;
         }
-        if (this.now() - this.pending.since < this.settleMs || this.inFlight) return null;
+        if (this.now() - this.pending.since < this.settleMs || this.inFlight || this.decided.has(deal.key)) return null;
+        const pending = this.pending;
         if (this.decided.size > 500) this.decided.clear();
         this.decided.add(deal.key);
         this.inFlight = true;
@@ -211,7 +213,9 @@ export class AutoTrader {
                 return this.record({ source: 'auto', action: deal.action, itemId: deal.item.id, itemName: deal.item.name, price: deal.item.offer,
                     decision: 'pass', ok: true, note: verdict.reason });
             }
-            const result = await this.channel.send({ action: deal.action, itemId: deal.item.id });
+            const result = this.pending === pending
+                ? await this.channel.send({ action: deal.action, itemId: deal.item.id, visitKey: deal.client.visitKey, quoteId: deal.item.quoteId, requireSingle: true })
+                : { ok: false, reason: 'deal_changed' };
             return this.record({ source: 'auto', action: deal.action, itemId: deal.item.id, itemName: result.itemName ?? deal.item.name,
                 price: result.price ?? deal.item.offer, decision: 'accept', ok: Boolean(result.ok), reason: result.reason ?? null,
                 cashBefore: result.cashBefore ?? null, cashAfter: result.cashAfter ?? null, note: verdict.reason });
@@ -221,8 +225,14 @@ export class AutoTrader {
     }
 
     /** Manual test command from the local API. */
-    async manual(action, itemId) {
-        const result = await this.channel.send({ action, itemId });
+    async manual(action, itemId, state) {
+        const visitKey = state?.client?.visitKey;
+        const owner = action === 'buy' ? 'client' : 'player';
+        const matches = (state?.items ?? []).filter(item => item.location === 'inner-counter' && item.owner === owner && (!itemId || item.id === itemId));
+        const quoteId = matches.length === 1 ? matches[0].quoteId : null;
+        const result = visitKey
+            ? await this.channel.send({ action, itemId, visitKey, quoteId, requireSingle: !itemId })
+            : { ok: false, reason: 'no_client' };
         return this.record({ source: 'manual', action, itemId: result.itemId ?? itemId ?? null, itemName: result.itemName ?? null,
             price: result.price ?? null, ok: Boolean(result.ok), reason: result.reason ?? null,
             cashBefore: result.cashBefore ?? null, cashAfter: result.cashAfter ?? null });

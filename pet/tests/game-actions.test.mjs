@@ -5,14 +5,16 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AutoTrader, COMMAND_FILE, GameCommandChannel, RESULT_FILE, buildDecisionPrompt, decideWithModel, findDeal, gameActionsEnabled } from '../game-actions.mjs';
+import { GameWorldBridge } from '../game-world.mjs';
 
 const lamp = { id: 'lamp', name: '台灯', location: 'inner-counter', owner: 'client', role: 'client_offer', quantity: 1, offer: 120 };
-const state = overrides => ({
+const state = (overrides = {}) => ({
     ready: true, runId: 'run-1', cash: 500, rent: 200, day: 3, scene: { id: 'store' },
-    client: { id: 'scrapper', name: '拾荒者', visit: 4, intent: 'sell', businessComplete: false },
-    items: [lamp, { id: 'bag', name: '包', location: 'store', owner: 'player', quantity: 1 }],
+    client: { id: 'scrapper', name: '拾荒者', visit: 4, visitKey: 'session:1:run-1:4', intent: 'sell', businessComplete: false },
     events: [{ type: 'item_bought', itemId: 'lamp', amount: 90 }],
     ...overrides,
+    items: (overrides.items ?? [lamp, { id: 'bag', name: '包', location: 'store', owner: 'player', quantity: 1 }])
+        .map(item => ({ quoteId: item.offer == null ? null : `${item.id}:${item.offer}:${item.quantity}`, ...item })),
 });
 
 test('the switch is off unless the world sets it', () => {
@@ -78,7 +80,7 @@ test('the trader waits for a settled deal, judges it once, and records the outco
     assert.equal(done.decision, 'accept');
     assert.equal(done.ok, true);
     assert.equal(done.cashAfter, 380);
-    assert.deepEqual(sent, [{ action: 'buy', itemId: 'lamp' }]);
+    assert.deepEqual(sent, [{ action: 'buy', itemId: 'lamp', visitKey: state().client.visitKey, quoteId: 'lamp:120:1', requireSingle: true }]);
     clock = 9000;
     assert.equal(await trader.observe(state()), null, 'the same deal is never judged twice');
     assert.equal(sent.length, 1);
@@ -101,6 +103,30 @@ test('a failing model never trades', async () => {
     const entry = await trader.observe(state());
     assert.equal(entry.reason, 'decide_failed');
     assert.equal(sent.length, 0);
+});
+
+test('the file bridge preserves the exact quote and a pending verdict cannot follow a new visitor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'game-quote-'));
+    try {
+        const statePath = join(dir, 'state.json');
+        const bridge = new GameWorldBridge({ statePath, send: async () => {} });
+        const raw = { ...state(), schemaVersion: 1, source: 'probably-stolen', sessionId: 'session', saveSlot: 1, capturedAt: Date.now(), events: [] };
+        await writeFile(statePath, JSON.stringify(raw));
+        await bridge.poll();
+        const snapshot = bridge.snapshot();
+        assert.equal(findDeal(snapshot).item.offer, 120);
+        let finish;
+        const trader = new AutoTrader({ settleMs: 0, decide: () => new Promise(resolve => { finish = resolve; }),
+            channel: { send: () => assert.fail('changed deal reached command.json') } });
+        await trader.observe(snapshot);
+        const deciding = trader.observe(snapshot);
+        await trader.observe({ ...snapshot, client: { ...snapshot.client, visitKey: 'session:1:run-1:5' } });
+        finish({ action: 'accept' });
+        assert.equal((await deciding).reason, 'deal_changed');
+        assert.equal(findDeal(state({ items: [{ ...lamp, quoteId: null }] })), null);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
 });
 
 test('the command channel hands one command to the mod and reads its answer', async () => {

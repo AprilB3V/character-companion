@@ -398,13 +398,37 @@ public static class CollectorTests
         Check(view.items.Find(item => item.id == "lamp").offer == 120, "Counter items carry the tablet price");
         Check(view.items.Find(item => item.id == "bag").offer == null, "Stock away from the counters has no tablet price");
         var clock = CommandChannel.NowMs();
-        Func<string, string, TradeCommand> order = (action, item) => new TradeCommand { id = Guid.NewGuid().ToString("N"), action = action, itemId = item, issuedAt = clock };
+        Func<string, string, TradeCommand> order = (action, item) => {
+            var current = Capture();
+            var target = current.items.Find(row => row.location == "inner-counter" && (item == null || row.id == item)
+                && row.owner == (action == "buy" ? "client" : "player"));
+            return new TradeCommand { id = Guid.NewGuid().ToString("N"), action = action, itemId = item, issuedAt = clock,
+                visitKey = current.client == null ? null : current.client.visitKey, quoteId = target == null ? null : target.quoteId };
+        };
         var stale = order("buy", "lamp");
         stale.issuedAt = clock - TradeCommands.MAX_AGE_MS - 1;
         Check(TradeCommands.Execute(stale, clock).reason == "expired", "A stale command is refused");
         Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "item_on_outer_counter", "Goods still on the outer counter cannot be bought yet");
         outer.children.Clear();
         table.children.Add(lamp);
+        var bound = order("buy", "lamp");
+        lamp.negotiated++;
+        Check(TradeCommands.Execute(bound, clock).reason == "deal_changed", "A changed price invalidates the old quote");
+        lamp.negotiated--;
+        lamp.unitCount++;
+        Check(TradeCommands.Execute(bound, clock).reason == "deal_changed", "A changed stack cannot fill the old order");
+        lamp.unitCount--;
+        var another = new GameItem { identifier = "lamp", name = lamp.name, owned = false, negotiated = 120 };
+        table.children.Add(another);
+        Check(Capture().items.Find(row => row.id == "lamp").quoteId == null, "An aggregated row has no executable quote");
+        Check(TradeCommands.Execute(bound, clock).reason == "item_required", "Duplicate physical items are ambiguous");
+        table.children.Remove(lamp);
+        Check(TradeCommands.Execute(bound, clock).reason == "deal_changed", "Replacing an item at the same price invalidates its quote");
+        table.children.Remove(another);
+        table.children.Add(lamp);
+        PlayerStore.instance.currentClientInstance = new StoreClientInstance { client = seller };
+        Check(TradeCommands.Execute(bound, clock).reason == "deal_changed" && PlayerStore.instance.playerCash == 500,
+            "A new visit by the same seller cannot fill the previous order");
         Check(TradeCommands.Execute(order("sell", "lamp"), clock).reason == "visitor_not_buying", "Selling needs a buying visitor");
         lamp.negotiated = 900;
         var poor = TradeCommands.Execute(order("buy", "lamp"), clock);

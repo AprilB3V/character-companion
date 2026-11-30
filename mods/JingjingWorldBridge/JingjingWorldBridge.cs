@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using UnityEngine;
@@ -136,9 +137,10 @@ namespace JingjingWorldBridge
                 ? store.currentClientInstance.GetClientBlueprint() : null;
             if (client != null)
             {
+                var visit = ClientVisits.Observe(store, store.currentClientInstance);
                 snapshot.client = new ClientSnapshot { id = client.identifier, name = client.displayName,
                     faction = client.clientFaction, isSecurity = client.isSecurity,
-                    visit = ClientVisits.Observe(store, store.currentClientInstance),
+                    visit = visit, visitKey = TradeCommands.VisitKey(store, visit),
                     intent = TradeCommands.IntentName(client), businessComplete = client.isBusinessComplete };
             }
             // Optional context: each part fails alone, so a game update can never blank the inventory.
@@ -161,7 +163,7 @@ namespace JingjingWorldBridge
         }
 
         private static void Collect(GraphNodeStorage root, string location, HashSet<GraphNodeStorage> visited,
-            Dictionary<string, ItemSnapshot> items)
+            Dictionary<string, ItemSnapshot> items, bool directlyOnTable = false)
         {
             if (root == null || !visited.Add(root)) return;
             if (visited.Count > MAX_NODES) throw new InvalidOperationException("Inventory graph exceeds limit");
@@ -183,9 +185,11 @@ namespace JingjingWorldBridge
                     if (items.Count >= MAX_ITEMS) throw new InvalidOperationException("Inventory exceeds limit");
                     record = new ItemSnapshot { id = id, name = name, location = location,
                         owner = owned ? "player" : "client", role = Locations.Role(location, owned),
-                        features = features.Count == 0 ? null : features, offer = offer };
+                        features = features.Count == 0 ? null : features, offer = offer,
+                        quoteId = directlyOnTable ? TradeCommands.QuoteId(item, offer) : null };
                     items.Add(key, record);
                 }
+                else record.quoteId = null; // An aggregated inventory row cannot identify a single physical item.
                 record.quantity = checked(record.quantity + Math.Max(0, item.unitCount));
                 // Only traverse actual contents, excluding the inspection UI graph.
                 Collect(item.child, location, visited, items);
@@ -193,7 +197,8 @@ namespace JingjingWorldBridge
             }
             var children = root.children;
             if (children == null) return;
-            foreach (var child in children) Collect(child, location, visited, items);
+            var isTable = System.Object.ReferenceEquals(root, EmporiumEntry.Instance.backInvinvElement);
+            foreach (var child in children) Collect(child, location, visited, items, isTable);
         }
 
         private void WriteSnapshot(Snapshot snapshot)
@@ -264,6 +269,7 @@ namespace JingjingWorldBridge
         public bool isSecurity;
         // Increments whenever a different visitor instance stands at the counter (same blueprint twice = two visits).
         public int visit;
+        public string visitKey;
         // What the visitor came for, from the visitor's side: "buy" (wants to buy from the player), "sell",
         // "sell_and_buy", or the game's own intent name lowercased (e.g. "barter", "rent").
         public string intent;
@@ -838,6 +844,8 @@ namespace JingjingWorldBridge
         // "buy" (take the visitor's item at the tablet price), "sell" (hand over the player's item on the table), "dismiss".
         public string action;
         public string itemId;
+        public string visitKey, quoteId;
+        public bool requireSingle;
         // Unix milliseconds when the companion issued it; stale commands are refused.
         public long issuedAt;
     }
@@ -891,6 +899,19 @@ namespace JingjingWorldBridge
     {
         public const long MAX_AGE_MS = 15000;
         public const long MAX_FUTURE_MS = 5000;
+        private static readonly ConditionalWeakTable<GameItem, string> itemIds = new ConditionalWeakTable<GameItem, string>();
+
+        public static string VisitKey(PlayerStore store, int visit)
+        {
+            return ReaderJournal.sessionId + ":" + store.saveSlotId + ":" + store.runID + ":" + visit;
+        }
+
+        // The local identity stays with the physical item without assigning or changing a game save ID.
+        public static string QuoteId(GameItem item, long? offer)
+        {
+            if (!offer.HasValue || offer.Value < 0 || item.unitCount <= 0) return null;
+            return itemIds.GetValue(item, ignored => Guid.NewGuid().ToString("N")) + ":" + offer.Value + ":" + item.unitCount;
+        }
 
         public static string IntentName(StoreClient client)
         {
@@ -920,13 +941,18 @@ namespace JingjingWorldBridge
                 if (command.issuedAt <= 0 || now - command.issuedAt > MAX_AGE_MS || command.issuedAt - now > MAX_FUTURE_MS)
                     return Fail(result, "expired");
                 var entry = EmporiumEntry.Instance;
-                if (!PlayerStore.HasInstance || entry == null || entry.backInvinvElement == null) return Fail(result, "no_game");
+                var game = NewGameData.Instance;
+                if (!PlayerStore.HasInstance || game == null || game.isInMainMenu || game.isShowcase || entry == null
+                    || entry.backInvinvElement == null) return Fail(result, "no_game");
                 if (WorldReader.SceneId() != WorldReader.STORE) return Fail(result, "not_in_store");
                 var store = PlayerStore.Instance;
                 var client = store.isClientArrived && store.currentClientInstance != null ? store.currentClientInstance.GetClientBlueprint() : null;
                 if (client == null) return Fail(result, "no_client");
                 if (client.isBusinessComplete) return Fail(result, "business_complete");
                 if (NegociationUIManager.IsTradeLocked()) return Fail(result, "trade_locked");
+                ReaderJournal.Bind(store);
+                if (command.visitKey != VisitKey(store, ClientVisits.Observe(store, store.currentClientInstance)))
+                    return Fail(result, "deal_changed");
                 result.cashBefore = store.playerCash;
                 if (command.action == "buy") Buy(store, entry, client, command, result);
                 else if (command.action == "sell") Sell(store, entry, client, command, result);
@@ -950,14 +976,19 @@ namespace JingjingWorldBridge
         }
 
         // Items on the negotiation table (the inner counter) with the wanted ownership.
-        private static GameItem FindTableItem(EmporiumEntry entry, string itemId, bool owned, TradeResult result)
+        private static GameItem FindTableItem(EmporiumEntry entry, StoreClient client, TradeCommand command, bool owned, TradeResult result)
         {
+            var itemId = command.itemId;
             var matches = new List<GameItem>();
             var children = entry.backInvinvElement.children;
+            var eligible = 0;
             if (children != null) foreach (var node in children)
             {
                 var item = node as GameItem;
-                if (item == null || GeneralHelper.IsItemOwned(item) != owned) continue;
+                if (item == null) continue;
+                var sameOwner = GeneralHelper.IsItemOwned(item) == owned;
+                if (sameOwner || client.clientIntent == StoreClient.ClientIntent.SELLNBUY) eligible++;
+                if (!sameOwner) continue;
                 if (!String.IsNullOrEmpty(itemId) && item.identifier != itemId) continue;
                 matches.Add(item);
             }
@@ -967,8 +998,9 @@ namespace JingjingWorldBridge
                 Fail(result, OnOuterCounter(entry, itemId, owned) ? "item_on_outer_counter" : "item_not_found");
                 return null;
             }
-            // Without an id the target must be unambiguous.
-            if (String.IsNullOrEmpty(itemId) && matches.Count > 1) { Fail(result, "item_required"); return null; }
+            if (matches.Count > 1 || (command.requireSingle && eligible != 1)) { Fail(result, "item_required"); return null; }
+            if (String.IsNullOrEmpty(command.quoteId) || command.quoteId != QuoteId(matches[0], OfferOf(matches[0])))
+            { Fail(result, "deal_changed"); return null; }
             return matches[0];
         }
 
@@ -999,7 +1031,7 @@ namespace JingjingWorldBridge
         {
             if (client.clientIntent != StoreClient.ClientIntent.SELL && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
             { Fail(result, "visitor_not_selling"); return; }
-            var item = FindTableItem(entry, command.itemId, false, result);
+            var item = FindTableItem(entry, client, command, false, result);
             if (item == null) return;
             Focus(store, item, result);
             if (result.price.HasValue && result.price.Value > store.playerCash) { Fail(result, "not_enough_cash"); return; }
@@ -1017,7 +1049,7 @@ namespace JingjingWorldBridge
         {
             if (client.clientIntent != StoreClient.ClientIntent.BUY && client.clientIntent != StoreClient.ClientIntent.SELLNBUY)
             { Fail(result, "visitor_not_buying"); return; }
-            var item = FindTableItem(entry, command.itemId, true, result);
+            var item = FindTableItem(entry, client, command, true, result);
             if (item == null) return;
             Focus(store, item, result);
             if (!store.CanSellItemFromTable(false)) { Fail(result, "visitor_refuses"); return; }
@@ -1051,6 +1083,7 @@ namespace JingjingWorldBridge
         public List<FeatureSnapshot> features;
         // Counter items only: the price on the negotiation tablet (what the player pays or receives); null elsewhere.
         public long? offer;
+        public string quoteId;
     }
 
     public static class Locations

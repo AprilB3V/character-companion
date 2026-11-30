@@ -106,7 +106,9 @@ function normalize(raw, now) {
         const owner = item.owner === 'client' ? 'client' : 'player';
         const role = item.role === 'client_offer' || item.role === 'player_offer' ? item.role : null;
         return { id: shortText(item.id, 48), name: shortText(item.name, 48),
-            location: shortText(item.location, 24), quantity: item.quantity, owner, role, features: normalizeFeatures(item.features) };
+            location: shortText(item.location, 24), quantity: item.quantity, owner, role, features: normalizeFeatures(item.features),
+            offer: Number.isSafeInteger(item.offer) && item.offer >= 0 ? item.offer : null,
+            quoteId: optionalText(item.quoteId, 96) };
     }).sort((a, b) => `${a.location}:${a.id}:${a.name}`.localeCompare(`${b.location}:${b.id}:${b.name}`));
     const extra = {};
     for (const key of ['investigation', 'crime', 'rent', 'day', 'rentPaid', 'augsShot']) {
@@ -125,7 +127,9 @@ function normalize(raw, now) {
         /^[A-Za-z0-9_.-]{1,40}$/.test(key) && typeof value === 'number' && Number.isFinite(value)).slice(0, 8));
     extra.client = raw.client?.id ? { id: shortText(raw.client.id, 64), name: shortText(raw.client.name || raw.client.id, 64),
         faction: shortText(raw.client.faction || 'unknown', 64), isSecurity: raw.client.isSecurity === true,
-        visit: Number.isSafeInteger(raw.client.visit) && raw.client.visit > 0 ? raw.client.visit : null } : null;
+        visit: Number.isSafeInteger(raw.client.visit) && raw.client.visit > 0 ? raw.client.visit : null,
+        visitKey: optionalText(raw.client.visitKey, 200), intent: optionalText(raw.client.intent, 48),
+        businessComplete: typeof raw.client.businessComplete === 'boolean' ? raw.client.businessComplete : null } : null;
     extra.events = (raw.events ?? []).filter(event => /^[A-Za-z0-9_:.-]{1,90}$/.test(event.id)
         && JOURNAL_TYPES.includes(event.type)
         && Number.isSafeInteger(event.at) && event.at <= now + 5000 && Number.isSafeInteger(event.amount)).slice(-128)
