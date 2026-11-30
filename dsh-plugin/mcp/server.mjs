@@ -15,7 +15,7 @@ import { eventLevel, gateFor, wakes } from './gate.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_INFO = { name: 'jingjing', version: '0.1.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
-const EMOTIONS = ['neutral', 'smug', 'disgust', 'panic', 'stubborn', 'serious', 'curious', 'thinking'];
+const EMOTIONS = ['neutral', 'smug', 'disgust', 'panic', 'stubborn', 'serious', 'curious', 'thinking', 'worried', 'crying'];
 // Waits block until something worth a thought happens: every idle timeout return would be a full model request.
 const MAX_WAIT_MS = 6 * 3600 * 1000;
 const SAY_SOFT_LIMIT = 45;

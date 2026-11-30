@@ -49,6 +49,28 @@ test('browser uses contract, renders transparent states, replays and switches in
     }
 });
 
+test('injury and disgust replay paints both registered PNGs for each expression', { timeout: 60000 }, async () => {
+    const server = await createPresentationServer();
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    try {
+        const page = await browser.newPage();
+        await page.goto(server.url + '/presentation?export=1&profile=desktop&typeMs=40');
+        await page.waitForFunction(() => window.presentationReady);
+        const log = await readFile(new URL('./fixtures/jingjing-expressions.jsonl', import.meta.url), 'utf8');
+        await page.evaluate(text => window.jingjingPresentation.loadReplay(text), log);
+        const stage = page.locator('#stage');
+        for (const [start, emotion] of [[500, 'worried'], [4200, 'crying'], [8000, 'disgust']]) {
+            for (const [offset, mouth] of [[0, 'open'], [30, 'closed']]) {
+                await page.evaluate(time => window.jingjingPresentation.renderAt(time), start + offset);
+                assert.equal(await stage.getAttribute('data-sprite'), `${emotion}_${mouth}.png`);
+            }
+        }
+    } finally {
+        await browser.close();
+        await server.close();
+    }
+});
+
 test('settings keyboard and director hotkeys emit the expected local action', { timeout: 60000 }, async () => {
     const server = await createPresentationServer();
     const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });

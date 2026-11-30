@@ -1,6 +1,6 @@
 """Composite only the changed face pixels of a raw image-tool edit onto the approved base sprite.
 
-Usage: composite.py <base.png> <raw.png> <out.png> [face|mouth|brows|oldbrows]
+Usage: composite.py <base.png> <raw.png> <out.png> [face|mouth|lips|brows|oldbrows] [--keep-alpha]
 Mask = pixels differing from base by >24 inside the face box, dilated and feathered.
 Outside the face box the output is byte-identical to the base; that is asserted.
 """
@@ -25,6 +25,9 @@ MODE = sys.argv[4] if len(sys.argv) > 4 else 'face'
 #           survive outside the other boxes and the frame shows two pairs.
 if MODE == 'mouth':
     FACE_BOX = (540, 580, 720, 690)
+elif MODE == 'lips':
+    # These open-mouth edits fit entirely between the eyes and above the jaw.
+    FACE_BOX = (562, 586, 668, 649)
 elif MODE == 'brows':
     FACE_BOX = (440, 455, 820, 512)
 elif MODE == 'oldbrows':
@@ -51,6 +54,8 @@ alpha = alpha * np.clip(edgeDistance / 12.0, 0.0, 1.0)
 alpha[~inside] = 0.0  # never leak outside the face box
 out = base * (1 - alpha[..., None]) + raw * alpha[..., None]
 out = np.clip(np.rint(out), 0, 255).astype(np.uint8)
+if '--keep-alpha' in sys.argv[5:]:
+    out[..., 3] = base[..., 3]
 Image.fromarray(out, 'RGBA').save(outPath)
 
 check = np.asarray(Image.open(outPath).convert('RGBA'))

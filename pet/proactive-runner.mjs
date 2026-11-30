@@ -21,14 +21,22 @@ const TRIGGER_LINES = {
     post_transaction: '刚做完一笔交易',
 }
 
+function focusedEvent(request) {
+    const focusId = request.triggers.find(trigger => trigger.kind === 'event')?.eventId
+    return focusId ? request.events.find(event => event.id === focusId) : undefined
+}
+
+const INJURY_PORTRAITS = new Map([
+    ['scav:injury_minor', 'worried'], ['health:minor', 'worried'],
+    ['scav:injury_major', 'crying'], ['health:serious', 'crying'],
+])
+
 /**
  * Thinking inputs for one consideration: why she is thinking now, the event the arbiter picked
  * (most important first, so one short reply covers it), then the rest of what happened.
  */
-export function proactiveInputs(request) {
+export function proactiveInputs(request, focus = focusedEvent(request)) {
     const reasons = [...new Set(request.triggers.map(trigger => TRIGGER_LINES[trigger.kind]).filter(Boolean))]
-    const focusId = request.triggers.find(trigger => trigger.kind === 'event')?.eventId
-    const focus = focusId ? request.events.find(event => event.id === focusId) : undefined
     const events = request.events
         .filter(event => event !== focus && (event.importance >= MIN_EVENT_IMPORTANCE || event.type === 'npc_dialogue'))
         .slice(-(focus ? MAX_EVENT_LINES - 1 : MAX_EVENT_LINES))
@@ -43,7 +51,7 @@ export class ProactiveRunner {
      * @param {import('../vendor/CharacterLife-VideoCohost/examples/video-cohost/events/config.ts').ProactiveSettings} options.settings
      * @param {string} options.eventsDir   recorder directory written by the CL server
      * @param {string} options.logDir      decision log directory
-     * @param {(inputs: Array<{kind: 'event', text: string}>, onSpeaking: () => void) => Promise<{should_speak: boolean, utterance: string | null, reason: string}>} options.think
+     * @param {(inputs: Array<{kind: 'event', text: string}>, onSpeaking: () => void, portraitEmotion?: string) => Promise<{should_speak: boolean, utterance: string | null, reason: string}>} options.think
      *   call onSpeaking when her line actually starts, so cooldown counts even if the host interrupts it
      * @param {() => boolean} options.isBusy  she is thinking, speaking, showing a reply, or host speech is waiting in the turn gate
      * @param {() => string | null | undefined} [options.visitor]  live visitor from the reader snapshot; undefined when unknown
@@ -62,9 +70,11 @@ export class ProactiveRunner {
             now,
             log: entry => { sink.append({ ...entry, wall: new Date(entry.at).toISOString() }).catch(onError) },
             think: async request => {
-                const inputs = proactiveInputs(request)
+                const focus = focusedEvent(request)
+                const inputs = proactiveInputs(request, focus)
                 if (!inputs.length) return { should_speak: false, utterance: null, reason: '没有可说的内容' }
-                return await think(inputs, request.onSpeaking)
+                const portraitEmotion = focus?.type === 'action' ? INJURY_PORTRAITS.get(focus.payload.type) : undefined
+                return await think(inputs, request.onSpeaking, portraitEmotion)
             },
         })
         this.feed = new GameEventFeed({

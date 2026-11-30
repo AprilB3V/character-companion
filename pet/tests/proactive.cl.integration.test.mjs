@@ -139,6 +139,18 @@ test('after a sale she thinks on her own and speaks, marked as proactive; every 
     });
 });
 
+for (const [tag, emotion] of [['scav:injury_minor', 'worried'], ['health:serious', 'crying']]) {
+    test(`a reply about ${tag} uses ${emotion} from speech start to finish`, { timeout: 40000 }, async () => {
+        await withStack(async ({ events, waitFor, publish, thinker }) => {
+            thinker.script.push({ decision: 'reply', emotion: 'serious' });
+            await publish({ type: 'action', importance: 1, payload: { type: tag, target: '店主受伤了' } });
+            await waitFor(list => list.some(event => event.type === 'end'));
+            assert.equal(events.find(event => event.type === 'start').emotion, emotion);
+            assert.equal(events.find(event => event.type === 'end').emotion, emotion);
+        });
+    });
+}
+
 test('when the thinker stays silent nothing is shown and the decision is logged', { timeout: 40000 }, async () => {
     await withStack(async ({ events, waitFor, publish, decisions, main }) => {
         await publish(sale);
