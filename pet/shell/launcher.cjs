@@ -16,7 +16,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(pageOrigin) || !app.requestSingleInstanc
     app.whenReady().then(() => {
         win = new BrowserWindow({
             width: 1000, height: 680, minWidth: 760, minHeight: 540,
-            title: '鲸鲸 · 启动器', backgroundColor: '#fbf4e4', autoHideMenuBar: true,
+            title: 'CharacterLife · 角色伴侣', backgroundColor: '#fbf4e4', autoHideMenuBar: true,
             icon: path.join(__dirname, '..', 'assets', 'jingjing-avatar.png'),
             webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
         });

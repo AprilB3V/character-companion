@@ -2,6 +2,7 @@ param([switch]$NoWindow, [switch]$LegacyWindow, [switch]$Installed, [switch]$Dem
 
 $ErrorActionPreference = 'Stop'
 $overlayDir = $PSScriptRoot
+. (Join-Path $overlayDir 'launcher\processes.ps1')
 $workspaceDir = Split-Path $overlayDir -Parent
 # Optional machine-specific overrides (gitignored); see local.example.ps1.
 $localConfig = Join-Path $overlayDir 'local.ps1'
@@ -22,17 +23,34 @@ $useSpeech = !$Installed
 $clPort = 8787
 $consolePort = 8788
 $relayPort = 8790
+$expectedId = 'jingjing'
+$expectedTemplate = 'jingjing'
+$custom = $env:CL_COMPANION_PACK -or $env:CL_COMPANION_CHARACTER_ID -or $env:CL_COMPANION_TEMPLATE_ID
+if ($custom -and !$Installed) { throw 'A desktop character pack requires -Installed.' }
 if ($Installed) {
-    $installData = Join-Path $env:LOCALAPPDATA 'CharacterCompanion'
+    $installData = Get-CompanionHome
     $statePath = Join-Path $installData 'running-processes.json'
     $logDir = Join-Path $installData 'logs'
-    $envPath = Join-Path $installData 'config\.env.video.local'
+    $envPath = Get-CompanionConfig $installData
     $cohostDir = Join-Path $workspaceDir 'vendor\CharacterLife-VideoCohost'
-    $env:CHARACTERLIFE_VIDEO_DB = Join-Path $installData 'data\characterlife.db'
-    $env:JINGJING_DATA_DIR = Join-Path $installData 'data'
-    $env:JINGJING_OVERLAY_DIR = $installData
-    $env:JINGJING_KNOWLEDGE_PATH = (Get-ChildItem -LiteralPath (Join-Path $overlayDir 'knowledge') -Filter 'Probably-Stolen-*-v2.md' -File | Select-Object -First 1).FullName
-    $env:JINGJING_ELECTRON_DATA = Join-Path $installData 'electron'
+    if ($custom) {
+        if (!$env:CL_COMPANION_PACK -or !$env:CL_COMPANION_TEMPLATE_ID -or
+            $env:CL_COMPANION_CHARACTER_ID -cnotmatch '^[a-z0-9]+(-[a-z0-9]+)*$' -or $env:CL_COMPANION_CHARACTER_ID -eq 'jingjing') {
+            throw 'Invalid desktop character binding.'
+        }
+        $expectedId = $env:CL_COMPANION_CHARACTER_ID
+        $expectedTemplate = $env:CL_COMPANION_TEMPLATE_ID
+        $manifestPath = Join-Path $env:CL_COMPANION_PACK 'character.json'
+        $packHash = Get-CompanionFileHash $manifestPath
+        $env:JINGJING_ELECTRON_DATA = Join-Path $installData "data\characters\$expectedId\electron"
+    } else {
+        $env:CHARACTERLIFE_VIDEO_DB = Join-Path $installData 'data\characterlife.db'
+        $env:JINGJING_DATA_DIR = Join-Path $installData 'data'
+        $env:JINGJING_OVERLAY_DIR = $installData
+        $env:JINGJING_KNOWLEDGE_PATH = (Get-ChildItem -LiteralPath (Join-Path $overlayDir 'knowledge') -Filter 'Probably-Stolen-*-v2.md' -File | Select-Object -First 1).FullName
+        $env:JINGJING_ELECTRON_DATA = Join-Path $installData 'electron'
+    }
+    $homeMarker = '--companion-home="{0}"' -f $installData
     Remove-Item Env:HISTORY_DB -ErrorAction SilentlyContinue
     if ($env:CHARACTERLIFE_PORT) { $clPort = [int]$env:CHARACTERLIFE_PORT }
     if ($env:CHARACTERLIFE_CONSOLE_PORT) { $consolePort = [int]$env:CHARACTERLIFE_CONSOLE_PORT }
@@ -46,7 +64,7 @@ if ($Installed) {
     if ($LegacyWindow) { throw 'The installed companion requires the Electron window.' }
     if (!$NoWindow -and !(Test-Path -LiteralPath $electronExe)) { throw 'Run install.cmd before starting the companion.' }
 }
-if (!(Test-Path -LiteralPath (Join-Path $cohostDir 'examples/video-cohost/start-server.ts'))) { throw "Missing video cohost repository: $cohostDir" }
+if (!$custom -and !(Test-Path -LiteralPath (Join-Path $cohostDir 'examples/video-cohost/start-server.ts'))) { throw "Missing video cohost repository: $cohostDir" }
 $env:PYTHONUTF8 = '1'
 $env:NO_PROXY = 'localhost,127.0.0.1'
 $env:no_proxy = $env:NO_PROXY
@@ -59,6 +77,9 @@ $env:ASR_URL = 'http://127.0.0.1:8791'
 Remove-Item Env:DEEPSEEK_API_KEY, Env:DEEPSEEK_BASE_URL, Env:DEEPSEEK_MODEL -ErrorAction SilentlyContinue
 
 function Get-ListenerProcess($port) {
+    # Most ports are free on a fresh start. Only query the Windows process table for actual listeners.
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    if ($listeners.Port -notcontains [int]$port) { return $null }
     $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($listener) { return [int]$listener.OwningProcess }
     return $null
@@ -85,13 +106,15 @@ New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 if ($useSpeech -and !(Test-Path -LiteralPath $asrPython)) { throw 'Missing installed speech-recognition Python environment.' }
 $nodePath = (Get-Command node -ErrorAction Stop).Source
 $envFileArgument = '--env-file="{0}"' -f $envPath
+$transitionLock = Enter-CompanionLock $statePath
 $previousState = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $state = [ordered]@{}
 $startedProcesses = @()
 trap {
     foreach ($process in $startedProcesses) {
-        Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+        if (!$process.HasExited) { Stop-Process -InputObject $process -ErrorAction SilentlyContinue }
     }
+    if ($transitionLock) { $transitionLock.ReleaseMutex(); $transitionLock.Dispose() }
     break
 }
 if ($Installed) {
@@ -105,54 +128,50 @@ if ($Installed) {
         throw 'Model configuration is required. Run Configure.cmd (or CharacterCompanion.cmd setup) to open the settings page, save the API key, base URL and model name, then start again. Use CharacterCompanion.cmd -Demo only for offline fixed-response testing.'
     }
     $modelStatus = $modelStatusJson | ConvertFrom-Json
-    $configStream = [IO.File]::OpenRead($envPath)
-    $configHasher = [Security.Cryptography.SHA256]::Create()
-    try {
-        $configHash = [BitConverter]::ToString($configHasher.ComputeHash($configStream)).Replace('-', '')
-    } finally {
-        $configStream.Dispose()
-        $configHasher.Dispose()
+    $configHash = Get-CompanionFileHash $envPath
+    $owned = @{}
+    foreach ($role in @('cl', 'relay', 'window')) {
+        $owned[$role] = Get-CompanionProcess $previousState $role $installData $overlayDir
     }
-    $ownedServices = @()
+    $changedPorts = $previousState.relayPort -and ($previousState.relayPort -ne $relayPort -or $previousState.clPort -ne $clPort -or $previousState.consolePort -ne $consolePort)
     foreach ($service in @(
-        @{ name = 'cl'; port = $clPort; pattern = 'examples[/\\]video-cohost[/\\]start-server\.ts|kernel-server\.mjs' },
-        @{ name = 'relay'; port = $relayPort; pattern = 'relay\.mjs' }
+        @{ name = 'cl'; port = $clPort },
+        @{ name = 'relay'; port = $relayPort }
     )) {
         $listener = Get-ListenerProcess $service.port
-        if (!$listener) { continue }
-        $name = $service.name
-        $details = Get-CimInstance Win32_Process -Filter "ProcessId=$listener"
-        $recordedStart = $previousState.($name + 'StartedAt')
-        $sameStart = !$recordedStart -or ($details -and ([DateTimeOffset]$details.CreationDate).UtcDateTime -eq ([DateTimeOffset]$recordedStart).UtcDateTime)
-        if (!$previousState.installed -or $previousState.$name -ne $listener -or !$sameStart -or $details.CommandLine -notmatch $service.pattern -or $details.CommandLine.IndexOf($envPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        $details = $owned[$service.name]
+        if ($listener -and (!$details -or $details.ProcessId -ne $listener)) {
             throw "Port $($service.port) is already in use. Stop the existing service and try again."
         }
-        $ownedServices += $details
+        if ($details -and $details.ProcessId -ne $listener) { $changedPorts = $true }
     }
     $consoleListener = Get-ListenerProcess $consolePort
     if ($consoleListener -and $consoleListener -ne (Get-ListenerProcess $clPort)) {
         throw "Port $consolePort is already in use. Stop the existing service and try again."
     }
-    if ($previousState -and ($previousState.configHash -ne $configHash -or $previousState.modelMode -ne $modelStatus.mode)) {
-        # Reload only verified companion processes when configuration or mode changes.
-        [array]::Reverse($ownedServices)
-        foreach ($owned in $ownedServices) {
-            $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($owned.ProcessId)"
-            if ($current -and $current.CreationDate -eq $owned.CreationDate) {
-                $process = Get-Process -Id $owned.ProcessId
-                Stop-Process -Id $owned.ProcessId -ErrorAction Stop
-                if (!$process.WaitForExit(5000)) { throw 'The previous companion service did not stop.' }
-            }
-        }
+    $previousId = if ($previousState.characterId) { $previousState.characterId } else { 'jingjing' }
+    if ($previousState -and ($changedPorts -or $previousId -cne $expectedId -or $previousState.packHash -ne $packHash -or
+            $previousState.configHash -ne $configHash -or $previousState.modelMode -ne $modelStatus.mode)) {
+        foreach ($role in @('window', 'relay', 'cl')) { Stop-CompanionProcess $owned[$role] }
+        $owned = @{}
     }
     $state.installed = $true
+    $state.dataRoot = $installData
+    $state.characterId = $expectedId
+    $state.packHash = $packHash
+    $state.relayPort = $relayPort
+    $state.clPort = $clPort
+    $state.consolePort = $consolePort
     $state.configHash = $configHash
     $state.modelMode = $modelStatus.mode
 }
 
 if (!(Get-ListenerProcess $clPort)) {
     $kernelEntry = if ($Installed) { '"{0}"' -f (Join-Path $overlayDir 'kernel-server.mjs') } else { 'examples/video-cohost/start-server.ts' }
-    $clProcess = Start-Background $nodePath @($envFileArgument, $kernelEntry) $cohostDir 'cl'
+    $kernelArgs = @($envFileArgument, $kernelEntry)
+    if ($Installed) { $kernelArgs += $homeMarker }
+    $kernelDir = if ($custom) { $overlayDir } else { $cohostDir }
+    $clProcess = Start-Background $nodePath $kernelArgs $kernelDir 'cl'
     $startedProcesses += $clProcess
     $null = Wait-Service "$env:CL_URL/healthz" $clProcess
 }
@@ -166,31 +185,33 @@ if ($useSpeech -and !(Get-ListenerProcess 8791)) {
 if ($useSpeech) { $state.asr = Get-ListenerProcess 8791 }
 
 if (!(Get-ListenerProcess $relayPort)) {
-    $relayProcess = Start-Background $nodePath @($envFileArgument, 'relay.mjs') $overlayDir 'relay'
+    $relayArgs = @($envFileArgument, 'relay.mjs')
+    if ($Installed) { $relayArgs += $homeMarker }
+    $relayProcess = Start-Background $nodePath $relayArgs $overlayDir 'relay'
     $startedProcesses += $relayProcess
-    $null = Wait-Service "$relayUrl/history" $relayProcess
+    $null = Wait-Service "$relayUrl/api/status" $relayProcess
 }
 $state.relay = Get-ListenerProcess $relayPort
 $health = Invoke-RestMethod -Uri "$relayUrl/api/status" -TimeoutSec 15
 if (!$health.cl.connected -or ($useSpeech -and !$health.asr.ready)) { throw 'CL or speech recognition is not ready; check local logs.' }
 if ($Installed -and !$health.asr.disabled) { throw 'The running relay is not in installed text mode.' }
 if ($Installed -and $health.model.mode -ne $modelStatus.mode) { throw 'The running companion model mode does not match the configuration.' }
-if ($Installed -and $health.cl.character.id -ne 'jingjing') { throw 'The running kernel is not bound to the Jingjing character.' }
-
-if ($previousState -and $previousState.window) {
-    $existingWindow = Get-CimInstance Win32_Process -Filter "ProcessId=$($previousState.window)"
-    $recordedStart = $previousState.windowStartedAt
-    $sameStart = !$recordedStart -or ($existingWindow -and ([DateTimeOffset]$existingWindow.CreationDate).UtcDateTime -eq ([DateTimeOffset]$recordedStart).UtcDateTime)
-    $legacyWindowMatches = !$Installed -or $recordedStart -or ($existingWindow -and $existingWindow.ExecutablePath -ieq $electronExe)
-    if ($existingWindow -and $sameStart -and $legacyWindowMatches -and $existingWindow.CommandLine -match 'float_window\.py|shell[/\\]main\.cjs') { $state.window = $existingWindow.ProcessId }
+if ($Installed -and ($health.cl.character.id -cne $expectedTemplate -or ($custom -and $health.binding.characterId -cne $expectedId))) {
+    throw 'The running kernel is not bound to the selected character.'
 }
+if ($custom) { $env:CL_COMPANION_NAME = $health.cl.character.name }
+
+$existingWindow = if ($Installed) { $owned.window } else { Get-CompanionProcess $previousState 'window' $null $overlayDir }
+if ($existingWindow) { $state.window = $existingWindow.ProcessId }
 if (!$NoWindow -and !$state.window) {
     # This is the requested visible interactive overlay, not a background helper.
     $windowLogs = @{ RedirectStandardOutput = (Join-Path $logDir 'window.stdout.log'); RedirectStandardError = (Join-Path $logDir 'window.stderr.log') }
     if ($LegacyWindow -or !(Test-Path -LiteralPath $electronExe)) {
         $windowProcess = Start-Process -FilePath $windowPython -ArgumentList 'float_window.py' -WorkingDirectory $overlayDir -WindowStyle Normal -PassThru @windowLogs
     } else {
-        $windowProcess = Start-Process -FilePath $electronExe -ArgumentList 'shell\main.cjs' -WorkingDirectory $overlayDir -PassThru @windowLogs
+        $windowArgs = @('shell\main.cjs')
+        if ($Installed) { $windowArgs += $homeMarker }
+        $windowProcess = Start-Process -FilePath $electronExe -ArgumentList $windowArgs -WorkingDirectory $overlayDir -PassThru @windowLogs
     }
     $state.window = $windowProcess.Id
     $startedProcesses += $windowProcess
@@ -201,9 +222,12 @@ if ($Installed) {
             $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($state.$name)"
             if (!$details) { throw "Companion process exited before startup completed: $name" }
             $state[$name + 'StartedAt'] = $details.CreationDate.ToUniversalTime().ToString('o')
+            $state[$name + 'Scoped'] = $details.CommandLine.IndexOf($homeMarker, [StringComparison]::OrdinalIgnoreCase) -ge 0
         }
     }
 }
-$state | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding utf8
-Write-Host 'Jingjing ready.'
-Write-Host ('CL memory connected; stored memories: ' + $health.cl.memories)
+Write-CompanionRecord $state $statePath
+$transitionLock.ReleaseMutex()
+$transitionLock.Dispose()
+if ($custom) { Write-Host ($health.cl.character.name + ' ready.') } else { Write-Host 'Jingjing ready.' }
+if ($custom) { Write-Host 'CL memory connected.' } else { Write-Host ('CL memory connected; stored memories: ' + $health.cl.memories) }

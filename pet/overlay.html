@@ -464,7 +464,7 @@
 
         async function loadHistory() {
             try {
-                const response = await fetch('/history', { cache:'no-store' });
+                const response = await fetch('/history', { cache:'no-store', headers:{'X-Companion-Binding':'jingjing'} });
                 if (!response.ok) throw new Error('history unavailable');
                 savedConversations = (await response.json()).conversations;
                 renderHistory();
@@ -537,7 +537,7 @@
             sendButton.disabled = true;
             try {
                 const response = await fetch('/api/chat', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Companion-Binding':'jingjing' },
                     body: JSON.stringify({ text, stream: true }),
                 });
                 const reply = await response.json();
@@ -555,7 +555,7 @@
         let companionPoll = null;
         async function refreshServices() {
             try {
-                const response = await fetch('/api/status');
+                const response = await fetch('/api/status', { headers:{'X-Companion-Binding':'jingjing'} });
                 serviceStatus = await response.json();
                 if (serviceStatus.model) {
                     const model = serviceStatus.model;

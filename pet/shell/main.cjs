@@ -9,6 +9,8 @@ const OVERLAY_DIR = path.resolve(__dirname, '..');
 const RELAY_ORIGIN = process.env.JINGJING_RELAY_ORIGIN || 'http://127.0.0.1:8790';
 const ELECTRON_DATA_DIR = process.env.JINGJING_ELECTRON_DATA || path.join(OVERLAY_DIR, 'electron-data');
 const STATE_PATH = path.join(ELECTRON_DATA_DIR, 'window-state.json');
+const CUSTOM_CHARACTER = Boolean(process.env.CL_COMPANION_PACK);
+const CHARACTER_NAME = CUSTOM_CHARACTER ? process.env.CL_COMPANION_NAME || '桌面角色' : '鲸鲸';
 const DEFAULT_STATE = { width: 420, height: 520, x: null, y: null, compact: false, panelAlpha: 0.78, alwaysOnTop: true, clickThrough: false };
 const COMPACT_SIZE = { width: 260, height: 300 };
 const MIN_SIZE = { width: 240, height: 220 };
@@ -29,6 +31,8 @@ function isRelayUrl(url) {
 let win = null;
 let tray = null;
 let state = loadState();
+if (CUSTOM_CHARACTER) state.compact = false;
+let characterIcon;
 let saveTimer = null;
 let pointerTask = null;
 let quitting = false;
@@ -99,8 +103,8 @@ function createWindow() {
         fullscreenable: false,
         alwaysOnTop: state.alwaysOnTop,
         skipTaskbar: false,
-        title: '鲸鲸',
-        icon: path.join(OVERLAY_DIR, 'assets', 'jingjing-avatar.png'),
+        title: CHARACTER_NAME,
+        icon: characterIcon,
         webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
     });
     // At 150% scaling a new transparent window comes out ~2px larger than asked; reapplying the bounds corrects it,
@@ -139,7 +143,7 @@ function toggleVisible(force) {
 }
 
 function setCompact(compact) {
-    if (!win || state.compact === compact) return;
+    if (CUSTOM_CHARACTER || !win || state.compact === compact) return;
     rememberBounds();
     state.compact = compact;
     const current = win.getBounds();
@@ -188,8 +192,8 @@ function menuTemplate() {
         label, type: 'radio', checked: Math.abs(state.panelAlpha - value) < 0.01, click: () => setPanelAlpha(value),
     }));
     return [
-        { label: win.isVisible() ? `隐藏鲸鲸\t${SHORTCUT_TOGGLE}` : `显示鲸鲸\t${SHORTCUT_TOGGLE}`, click: () => toggleVisible() },
-        { label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) },
+        { label: (win.isVisible() ? '隐藏' : '显示') + CHARACTER_NAME + '\t' + SHORTCUT_TOGGLE, click: () => toggleVisible() },
+        ...(!CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
         { label: '置顶', type: 'checkbox', checked: state.alwaysOnTop, click: item => setAlwaysOnTop(item.checked) },
         { label: `鼠标穿透\t${SHORTCUT_CLICK_THROUGH}`, type: 'checkbox', checked: state.clickThrough, click: item => setClickThrough(item.checked) },
         { label: '面板背景', submenu: alphaItems },
@@ -206,7 +210,9 @@ function menuTemplate() {
 // The launcher and settings pages are separate local Node servers; node comes from PATH (the portable launcher adds its runtime).
 function openLocalPage(script) {
     try {
-        const child = spawn('node', [path.join(OVERLAY_DIR, script)], { cwd: OVERLAY_DIR, detached: true, stdio: 'ignore', windowsHide: true });
+        const env = { ...process.env };
+        for (const key of ['CL_COMPANION_PACK', 'CL_COMPANION_CHARACTER_ID', 'CL_COMPANION_TEMPLATE_ID', 'CL_COMPANION_NAME']) delete env[key];
+        const child = spawn('node', [path.join(OVERLAY_DIR, script)], { cwd: OVERLAY_DIR, env, detached: true, stdio: 'ignore', windowsHide: true });
         child.on('error', error => console.error(`Cannot open ${script}:`, error.message));
         child.unref();
     } catch (error) {
@@ -217,11 +223,23 @@ function openLocalPage(script) {
 function rebuildTrayMenu() {
     if (!tray || !win) return;
     tray.setContextMenu(Menu.buildFromTemplate(menuTemplate()));
-    tray.setToolTip(state.clickThrough ? '鲸鲸（鼠标穿透中）' : '鲸鲸');
+    tray.setToolTip(CHARACTER_NAME + (state.clickThrough ? '（鼠标穿透中）' : ''));
+}
+
+async function loadIcon() {
+    if (!CUSTOM_CHARACTER) return nativeImage.createFromPath(path.join(OVERLAY_DIR, 'assets', 'jingjing-avatar.png'));
+    try {
+        const response = await fetch(RELAY_ORIGIN + '/portrait', { signal: AbortSignal.timeout(3000) });
+        if (response.ok) {
+            const icon = nativeImage.createFromBuffer(Buffer.from(await response.arrayBuffer()));
+            if (!icon.isEmpty()) return icon;
+        }
+    } catch { /* The default application icon also works without a portrait. */ }
+    return app.getFileIcon(process.execPath);
 }
 
 function createTray() {
-    const icon = nativeImage.createFromPath(path.join(OVERLAY_DIR, 'assets', 'jingjing-avatar.png')).resize({ width: 32, height: 32 });
+    const icon = characterIcon.resize({ width: 32, height: 32 });
     tray = new Tray(icon);
     tray.on('click', () => toggleVisible());
     rebuildTrayMenu();
@@ -280,18 +298,19 @@ ipcMain.on('shell:command', (event, command, value) => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
     app.on('second-instance', () => toggleVisible(true));
-    app.whenReady().then(() => {
+    app.whenReady().then(async () => {
         // The overlay needs the microphone for voice input; nothing else is granted ('media' would also cover the camera).
         session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
             const audioOnly = permission === 'media' && Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0 && details.mediaTypes.every(type => type === 'audio');
-            callback(audioOnly && isRelayUrl(details.requestingUrl ?? contents.getURL()));
+            callback(!CUSTOM_CHARACTER && audioOnly && isRelayUrl(details.requestingUrl ?? contents.getURL()));
         });
-        session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => permission === 'media' && details?.mediaType === 'audio' && isRelayUrl(requestingOrigin));
+        session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => !CUSTOM_CHARACTER && permission === 'media' && details?.mediaType === 'audio' && isRelayUrl(requestingOrigin));
         // Links such as the 立绘 settings page open as plain windows instead of inside the overlay.
         app.on('web-contents-created', (_event, contents) => contents.setWindowOpenHandler(({ url }) => ({
-            action: isRelayUrl(url) ? 'allow' : 'deny',
-            overrideBrowserWindowOptions: { width: 960, height: 640, autoHideMenuBar: true, title: '鲸鲸 · 立绘设置' },
+            action: !CUSTOM_CHARACTER && isRelayUrl(url) ? 'allow' : 'deny',
+            overrideBrowserWindowOptions: { width: 960, height: 640, autoHideMenuBar: true, title: CHARACTER_NAME + ' · 立绘设置' },
         })));
+        characterIcon = await loadIcon();
         createWindow();
         createTray();
         globalShortcut.register(SHORTCUT_TOGGLE, () => toggleVisible());

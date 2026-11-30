@@ -1,6 +1,5 @@
 // Launcher session: remembers the last character/world pair and enters or leaves a world.
-// One world runs at a time (the relay and overlay ports are shared). Switching worlds restarts the relay
-// and window but keeps the CL kernel, whose memories belong to the character; leaving stops everything.
+// Worlds share the relay and overlay ports. A kernel belongs to one version of a character.
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
@@ -37,7 +36,7 @@ export async function writeState(statePath, state) {
  * @param {string} deps.installDir
  * @param {(ports: object) => Promise<boolean|object>} deps.running   companion status at these ports, false when stopped
  * @param {() => Promise<object|null>} deps.pickPorts   free relay/cl/console ports for a fresh start
- * @param {(env: object, ports: object) => Promise<{ok: boolean, output?: string}>} deps.start
+ * @param {(env: object, ports: object, character: object) => Promise<{ok: boolean, output?: string}>} deps.start
  * @param {(options: {includeKernel: boolean}) => Promise<{ok: boolean, output?: string}>} deps.stop
  */
 export function createSession(deps) {
@@ -51,16 +50,24 @@ export function createSession(deps) {
         const world = worlds.find(item => item.id === worldId);
         if (!character) return { error: '找不到这个角色。' };
         if (!world) return { error: '找不到这个世界。' };
-        if (!character.available) return { error: `${character.name} 暂时还不能进入世界（内核目前只支持鲸鲸）。` };
+        if (!character.available) return { error: `${character.name} 的角色包还不能运行。` };
+        if (character.editable && world.kind !== 'desktop') return { error: '自建角色目前可以进入桌面闲聊。' };
         if (!worldAllows(world, character.id)) return { error: `${character.name} 不能进入「${world.name}」。` };
         return { character, world };
+    }
+
+    function matchesBinding(running, characterId, version) {
+        if (!running || running.cl === false) return false;
+        if (running.binding) return running.binding.characterId === characterId && running.binding.version === version;
+        // Relays from before the character library always ran Jingjing.
+        return characterId === 'jingjing' && (!running.templateId || running.templateId === 'jingjing');
     }
 
     async function status() {
         const state = await readState(deps.statePath);
         const running = await deps.running(currentPorts(state));
         // A companion started outside the launcher has no known world.
-        const active = running ? state.active : null;
+        const active = state.active && matchesBinding(running, state.active.characterId, state.active.characterVersion) ? state.active : null;
         return { last: state.last, active, running: Boolean(running), ports: running ? currentPorts(state) : null, settings: state.settings };
     }
 
@@ -86,24 +93,29 @@ export function createSession(deps) {
         const state = await readState(deps.statePath);
         const running = await deps.running(currentPorts(state));
         const values = settingValues(pair.world, state.settings[worldId]);
-        const sameWorld = running && state.active?.characterId === characterId && state.active?.worldId === worldId;
+        const version = pair.character.editable ? pair.character.version : undefined;
+        const sameKernel = matchesBinding(running, characterId, version)
+            && (!running.binding || running.binding.templateId === pair.character.kernelCharacterId);
+        const sameWorld = sameKernel && state.active?.characterId === characterId && state.active?.worldId === worldId
+            && state.active.characterVersion === version;
         // Re-entering the running world with changed settings restarts the window and relay to apply them.
         const sameSettings = JSON.stringify(state.active?.settings ?? settingValues(pair.world)) === JSON.stringify(values);
         if (sameWorld && sameSettings) return { ok: true, message: `已经在「${pair.world.name}」里了。`, alreadyRunning: true };
-        // Switching keeps the running kernel on its ports; a fresh start looks for free ones.
+        // Stop an orphaned kernel after a relay crash before selecting another port block.
         let ports = currentPorts(state);
-        if (running) {
-            const stopped = await deps.stop({ includeKernel: false });
-            if (!stopped.ok) return { ok: false, message: '切换世界时没能停下当前的浮窗。', output: stopped.output };
-        } else {
+        if (running || state.ports) {
+            const stopped = await deps.stop({ includeKernel: !sameKernel });
+            if (!stopped.ok) return { ok: false, message: '没能停下当前角色，请查看启动日志。', output: stopped.output };
+        }
+        if (!running) {
             ports = await deps.pickPorts();
             if (!ports) return { ok: false, message: '找不到空闲端口（8787–8890 都被占用），请先关掉一些本机服务。' };
         }
         const env = { ...expandEnv(pair.world.env, { installDir: deps.installDir }), ...settingsEnv(pair.world, values) };
-        const started = await deps.start(env, ports);
+        const started = await deps.start(env, ports, pair.character);
         const pairRef = { characterId, worldId };
         // Remember the choice even on failure, so "continue" retries the same pair.
-        await writeState(deps.statePath, { ...state, last: pairRef, active: started.ok ? { ...pairRef, since: now(), settings: values } : null,
+        await writeState(deps.statePath, { ...state, last: pairRef, active: started.ok ? { ...pairRef, ...(version === undefined ? {} : { characterVersion: version }), since: now(), settings: values } : null,
             ports: started.ok ? ports : state.ports });
         return started.ok
             ? { ok: true, message: `${pair.character.name} 已进入「${pair.world.name}」。` }

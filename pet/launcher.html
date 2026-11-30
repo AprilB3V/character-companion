@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>鲸鲸 · 启动器</title>
+<title>角色伴侣 · 启动器</title>
 <style>
     /* CL paper-lab style; tokens copied from CL/design/tokens.css */
     :root {
@@ -128,6 +128,7 @@
     .pill.bad { background: #ffc9c0; }
     kbd { font-family: var(--cl-font-mono); font-size: 12px; border: 1.5px solid var(--cl-ink-soft); border-radius: 4px; padding: 0 4px; background: var(--cl-card); }
 </style>
+<link rel="stylesheet" href="/launcher/editor.css">
 </head>
 <body>
 <main>
@@ -139,7 +140,7 @@
         <div id="homeNotice"></div>
         <div class="menu">
             <button class="btn primary continue" id="continueBtn" hidden>
-                <img id="continueImg" alt="">
+                <span class="continue-portrait" aria-hidden="true"><img id="continueImg" alt=""><span id="continueInitial" hidden></span></span>
                 <span class="meta"><span id="continueTitle">继续</span><small id="continueSub"></small></span>
             </button>
             <button class="btn" id="leaveBtn" hidden>离开当前世界</button>
@@ -160,11 +161,95 @@
                 <p class="sub">单击选中，双击直接去选世界。</p>
             </div>
         </div>
+        <div id="charNotice" role="status"></div>
         <div class="grid" id="charGrid"></div>
-        <div class="bar">
+        <div class="bar char-bar">
             <button class="btn" data-back>← 返回 <kbd>Esc</kbd></button>
+            <button class="btn" id="editCharBtn" hidden>编辑选中角色</button>
             <button class="btn primary" id="toWorldsBtn" disabled>下一步：选世界 →</button>
         </div>
+    </section>
+
+    <section id="characterEditor" class="view" aria-labelledby="edTitle">
+        <div class="head">
+            <div>
+                <div class="crumbs">主界面 / 角色 / 角色工作室</div>
+                <h2 id="edTitle" tabindex="-1">新建角色</h2>
+            </div>
+            <button type="button" class="link ed-back">← 返回角色列表</button>
+        </div>
+        <div id="edNotice" role="status" aria-live="polite"></div>
+        <fieldset id="edStart" class="ed-bare">
+            <div class="ed-start-layout">
+                <section class="ed-panel">
+                    <h3>选择起点</h3>
+                    <label class="ed-field">角色名字 <small>可稍后填写</small>
+                        <input id="edStartName" maxlength="80" autocomplete="off">
+                    </label>
+                    <div class="ed-seeds" id="edSeeds"></div>
+                    <div id="edStartWeights"></div>
+                </section>
+                <section class="ed-panel">
+                    <h3>导入已有角色</h3>
+                    <label class="ed-field">酒馆角色卡 <small>PNG 或 JSON，最大 8 MiB</small>
+                        <input id="edFile" type="file" accept=".png,.json,image/png,application/json">
+                    </label>
+                    <hr>
+                    <h3>一句话起草</h3>
+                    <label class="ed-field" for="edDescription">这个角色是什么样的人？
+                        <textarea id="edDescription" rows="3" minlength="10" maxlength="4000" placeholder="一位替人修旧收音机的店主，习惯把难题解释成小故事。"></textarea>
+                    </label>
+                    <p id="edModel" class="ed-hint"></p>
+                    <button type="button" id="edDescribe" class="btn">生成草稿</button>
+                    <button type="button" id="edModelSettings" class="link">去配置模型</button>
+                </section>
+            </div>
+        </fieldset>
+        <form id="edForm" hidden>
+            <fieldset id="edControls" class="ed-bare">
+                <div class="ed-layout">
+                    <div class="ed-fields">
+                        <section class="ed-panel">
+                            <h3>公开名片</h3>
+                            <div id="edPublicFields"></div>
+                        </section>
+                        <section class="ed-panel">
+                            <h3>性格与经历</h3>
+                            <div id="edPersonaFields"></div>
+                            <details class="ed-extra">
+                                <summary>更多人设与问候</summary>
+                                <div id="edExtraFields"></div>
+                            </details>
+                        </section>
+                        <section class="ed-panel" aria-labelledby="edPointsTitle">
+                            <div class="ed-section-head"><h3 id="edPointsTitle">人格配点</h3><span class="tag" id="edPresetName"></span></div>
+                            <p class="ed-hint">把 12 点分给四种倾向。减下一项的点数，就能加到另一项。</p>
+                            <div id="edPoints" class="ed-points"></div>
+                            <div class="ed-line">
+                                <output id="edPointTotal" aria-live="polite"></output>
+                                <button type="button" class="btn ed-compact" id="edRoll">重新随机</button>
+                            </div>
+                            <div id="edFormWeights"></div>
+                            <div id="edSuggestions"></div>
+                        </section>
+                    </div>
+                    <aside class="ed-side" aria-labelledby="edCardTitle">
+                        <div class="ed-side-inner">
+                            <h3 id="edCardTitle">名片预览</h3>
+                            <canvas id="edCard" role="img" aria-label="公开名片"></canvas>
+                            <p class="ed-hint">图片收录肖像、名字、身份和公开简介。</p>
+                            <button type="button" id="edExport" class="btn">导出名片 PNG</button>
+                        </div>
+                    </aside>
+                </div>
+                <div id="edSaveNotice" aria-live="polite" role="status"></div>
+                <div class="bar ed-actions">
+                    <button type="button" class="btn ed-back">← 返回角色列表 <kbd>Esc</kbd></button>
+                    <button type="submit" id="edSave" class="btn primary">保存角色</button>
+                    <button type="button" id="edDesktop" class="btn primary" hidden>进入桌面闲聊 →</button>
+                </div>
+            </fieldset>
+        </form>
     </section>
 
     <section id="worlds" class="view" aria-labelledby="worldTitle">
@@ -191,7 +276,9 @@
     <div class="box"><div class="hand" id="busyText">正在进入<span class="dots"></span></div><p class="sub" style="font-size:14px">首次启动可能要半分钟。</p></div>
 </div>
 
-<script>
+<script type="module">
+import { createCharacterEditor, nameInitial } from '/launcher/editor.mjs';
+
 const PAGE_SESSION = '__SESSION_TOKEN__';
 const $ = id => document.getElementById(id);
 const state = { catalog: null, view: 'home', characterId: null, worldId: null, browseOnly: false };
@@ -209,7 +296,7 @@ async function api(path, body) {
 const portraitUrl = id => `/portrait/${encodeURIComponent(id)}?t=${PAGE_SESSION}`;
 const character = id => state.catalog?.characters.find(item => item.id === id);
 const world = id => state.catalog?.worlds.find(item => item.id === id);
-const allows = (w, cid) => w.characters.includes('*') || w.characters.includes(cid);
+const allows = (w, cid) => (!character(cid)?.editable || w.kind === 'desktop') && (w.characters.includes('*') || w.characters.includes(cid));
 
 function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
@@ -230,12 +317,18 @@ function show(view) {
     state.view = view;
     for (const section of document.querySelectorAll('.view')) section.classList.toggle('active', section.id === view);
     render();
-    const focusTarget = { home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'), characters: document.querySelector('#charGrid .card'), worlds: document.querySelector('#worldGrid .card') }[view];
+    const focusTarget = {
+        home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'),
+        characters: document.querySelector('#charGrid .selected:not(:disabled)') ?? document.querySelector('#charGrid .card:not(:disabled)'),
+        worlds: document.querySelector('#worldGrid .selected:not(:disabled)') ?? document.querySelector('#worldGrid .card:not(:disabled)'),
+        characterEditor: $('edTitle'),
+    }[view];
     focusTarget?.focus();
 }
 
 function back() {
-    if (state.view === 'worlds' && !state.browseOnly) show('characters');
+    if (state.view === 'characterEditor') editor.back();
+    else if (state.view === 'worlds' && !state.browseOnly) show('characters');
     else show('home');
 }
 
@@ -248,7 +341,14 @@ function renderHome() {
     btn.hidden = !(c && w);
     if (c && w) {
         const running = Boolean(session.active);
-        $('continueImg').src = portraitUrl(c.id);
+        $('continueImg').hidden = c.hasPortrait === false;
+        $('continueInitial').hidden = c.hasPortrait !== false;
+        if (c.hasPortrait === false) {
+            $('continueImg').removeAttribute('src');
+            $('continueInitial').textContent = nameInitial(c.name);
+        } else {
+            $('continueImg').src = portraitUrl(c.id);
+        }
         $('continueTitle').textContent = running ? `回到：${c.name}` : `继续：${c.name}`;
         const pending = running && w.settings?.some(setting => setting.pending);
         $('continueSub').textContent = running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`;
@@ -256,21 +356,38 @@ function renderHome() {
         btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
     }
     $('leaveBtn').hidden = !session.running;
-    $('leaveBtn').textContent = session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的鲸鲸';
+    $('leaveBtn').textContent = session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的角色';
 }
 
 function renderCharacters() {
     const grid = $('charGrid');
+    const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
     grid.replaceChildren(...state.catalog.characters.map(c => el('button', {
         class: `card${state.characterId === c.id ? ' selected' : ''}${c.available ? '' : ' disabled'}`,
+        'data-pick': c.id,
         'aria-pressed': String(state.characterId === c.id),
         disabled: !c.available,
-        onclick: () => { state.characterId = c.id; render(); },
+        onclick: () => { state.characterId = c.id; updateCharacterSelection(); },
         ondblclick: () => { state.characterId = c.id; toWorlds(); },
-    }, el('div', { class: 'portrait' }, el('img', { src: portraitUrl(c.id), alt: c.name })),
-        el('h3', {}, c.name), el('p', {}, c.available ? c.tagline : '内核暂只支持鲸鲸'))),
-    el('div', { class: 'card add', title: '下一期开放：从人设模板新建角色' }, el('div', {}, '＋ 新建角色', el('br'), el('small', {}, '即将开放'))));
+    }, el('div', { class: 'portrait' }, c.hasPortrait === false
+        ? el('span', { class: 'char-initial', 'aria-hidden': 'true' }, nameInitial(c.name))
+        : el('img', { src: portraitUrl(c.id), alt: '' })),
+        el('h3', {}, c.name), el('p', {}, c.available ? c.tagline : '这个角色暂时无法进入世界'))),
+    el('button', { type: 'button', class: 'card add', id: 'newCharBtn', 'data-pick': '', onclick: () => {
+        editor.newCharacter(); show('characterEditor');
+    } }, el('span', {}, '＋ 新建角色')));
+    updateCharacterSelection();
+    if (focused != null) Array.from(grid.children).find(card => card.dataset.pick === focused)?.focus({ preventScroll: true });
+}
+
+function updateCharacterSelection() {
+    for (const card of $('charGrid').querySelectorAll('button[data-pick]:not(.add)')) {
+        const selected = card.dataset.pick === state.characterId;
+        card.classList.toggle('selected', selected);
+        card.setAttribute('aria-pressed', String(selected));
+    }
     $('toWorldsBtn').disabled = !character(state.characterId)?.available;
+    $('editCharBtn').hidden = !character(state.characterId)?.editable;
 }
 
 function checkItem(check) {
@@ -292,15 +409,26 @@ function renderWorlds() {
         const here = active && active.worldId === w.id && active.characterId === c?.id;
         return el('button', {
             class: `card${!state.browseOnly && state.worldId === w.id ? ' selected' : ''}${usable ? '' : ' disabled'}`,
+            'data-world': w.id,
             'aria-pressed': String(state.worldId === w.id),
             disabled: !usable,
-            onclick: () => { if (!state.browseOnly) { state.worldId = w.id; render(); } },
+            onclick: () => { if (!state.browseOnly) { state.worldId = w.id; updateWorldSelection(); } },
             ondblclick: () => { if (!state.browseOnly && w.canEnter) { state.worldId = w.id; enter(); } },
         }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : '桌面'),
             el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.summary),
             el('ul', { class: 'checks' }, w.checks.map(checkItem)));
     }));
     renderWorldSettings();
+    updateWorldSelection();
+}
+
+function updateWorldSelection() {
+    for (const card of $('worldGrid').querySelectorAll('[data-world]')) {
+        const selected = !state.browseOnly && card.dataset.world === state.worldId;
+        card.classList.toggle('selected', selected);
+        card.setAttribute('aria-pressed', String(selected));
+    }
+    const c = character(state.characterId);
     const w = world(state.worldId);
     $('enterBtn').hidden = state.browseOnly;
     $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter);
@@ -333,7 +461,7 @@ function renderStatus() {
     const model = state.catalog.worlds.flatMap(w => w.checks).find(check => check.id === 'model-config');
     const pills = [
         el('span', { class: `pill ${model?.ok ? 'ok' : 'bad'}` }, model?.label ?? '模型'),
-        el('span', { class: `pill ${session.running ? 'ok' : ''}` }, session.running ? '鲸鲸运行中' : '鲸鲸未运行'),
+        el('span', { class: `pill ${session.running ? 'ok' : ''}` }, session.running ? `${character(session.active?.characterId)?.name ?? '角色'}运行中` : '角色未运行'),
     ];
     if (session.ports && session.ports.relay !== 8790) pills.push(el('span', { class: 'pill', title: '默认端口被其他程序占用，已自动换用' }, `端口 ${session.ports.relay}`));
     if (problems) pills.push(el('span', { class: 'pill bad' }, `${problems} 个清单文件无效`));
@@ -346,11 +474,22 @@ function render() {
     renderHome();
     if (state.view === 'characters') renderCharacters();
     if (state.view === 'worlds') renderWorlds();
+    if (state.view === 'characterEditor') editor.setDraftModel(state.catalog.draftModel);
     renderStatus();
 }
 
+let refreshCount = 0;
+let appliedRefresh = 0;
 async function refresh() {
-    const data = await api('/api/catalog');
+    const order = ++refreshCount;
+    let data;
+    try {
+        data = await api('/api/catalog');
+    } catch {
+        data = { ok: false, message: '连接启动器失败，请稍后刷新。' };
+    }
+    if (order < appliedRefresh) return;
+    appliedRefresh = order;
     if (data.ok === false) return notice($('homeNotice'), 'bad', data.message);
     state.catalog = data;
     if (!state.characterId) state.characterId = (data.session.active ?? data.session.last)?.characterId ?? data.characters.find(c => c.available)?.id ?? null;
@@ -361,6 +500,8 @@ async function refresh() {
 function toWorlds() {
     if (!character(state.characterId)?.available) return;
     state.browseOnly = false;
+    const choices = state.catalog.worlds.filter(w => allows(w, state.characterId));
+    if (!choices.some(w => w.id === state.worldId)) state.worldId = choices.length === 1 ? choices[0].id : null;
     notice($('worldNotice'), '', '');
     show('worlds');
 }
@@ -392,6 +533,22 @@ function openSettings() {
     notice($('homeNotice'), 'warn', '设置页已在浏览器中打开；保存后回到这里，状态会自动刷新。');
 }
 
+const editor = createCharacterEditor({
+    api, el, notice, openSettings,
+    close: () => show('characters'),
+    onSaved: async id => {
+        state.characterId = id;
+        state.worldId = 'desktop';
+        await refresh();
+    },
+    onDesktop: async () => {
+        state.worldId = 'desktop';
+        toWorlds();
+        if (world('desktop')?.canEnter) await enter();
+        else notice($('worldNotice'), 'warn', '请先完成「桌面闲聊」的必需项。');
+    },
+});
+
 $('continueBtn').addEventListener('click', () => {
     const pair = state.catalog.session.active ?? state.catalog.session.last;
     if (pair) enter(pair.characterId, pair.worldId);
@@ -402,15 +559,21 @@ $('worldsBtn').addEventListener('click', () => { state.browseOnly = true; show('
 $('settingsBtn').addEventListener('click', openSettings);
 $('quitBtn').addEventListener('click', async () => { await api('/api/close', {}); window.close(); document.body.replaceChildren(el('main', {}, el('p', { class: 'sub' }, '启动器已关闭，可以关掉这个页面。'))); });
 $('toWorldsBtn').addEventListener('click', toWorlds);
+$('editCharBtn').addEventListener('click', () => {
+    if (!character(state.characterId)?.editable) return;
+    show('characterEditor');
+    editor.openCharacter(state.characterId);
+});
 $('enterBtn').addEventListener('click', () => enter());
 for (const button of document.querySelectorAll('[data-back]')) button.addEventListener('click', back);
 
 document.addEventListener('keydown', event => {
     if ($('busy').classList.contains('show')) return;
-    if (event.key === 'Escape' && state.view !== 'home') { event.preventDefault(); back(); }
+    if (event.isComposing) return;
+    if (event.key === 'Escape' && state.view !== 'home') { event.preventDefault(); back(); return; }
     // Enter confirms the current selection; on a focused card it also selects that card first.
     // preventDefault stops the native click from landing on the card that receives focus next.
-    if (event.key === 'Enter' && (event.target === document.body || event.target.classList?.contains('card'))) {
+    if (event.key === 'Enter' && ['characters', 'worlds'].includes(state.view) && !event.target.classList?.contains('add') && (event.target === document.body || event.target.classList?.contains('card'))) {
         event.preventDefault();
         event.target.classList?.contains('card') && event.target.click();
         if (state.view === 'characters' && !$('toWorldsBtn').disabled) toWorlds();

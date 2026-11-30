@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>__CHARACTER_NAME__ · 桌面闲聊</title>
+    <style>
+        :root { --ink:#2b2d42; --muted:#5c5f78; --card:#fffef8; --sky:#8cd3f5; --orange:#f28c38; --rule:#e3d5b8; --alpha:.96; }
+        * { box-sizing:border-box; }
+        html,body { margin:0; height:100%; }
+        body { color:var(--ink); font:15px "HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",sans-serif; }
+        main { display:flex; flex-direction:column; height:100%; border:3px solid var(--ink); border-radius:15px; overflow:hidden;
+            background:linear-gradient(#bfe3f388 1px,transparent 1px) 0 0 / 24px 24px,linear-gradient(90deg,#bfe3f388 1px,transparent 1px) 0 0 / 24px 24px,rgba(221,242,251,var(--alpha)); }
+        header,form { display:flex; align-items:center; gap:10px; padding:11px 14px; }
+        header { background:var(--sky); border-bottom:2px solid var(--ink); }
+        body.shell header { -webkit-app-region:drag; }
+        button { -webkit-app-region:no-drag; cursor:pointer; border:2px solid var(--ink); border-radius:9px; padding:5px 9px; background:var(--card); box-shadow:2px 2px var(--ink); }
+        button,textarea { font:inherit; color:inherit; }
+        button:disabled { cursor:default; opacity:.6; }
+        button:focus-visible,textarea:focus-visible { outline:3px solid var(--orange); outline-offset:2px; }
+        [hidden] { display:none !important; }
+        .portrait { flex:none; width:48px; height:48px; object-fit:cover; object-position:50% 25%; border:2px solid var(--ink); border-radius:10px; background:var(--card); }
+        .identity { min-width:0; flex:1; }
+        h1 { margin:0; font-size:20px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+        #status { color:var(--muted); font-size:11px; margin:3px 0 0; }
+        #history { flex:1; min-height:0; overflow-y:auto; padding:6px 14px 10px; }
+        article { margin:10px 0; }
+        article p { margin:4px 0; padding:8px 10px; border:1px solid var(--rule); border-radius:9px; background:var(--card); overflow-wrap:anywhere; white-space:pre-wrap; line-height:1.5; }
+        article p:first-child { background:#fbf4e4; }
+        article b { font-weight:650; }
+        .empty { color:var(--muted); line-height:1.6; }
+        form { align-items:stretch; background:var(--card); border-top:2px solid var(--ink); }
+        textarea { flex:1; min-width:0; resize:none; padding:7px; border:2px solid var(--ink); border-radius:8px; background:var(--card); }
+        form button { background:var(--orange); }
+        #error { margin:0; padding:6px 14px; color:#d64545; background:var(--card); font-size:13px; }
+        #resize { position:fixed; right:0; bottom:0; width:12px; height:12px; cursor:nwse-resize; touch-action:none; }
+    </style>
+</head>
+<body data-binding="__BINDING__">
+    <main>
+        <header>
+            __PORTRAIT__
+            <div class="identity"><h1 id="name">__CHARACTER_NAME__</h1><p id="status" role="status">正在连接角色…</p></div>
+            <button type="button" id="menu" aria-label="浮窗菜单" hidden>⋯</button>
+            <button type="button" id="hide" aria-label="隐藏到托盘" hidden>×</button>
+        </header>
+        <section id="history" aria-label="对话记录" aria-live="polite"></section>
+        <p id="error" role="alert" hidden></p>
+        <form id="chat"><textarea id="message" rows="2" maxlength="4000" required aria-label="消息" placeholder="输入消息…" autofocus></textarea><button id="send" type="submit" disabled>发送</button></form>
+    </main>
+    <div id="resize" hidden></div>
+    <script>
+        const element = id => document.getElementById(id);
+        const headers = { 'X-Companion-Binding': document.body.dataset.binding };
+        const name = element('name').textContent;
+        let sending = false;
+        let connected = false;
+        let lastHistory = null;
+        let refreshId = 0;
+        function report(text) {
+            element('error').textContent = text;
+            element('error').hidden = !text;
+        }
+        async function request(path, body) {
+            const response = await fetch(path, { headers: { ...headers, 'Content-Type': 'application/json' }, cache:'no-store',
+                ...(body ? { method:'POST', body:JSON.stringify(body) } : {}) });
+            const data = await response.json();
+            if (response.status === 409) {
+                connected = false;
+                element('send').disabled = true;
+                element('history').replaceChildren();
+            }
+            if (!response.ok) throw new Error(data.error || '浮窗连接中断。');
+            return data;
+        }
+        function line(who, text) {
+            const result = document.createElement('p');
+            const label = document.createElement('b');
+            label.textContent = who + '：';
+            result.append(label, text);
+            return result;
+        }
+        async function refreshHistory() {
+            const revision = ++refreshId;
+            const { conversations } = await request('/history');
+            const signature = JSON.stringify(conversations);
+            if (revision !== refreshId || signature === lastHistory) return;
+            lastHistory = signature;
+            const history = element('history');
+            const atBottom = history.scrollTop + history.clientHeight >= history.scrollHeight - 24;
+            const items = conversations.reverse().map(record => {
+                const item = document.createElement('article');
+                const labels = { pending:'回复中…', interrupted:'上次回复中断', error:'未收到回复' };
+                item.append(line('你', record.userText), line(name, record.assistantText || labels[record.status] || '暂无回复'));
+                return item;
+            });
+            if (!items.length) {
+                const empty = document.createElement('p');
+                empty.className = 'empty';
+                empty.textContent = '和' + name + '聊点什么？';
+                items.push(empty);
+            }
+            history.replaceChildren(...items);
+            if (atBottom) history.scrollTop = history.scrollHeight;
+        }
+        async function refresh() {
+            try {
+                const health = await request('/api/status');
+                connected = health.cl.connected;
+                element('status').textContent = !connected ? '角色离线' : health.model.mode === 'demo' ? '离线演示 · 固定台词' : '桌面闲聊 · ' + health.cl.memories + ' 条记忆';
+                await refreshHistory();
+            } catch (error) {
+                connected = false;
+                element('status').textContent = '角色离线';
+                report(error.message);
+            } finally { element('send').disabled = sending || !connected; }
+        }
+        element('chat').addEventListener('submit', async event => {
+            event.preventDefault();
+            const input = element('message');
+            const text = input.value.trim();
+            if (!text || !connected || sending) return;
+            sending = true;
+            element('send').disabled = true;
+            element('send').textContent = '回复中…';
+            report('');
+            try {
+                await request('/api/chat', { text });
+                if (input.value.trim() === text) input.value = '';
+            } catch (error) { report(error.message); }
+            finally {
+                sending = false;
+                element('send').textContent = '发送';
+                await refresh();
+                input.focus();
+            }
+        });
+        element('message').addEventListener('keydown', event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                element('chat').requestSubmit();
+            }
+        });
+        const shell = window.jingjingShell;
+        if (shell) {
+            document.body.classList.add('shell');
+            for (const id of ['menu', 'hide']) {
+                element(id).hidden = false;
+                element(id).addEventListener('click', () => shell.send(id));
+            }
+            shell.onState(state => document.documentElement.style.setProperty('--alpha', state.panelAlpha));
+            const resize = element('resize');
+            resize.hidden = false;
+            resize.addEventListener('pointerdown', event => {
+                resize.setPointerCapture(event.pointerId);
+                shell.send('resizeStart', 'se');
+            });
+            resize.addEventListener('lostpointercapture', () => shell.send('pointerEnd'));
+            shell.send('state');
+        }
+        void refresh();
+        setInterval(refresh, 10000);
+    </script>
+</body>
+</html>
