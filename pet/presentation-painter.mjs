@@ -1,5 +1,4 @@
-import { EMOTIONS } from './presentation-contract.mjs';
-import { DIALOG_LINES } from './presentation-model.mjs';
+import { DIALOG_LINES, PORTRAIT_EMOTIONS } from './presentation-model.mjs';
 
 // CL paper-lab tokens (CL/design/tokens.css).
 const INK = '#2b2d42';
@@ -54,7 +53,7 @@ export class PortraitPainter {
     }
 
     async loadAssets() {
-        const paths = ['body.png', ...EMOTIONS.flatMap(emotion => ['open', 'closed', 'blink'].map(frame => `${emotion}_${frame}.png`))];
+        const paths = ['body.png', ...PORTRAIT_EMOTIONS.flatMap(emotion => ['open', 'closed', 'blink'].map(frame => `${emotion}_${frame}.png`))];
         await Promise.all(paths.map(async path => {
             const image = new Image();
             image.src = `${this.config.assetBase}/${path}`;
@@ -70,7 +69,7 @@ export class PortraitPainter {
         for (const [name, image] of this.images) {
             if (name.startsWith('neutral_') && name !== 'neutral_blink.png' || name === 'body.png' || !sameCanvas(image)) this.bounds.set(name, this.visibleBounds(image));
         }
-        for (const emotion of EMOTIONS) {
+        for (const emotion of PORTRAIT_EMOTIONS) {
             // All frames of one emotion share a single anchor so swapping frames never moves the body.
             const names = ['closed', 'open', 'blink'].map(frame => `${emotion}_${frame}.png`).filter(name => this.images.has(name));
             const closed = this.images.get(`${emotion}_closed.png`);
@@ -269,7 +268,7 @@ export class PortraitPainter {
             context.restore();
             this.canvas.dataset.sprite = spriteName;
         } else {
-            this.box(x, y, width, height, PALETTE[view.emotion], 30, '#c0dbe5');
+            this.box(x, y, width, height, PALETTE[view.emotion] ?? PALETTE.neutral, 30, '#c0dbe5');
             context.save();
             context.beginPath(); context.rect(x, y, width, height); context.clip();
             this.text('鲸鲸 / 立绘待补', x + 24, y + 28, Math.min(30, width / 10));

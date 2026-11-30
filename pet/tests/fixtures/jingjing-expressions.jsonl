@@ -1,0 +1,6 @@
+{"mono":0,"type":"overlay","state":"idle"}
+{"mono":500,"type":"overlay","state":"speaking","emotion":"worried","text":"手擦伤了？先歇一会儿。"}
+{"mono":4200,"type":"overlay","state":"speaking","emotion":"crying","text":"伤得这么重……我陪着你。"}
+{"mono":8000,"type":"thought","result":{"emotion":"disgust","innerOS":""}}
+{"mono":8000,"type":"overlay","state":"speaking","text":"噫，这水怎么还冒泡啊。"}
+{"mono":11600,"type":"overlay","state":"idle"}

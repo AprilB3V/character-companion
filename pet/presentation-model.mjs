@@ -1,4 +1,8 @@
-import { OVERLAY_STATES, normalizeEmotion } from './presentation-contract.mjs';
+import { EMOTIONS, OVERLAY_STATES } from './presentation-contract.mjs';
+
+// Injury portraits are chosen by the game event that prompted the line.
+export const PORTRAIT_EMOTIONS = [...EMOTIONS, 'worried', 'crying'];
+const normalizeEmotion = value => PORTRAIT_EMOTIONS.includes(value) ? value : 'neutral';
 
 export const DEFAULT_CONFIG = Object.freeze({
     width: 1920, height: 1080,

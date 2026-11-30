@@ -306,10 +306,10 @@ const proactiveRunner = process.env.JINGJING_PROACTIVE === '0' || !CL_TOKEN || (
         if (!state?.ready) return undefined
         return state.client ? (state.client.isSecurity ? 'security_officer' : state.client.id) : null
     },
-    think: async (inputs, onSpeaking) => {
+    think: async (inputs, onSpeaking, portraitEmotion) => {
         // Without a thinking model every turn would be spoken; proactive lines need the decision.
         if (!thinkingEnabled) return { should_speak: false, utterance: null, reason: '思考层未开启' }
-        const result = await generateReply({ utterances: [], originals: [], carried: 0 }, { inputs, onSpeaking })
+        const result = await generateReply({ utterances: [], originals: [], carried: 0 }, { inputs, onSpeaking, portraitEmotion })
         if (!result) return { should_speak: false, utterance: null, reason: '被打断或出错' }
         return { should_speak: result.outcome === 'spoke', utterance: result.reply ?? null, reason: result.reason ?? result.outcome }
     },
@@ -447,13 +447,15 @@ async function generateReply(flush, proactive = null) {
             }
             if (!response.ok) throw new Error(`CL HTTP ${response.status}`)
             let hasDeltas = false
+            let portraitEmotion
             const result = await readNativeReply(response, delta => {
                 if (activeGeneration?.turn !== turn) return
                 hasDeltas = true
                 broadcast({ type: 'delta', turn, text: delta })
             }, event => {
                 if (activeGeneration?.turn !== turn || event.type !== 'decided') return
-                logEvent({ type: 'thought', result: event.thought })
+                portraitEmotion = (!activeGeneration.merged && event.thought.decision !== 'silent' ? proactive?.portraitEmotion : undefined) ?? event.thought.emotion
+                logEvent({ type: 'thought', result: { ...event.thought, emotion: portraitEmotion } })
                 if (event.thought.decision === 'silent') return
                 // A purely proactive line never starts over the host: they may have begun talking during the thought.
                 if (activeGeneration.proactive && !activeGeneration.merged && !proactiveMaySpeak()) {
@@ -470,13 +472,14 @@ async function generateReply(flush, proactive = null) {
                 turnGate.markGenerating()
                 clearTimeout(gateTimer)
                 gateTimer = null
-                broadcast({ type: 'start', turn, decision: event.thought.decision, emotion: event.thought.emotion, ...(proactive ? { proactive: true } : {}) })
+                broadcast({ type: 'start', turn, decision: event.thought.decision, emotion: portraitEmotion, ...(proactive ? { proactive: true } : {}) })
             })
             if (activeGeneration?.turn !== turn) return
             if (result.silent) return endSilently(turn, result.thought, result.thought?.reason ?? '')
             if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Empty CL reply')
             if (!hasDeltas) broadcast({ type: 'delta', turn, text: result.reply })
-            showReply(turn, result.reply, { ...(result.state ? { state: result.state } : {}), ...(result.thought?.emotion ? { emotion: result.thought.emotion } : {}) })
+            portraitEmotion ??= (!activeGeneration.merged ? proactive?.portraitEmotion : undefined) ?? result.thought?.emotion
+            showReply(turn, result.reply, { ...(result.state ? { state: result.state } : {}), ...(portraitEmotion ? { emotion: portraitEmotion } : {}) })
             return { outcome: 'spoke', reply: result.reply, reason: result.thought?.reason ?? '' }
         }
         turnGate.markGenerating()

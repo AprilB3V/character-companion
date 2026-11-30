@@ -20,7 +20,7 @@ export async function servePresentation(request, response) {
     } else if (STATIC_FILES.has(file)) {
         content = await readFile(join(HERE, file));
         mime = file.endsWith('.html') ? 'text/html' : file.endsWith('.mjs') ? 'text/javascript' : 'application/x-ndjson';
-    } else if (/^\/assets\/jingjing\/(?:body|(?:smug|disgust|panic|stubborn|serious|curious|thinking|neutral)_(?:open|closed|blink))\.png$/.test(path)) {
+    } else if (/^\/assets\/jingjing\/(?:body|[a-z]+_(?:open|closed|blink))\.png$/.test(path)) {
         try { content = await readFile(join(HERE, file)); }
         catch { response.writeHead(404); response.end(); return true; }
         mime = 'image/png';
