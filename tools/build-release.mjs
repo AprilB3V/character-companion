@@ -27,10 +27,7 @@ function git(directory, args) {
 
 async function extract(zipPath, destination) {
     // Environment variables keep arbitrary filesystem paths out of PowerShell source.
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'Expand-Archive -LiteralPath $env:CC_ARCHIVE -DestinationPath $env:CC_DESTINATION'], {
-        env: { ...process.env, CC_ARCHIVE: zipPath, CC_DESTINATION: destination },
-    });
+    execFileSync('tar.exe', ['-xf', zipPath, '-C', destination]);
 }
 
 async function snapshot(relativePath, name, include) {
@@ -187,10 +184,7 @@ const manifest = {
 };
 await writeFile(join(packageDir, 'release-manifest.json'), JSON.stringify(manifest, null, 4));
 const zipPath = join(outputDir, packageName + '.zip');
-execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    'Compress-Archive -LiteralPath $env:CC_SOURCE -DestinationPath $env:CC_ZIP'], {
-    env: { ...process.env, CC_SOURCE: packageDir, CC_ZIP: zipPath },
-});
+execFileSync('tar.exe', ['-a', '-cf', zipPath, '-C', outputDir, packageName]);
 const checksum = createHash('sha256').update(await readFile(zipPath)).digest('hex');
 await writeFile(join(outputDir, 'SHA256SUMS.txt'), checksum + '  ' + packageName + '.zip\n');
 await cp(join(rootSnapshot.destination, 'tools/install-public.ps1'), join(outputDir, 'Install-Local.ps1'));

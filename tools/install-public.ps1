@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
 $version = '0.1.0-rc.4'
 if ($ArchivePath -and [IO.Path]::GetFileName($ArchivePath) -ceq 'CharacterCompanion-0.1.0-rc.4-m1.4-win-x64.zip') { $version = '0.1.0-rc.4-m1.4' }
 $packageName = "CharacterCompanion-$version-win-x64"
