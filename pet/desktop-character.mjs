@@ -120,7 +120,8 @@ export async function startDesktopKernel(modelStatus) {
     });
     const { platformUserId } = subject;
     let api;
-    const bridgeToken = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing' ? randomBytes(32).toString('hex') : null;
+    const bridgeEnabled = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing';
+    const bridgeToken = bridgeEnabled ? randomBytes(32).toString('hex') : null;
     const owners = binding.saveId ? runtime.persistence.listInstances() : [];
     const enrolled = owners.some(row => {
         const level = runtime.persistence.latestSnapshot(row.id)?.state ?? runtime.persistence.loadState(row.id);

@@ -56,8 +56,14 @@ chat.once('exit', code => { console.error(cause, 'exit', code); process.exit(cod
 const deadline = setTimeout(() => process.exit(1), 55000);
 const prefix = 'http://127.0.0.1:' + port + '/?token=';
 createInterface({ input: chat.stdout }).on('line', line => {
-    const link = line.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w.%~-]+/)?.[0];
-    if (link?.startsWith(prefix)) { address = link; clearTimeout(deadline); console.error('DSH Web ready.'); }
+    const start = line.indexOf(prefix);
+    if (start < 0) return;
+    const link = line.slice(start).split(/[\s\u001b]/, 1)[0];
+    if (/^[\w.%~-]+$/.test(link.slice(prefix.length))) {
+        address = link;
+        clearTimeout(deadline);
+        console.error('DSH Web ready.');
+    }
 });
 async function monitor() {
     try { await verify(); setTimeout(monitor, 2500).unref(); } catch { console.error('Active life or bridge registration changed.'); process.exit(1); }
