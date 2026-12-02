@@ -106,3 +106,27 @@ export function findSensitive(text, local = { terms: [], allow: [] }) {
     }
     return findings
 }
+
+// Exact template content hashes used to recognize legacy lives in CharacterLife's rehydrator.
+const LEGACY_TEMPLATE_DIGESTS = new Set([
+    '73ce4bdae531f587c9b795bdfbbb6c43705059cbc0f4bab2596536dc173349c6',
+    '13e0b39301d7c9761bcbdb68651e0e7d03de409febcfa214ea55481e0fab3cad',
+    '6a504b8c2a5370fddae68749eaf784460cbce74e27b626667003e02f60de8690',
+    '16b6dd899800780dddb1ddd0461bee7cd96ab293eda44088548b6ca5da19796a',
+    'a8bc64ff0560ceaceb3bb634f9bc2e89ee72a5222af47546a3698fa6077efeee',
+    '98afa7eda5e3910e3919d67b9d89ac05325c7aed875ca69c4a647804f3b8b364',
+    '275796d8e10756c89d10ead7834566a9d8891417061f40d320c046a42d9a376b',
+])
+
+export function findReleaseFindings(path, source, local) {
+    const module = /^vendor\/CharacterLife-VideoCohost\/(?:vendor|node_modules)\/characterlife\/src\/(.+)\.[jt]s$/.exec(path)?.[1]
+    return findSensitive(source, local).filter(({ rule, value }) => {
+        if (module === 'character/rehydration' && rule === 'long-secret') return !LEGACY_TEMPLATE_DIGESTS.has(value)
+        if (rule !== 'key-assignment') return true
+        if (module === 'studio/server') return value !== 'token=${token'
+        if (module === 'console/model-api' || module === 'conversation/providers/model-settings') {
+            return value !== "'CHARACTERLIFE_MODEL_API_KEY' : 'DEEPSEEK_API_KEY'"
+        }
+        return true
+    })
+}

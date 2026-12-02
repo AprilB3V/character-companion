@@ -2,11 +2,20 @@
 // Secret-looking literals are assembled at runtime so this file itself scans clean.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { findSensitive, redact } from './redact.mjs'
+import { findReleaseFindings, findSensitive, redact } from './redact.mjs'
 
 const local = { terms: ['someone-handle'], allow: [] }
 const rules = text => findSensitive(text, local).map(finding => finding.rule)
 const fake = (...parts) => parts.join('')
+
+test('release exceptions bind an exact legacy digest to the rehydrator and retain local deny rules', () => {
+    const path = 'vendor/CharacterLife-VideoCohost/node_modules/characterlife/src/character/rehydration.js'
+    const digest = fake('73ce4bdae531f587c9b795bdfbbb6c4370', '5059cbc0f4bab2596536dc173349c6')
+    assert.deepEqual(findReleaseFindings(path, digest, local), [])
+    assert.equal(findReleaseFindings(path, 'a'.repeat(64), local)[0].rule, 'long-secret')
+    assert.equal(findReleaseFindings('pet/other.mjs', digest, local)[0].rule, 'long-secret')
+    assert.equal(findReleaseFindings(path, digest, { terms: [digest], allow: [] })[0].rule, 'local-term')
+})
 
 test('detects real-format secrets even when they contain "test"', () => {
     assert.ok(rules(fake('gh', 'p_', 'test', 'A'.repeat(30))).includes('github-token'))

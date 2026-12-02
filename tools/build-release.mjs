@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { findSensitive, loadLocalTerms } from './redact.mjs';
+import { findReleaseFindings, loadLocalTerms } from './redact.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = '0.1.0-rc.4';
@@ -75,7 +75,7 @@ async function inventory(directory, prefix = '') {
             const bytes = await readFile(path);
             const runtimeNotice = /(?:^|\/)(?:LICENSE|LICENSES\.chromium\.html)$/.test(relativePath);
             if (!runtimeNotice && /\.(?:json|m?js|cjs|ts|html|md|txt|ps1|cmd)$/i.test(entry.name)) {
-                const findings = findSensitive(bytes.toString('utf8'), localTerms);
+                const findings = findReleaseFindings(relativePath, bytes.toString('utf8'), localTerms);
                 if (findings.length) throw new Error('Sensitive content detected in ' + relativePath + ': ' + findings.map(finding => finding.rule).join(', '));
             }
             if (/(?:^|\/)(?:\.git|\.env[^/]*|local\.ps1|running-processes\.json)$/.test(relativePath)
@@ -92,7 +92,7 @@ const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'wor
 const cohostSnapshot = await snapshot(COHOST, 'cohost', ['examples', 'package.json']);
 const expectedCohost = git(ROOT, ['rev-parse', 'HEAD:' + COHOST]);
 if (cohostSnapshot.commit !== expectedCohost) throw new Error('VideoCohost differs from the pinned revision.');
-const coreSnapshot = await snapshot(CORE, 'core', ['src', 'examples/characters', 'characters/jingjing', 'package.json']);
+const coreSnapshot = await snapshot(CORE, 'core', ['src', ':(exclude)src/**/tests/**', 'examples/characters', 'characters/jingjing', 'package.json']);
 const expectedCore = git(join(ROOT, COHOST), ['rev-parse', 'HEAD:vendor/characterlife']);
 if (coreSnapshot.commit !== expectedCore) throw new Error('CharacterLife differs from the pinned revision.');
 const jingjingAsset = JSON.parse(await readFile(join(coreSnapshot.destination, 'characters/jingjing/character.json'), 'utf8'));
