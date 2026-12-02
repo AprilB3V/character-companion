@@ -6,7 +6,7 @@ import {
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadCharacterCore } from './character-core.mjs';
-import { makeTuning, validateTuning } from './personality-points.mjs';
+import { validateTuning } from './personality-points.mjs';
 
 const MANIFEST = 'character.json';
 const EDITOR_DIR = '.launcher-editor';
@@ -120,7 +120,7 @@ function catalog(core, root, entries) {
             const { id, name, summary, version } = pack.manifest;
             characters.push({
                 id, name, tagline: summary, kernelCharacterId: pack.template.id, version, packDir: pack.dir,
-                portraitPath: pack.files.portrait ?? null, available: true, editable: true, memoryScope: 'character',
+                portraitPath: pack.files.portrait ?? null, available: true, editable: true, memoryScope: 'instance',
             });
         } catch (error) {
             problems.push({ file: join(root, entry.name, MANIFEST), errors: [packError(error).message] });
@@ -144,8 +144,8 @@ function readTuning(root, id, key) {
     if (!existsSync(file)) return null;
     if (!lstatSync(dirname(file)).isDirectory() || !lstatSync(file).isFile() || statSync(file).size > 16 * 1024) return null;
     try {
-        const { versions, latest } = JSON.parse(readFileSync(file, 'utf8'));
-        const raw = Object.hasOwn(versions, key) ? versions[key] : versions[latest];
+        const { versions } = JSON.parse(readFileSync(file, 'utf8'));
+        const raw = Object.hasOwn(versions, key) ? versions[key] : null;
         return raw == null ? null : validateTuning(raw);
     } catch {
         // A missing or damaged optional editor note does not invalidate the kernel pack.
@@ -297,7 +297,7 @@ export function createCharacterLibrary({ directory, getProvider = async () => nu
         pending.set(pendingId, { id, baseId, at: now, files: result.files });
         const png = result.files?.['portrait.png'];
         return {
-            ok: true, manifest: result.manifest, notes: result.notes ?? [], tuning: makeTuning(), pendingId,
+            ok: true, manifest: result.manifest, notes: result.notes ?? [], pendingId,
             portrait: png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null,
         };
     }

@@ -41,7 +41,7 @@ export function validateCharacter(raw, root) {
         value: {
             id: raw.id, name, tagline: text(raw.tagline, 80) ?? '',
             portraitPath: portrait, kernelCharacterId: raw.kernelCharacterId,
-            memoryScope: raw.memoryScope === 'world' ? 'world' : 'character',
+            memoryScope: ['instance', 'world'].includes(raw.memoryScope) ? raw.memoryScope : 'character',
             available: SUPPORTED_KERNEL_CHARACTERS.has(raw.kernelCharacterId),
         },
     };

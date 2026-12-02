@@ -9,6 +9,7 @@ import { crc32 } from 'node:zlib';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 import { createCharacterLibrary } from '../launcher/character-library.mjs';
 import { makeTuning } from '../launcher/personality-points.mjs';
+import { createSave, listSaves, loadSave } from '../launcher/instance-saves.mjs';
 
 const execute = promisify(execFile);
 
@@ -56,10 +57,29 @@ test('new packs, editor points and independent display metadata survive a librar
     assert.deepEqual(readdirSync(dir), ['character.json']);
     assert.deepEqual((await again.list()).characters, [{
         id: 'mara', name: 'Mara', tagline: first.manifest.summary, kernelCharacterId: 'char_mara', version: 1,
-        packDir: dir, portraitPath: null, available: true, editable: true, memoryScope: 'character',
+        packDir: dir, portraitPath: null, available: true, editable: true, memoryScope: 'instance',
     }]);
     assert.ok(!Object.hasOwn(JSON.parse(readFileSync(join(dir, 'character.json'), 'utf8')), 'tuning'));
     await assert.rejects(again.save({ manifest: first.manifest, create: true }), hasStatus(409));
+});
+
+test('independent lives for the same seed can be reopened without an editor or launcher state', async t => {
+    const { directory } = setup(t);
+    const tuning = makeTuning('scholar');
+    const [a, b] = await Promise.all([createSave(directory, 'mist', 'A', tuning), createSave(directory, 'mist', 'B', tuning)]);
+    assert.notEqual(a.id, b.id);
+    const life = await loadSave(directory, 'mist', a.id);
+    assert.equal(life.dir, join(directory, 'data', 'characters', 'mist', 'instances', a.id));
+    assert.deepEqual(life.save.seed, { preset: 'scholar', points: [2, 7, 2, 1] });
+    assert.deepEqual((await listSaves(directory, 'mist')).saves.map(s => s.id), [a.id, b.id]);
+    assert.deepEqual((await listSaves(directory, 'other')).saves, []);
+    assert.equal((await loadSave(directory, 'mist', null)).save, null);
+    await assert.rejects(loadSave(directory, 'other', a.id), hasStatus(422));
+    await assert.rejects(loadSave(directory, 'mist', '../another-folder'), hasStatus(422));
+    writeFileSync(join(life.dir, 'instance.json'), 'invalid');
+    const remaining = await listSaves(directory, 'mist');
+    assert.deepEqual(remaining.saves.map(s => s.id), [b.id]);
+    assert.equal(remaining.problems.length, 1);
 });
 
 test('revision detects concurrent text, metadata and tuning edits while only persona edits bump version', async t => {
@@ -247,7 +267,7 @@ test('reserved identities and invalid folders stay out of the catalog and saves 
     await assert.rejects(library.save({ manifest: { ...manifest, id: 'jingjing' }, create: true }), hasStatus(409));
     await assert.rejects(library.save({ manifest: { ...manifest, templateId: 'jingjing' }, create: true }), hasStatus(409));
     await assert.rejects(library.open({ id: '../character' }), hasStatus(422));
-    await assert.rejects(library.save({ manifest: { ...manifest, summary: '' }, create: true }), hasStatus(422));
+    await assert.rejects(library.save({ manifest: { ...manifest, summary: 42 }, create: true }), hasStatus(422));
     await assert.rejects(library.save({ manifest, create: true, tuning: { ...makeTuning(), points: [20, 0, 0, 0] } }), hasStatus(422));
     mkdirSync(join(directory, 'mismatch'), { recursive: true });
     writeFileSync(join(directory, 'mismatch', 'character.json'), JSON.stringify(manifest));

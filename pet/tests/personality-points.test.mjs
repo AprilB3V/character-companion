@@ -2,26 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 import {
-    BANDS, PRESETS, POINT_TOTAL, applyPersonalitySuggestions, makeTuning, personalitySuggestions,
-    rollTuning, seedManifest, validateTuning,
+    BANDS, PRESETS, POINT_TOTAL, makeTuning, personalitySeed, rollTuning, seedDescription, validateTuning,
 } from '../launcher/personality-points.mjs';
 
-test('blank stays the Studio draft and the four authored starts are distinct valid packs', async () => {
+test('blank creation carries no points, voice, demographic or backstory', async () => {
     const core = await loadCharacterCore();
-    const { manifest } = core.blankPack('小满', 'zh-CN');
-    assert.deepEqual(seedManifest(manifest, 'blank'), manifest);
-    const backgrounds = new Set();
-    for (const { id } of PRESETS) {
-        const pack = seedManifest(manifest, id);
-        assert.deepEqual(core.validatePackManifest(pack), []);
-        assert.equal(pack.id, manifest.id);
-        assert.equal(pack.profile.name, '小满');
-        assert.notEqual(pack.summary, manifest.summary);
-        assert.deepEqual(pack.profile.contentBoundaries, manifest.profile.contentBoundaries);
-        backgrounds.add(pack.profile.background);
-    }
-    assert.equal(backgrounds.size, 4);
-    assert.equal(manifest.profile.occupation, '（待填写）');
+    const { manifest } = core.blankPack('雾团', 'zh-CN');
+    assert.deepEqual(core.validatePackManifest(manifest), []);
+    assert.deepEqual(makeTuning().points, [0, 0, 0, 0]);
+    assert.equal(personalitySeed(makeTuning()), null);
+    assert.equal(seedDescription(null), '');
+    assert.equal(manifest.profile.age, null);
+    assert.equal(manifest.profile.occupation, '');
+    assert.equal(manifest.profile.background, '');
+    assert.equal(manifest.summary, '');
+    assert.deepEqual(manifest.profile.goals, []);
+    assert.ok(Object.values(manifest.voice.proactive).every(lines => !lines.length));
+    const descriptions = PRESETS.map(({ id }) => seedDescription(personalitySeed(makeTuning(id))));
+    assert.equal(new Set(descriptions).size, PRESETS.length);
+    assert.doesNotMatch(descriptions.join(' '), /岁|职业|学者|店主|当铺|码头|长大|家乡/);
 });
 
 test('each preset and concentration samples every eligible ordered allocation equally, including tied leaders', () => {
@@ -83,23 +82,11 @@ test('relative weights determine both draws and zero weights stay editable', () 
     }
 });
 
-test('a points transfer proposes only affected real fields and a manual edit survives unless adopted', async () => {
-    const core = await loadCharacterCore();
-    const before = makeTuning('scholar');
-    const after = { ...before, points: [2, 5, 4, 1] };
-    const manifest = seedManifest(core.blankPack('阿晚', 'zh-CN').manifest, 'scholar');
-    manifest.profile.relationshipNotes = '手改的相处方式';
-    manifest.profile.speechStyle = '手改的说话方式';
-    const changes = personalitySuggestions(after, before);
-    const paths = changes.map(change => change.path);
-    assert.ok(paths.includes('profile.speechStyle'));
-    assert.ok(paths.includes('profile.relationshipNotes'));
-    assert.ok(!paths.includes('profile.goals'));
-    assert.deepEqual(personalitySuggestions({ ...after, bandWeights: [0, 5, 2] }, after), []);
-    assert.deepEqual(applyPersonalitySuggestions(manifest, changes, []), manifest);
-    const used = applyPersonalitySuggestions(manifest, changes, ['profile.speechStyle']);
-    assert.equal(used.profile.speechStyle, '先听对方在意什么，再一起找依据。');
-    assert.equal(used.profile.relationshipNotes, '手改的相处方式');
-    assert.equal(manifest.profile.speechStyle, '手改的说话方式');
-    assert.deepEqual(core.validatePackManifest(used), []);
+test('a seed snapshots only behavioral points and never changes its source recipe', () => {
+    const recipe = makeTuning('scholar');
+    const seed = personalitySeed(recipe);
+    recipe.points[1] = 0;
+    assert.deepEqual(seed, { preset: 'scholar', points: [2, 7, 2, 1] });
+    assert.match(seedDescription(seed), /核对依据 7\/12/);
+    assert.throws(() => personalitySeed({ preset: 'scholar', points: [0, 0, 0, 0] }), /12 点/);
 });

@@ -2,8 +2,8 @@
     "schema": 1,
     "id": "jingjing",
     "name": "鲸鲸",
-    "tagline": "在不同游戏之间洄游的 AI 鲸，嘴上不饶人的搭档。",
+    "tagline": "以 DeepSeek 蓝鲸为原型的 CL 角色。平常像网友一样聊天，嘴硬心软。",
     "portrait": "pet/assets/jingjing/neutral_closed.png",
     "kernelCharacterId": "jingjing",
-    "memoryScope": "character"
+    "memoryScope": "instance"
 }

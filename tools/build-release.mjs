@@ -92,9 +92,11 @@ const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'wor
 const cohostSnapshot = await snapshot(COHOST, 'cohost', ['examples', 'package.json']);
 const expectedCohost = git(ROOT, ['rev-parse', 'HEAD:' + COHOST]);
 if (cohostSnapshot.commit !== expectedCohost) throw new Error('VideoCohost differs from the pinned revision.');
-const coreSnapshot = await snapshot(CORE, 'core', ['src', 'examples/characters', 'package.json']);
+const coreSnapshot = await snapshot(CORE, 'core', ['src', 'examples/characters', 'characters/jingjing', 'package.json']);
 const expectedCore = git(join(ROOT, COHOST), ['rev-parse', 'HEAD:vendor/characterlife']);
 if (coreSnapshot.commit !== expectedCore) throw new Error('CharacterLife differs from the pinned revision.');
+const jingjingAsset = JSON.parse(await readFile(join(coreSnapshot.destination, 'characters/jingjing/character.json'), 'utf8'));
+if (jingjingAsset.version < 2) throw new Error('The desktop character library requires the Jingjing v2 OC asset in the pinned CharacterLife release.');
 
 await mkdir(packageDir, { recursive: true });
 const petFiles = (await readdir(join(archiveDir, 'companion', 'pet'))).filter(name => /\.(?:mjs|html)$/.test(name));

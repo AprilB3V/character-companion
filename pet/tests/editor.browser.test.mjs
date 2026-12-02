@@ -31,11 +31,11 @@ function manifest(name) {
 function createFixture() {
     const builtin = { id: 'jingjing', name: '鲸鲸', tagline: '店员', available: true, editable: false, hasPortrait: false };
     return {
-        model: null, portrait: null, stored: null, entered: null, lastDraft: null, lastSave: null,
+        model: null, portrait: null, stored: null, entered: null, lastDraft: null, lastSave: null, saves: [],
         catalog() {
             const custom = this.stored && {
                 id: this.stored.manifest.id, name: this.stored.manifest.name, tagline: this.stored.manifest.summary,
-                available: true, editable: true, hasPortrait: Boolean(this.portrait),
+                available: true, editable: true, hasPortrait: Boolean(this.portrait), saves: this.saves,
             };
             return {
                 draftModel: this.model, characters: custom ? [builtin, custom] : [builtin], problems: 0,
@@ -58,6 +58,11 @@ function createFixture() {
                     this.lastSave = body;
                     this.stored = { ok: true, manifest: body.manifest, revision: String(Number(this.stored?.revision ?? 0) + 1), tuning: body.tuning };
                     return { ...this.stored, id: this.stored.manifest.id };
+                case '/api/characters/instances': {
+                    const save = { ...body, id: 'save-' + (this.saves.length + 1) };
+                    this.saves.push(save);
+                    return { ok: true, save };
+                }
                 case '/api/characters/open': return { ...this.stored, portrait: this.portrait };
                 case '/api/enter': this.entered = body; return { ok: true, message: '已进入' };
                 default: throw new Error(`Unexpected fixture request: ${path}`);
@@ -105,7 +110,7 @@ test('only the declared fields enter the public card', () => {
     });
 });
 
-test('keyboard creation, manual points, selective adoption, save, reopen and desktop entry', { timeout: 60000 }, async t => {
+test('keyboard creation, separate instance seed, save selection and desktop entry', { timeout: 60000 }, async t => {
     const { page, fixture } = await openFixture(t);
     assert.equal(await page.locator('#edDescribe').isDisabled(), true);
     await page.locator('#edStartName').fill('阿林');
@@ -118,10 +123,7 @@ test('keyboard creation, manual points, selective adoption, save, reopen and des
     for (const [index, value] of [12, 0, 0, 0].entries()) await scores.nth(index).fill(String(value));
     assert.equal(await page.locator('#edSave').isEnabled(), true);
     assert.equal(await page.getByRole('textbox', { name: '说话方式' }).inputValue(), '先把雨声听完。');
-    assert.equal(await page.locator('#edApply').isDisabled(), true);
-    const interest = page.locator('#edSuggestions [data-path="profile.interests"]');
-    await interest.check();
-    await page.locator('#edApply').click();
+    assert.match(await page.locator('#edSuggestions').textContent(), /新线索的好奇 12/);
     assert.equal(await page.getByRole('textbox', { name: '性格', exact: true }).inputValue(), '自己写的性格');
     assert.equal(await page.getByRole('textbox', { name: '说话方式' }).inputValue(), '先把雨声听完。');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -132,7 +134,8 @@ test('keyboard creation, manual points, selective adoption, save, reopen and des
     await page.locator('#edDesktop').waitFor({ state: 'visible' });
     assert.equal(fixture.lastSave.create, true);
     assert.equal(fixture.lastSave.manifest.profile.name, '小林');
-    assert.match(fixture.lastSave.manifest.profile.interests[0], /踏访/);
+    assert.deepEqual(fixture.lastSave.manifest.profile.interests, ['收藏旧书']);
+    assert.deepEqual(fixture.saves[0].seed.points, [12, 0, 0, 0]);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#charGrid .selected').getAttribute('data-pick'), 'oc-lin');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.pick), 'oc-lin');
@@ -146,7 +149,18 @@ test('keyboard creation, manual points, selective adoption, save, reopen and des
     assert.equal(fixture.lastSave.create, false);
     assert.equal(fixture.lastSave.revision, '1');
     assert.equal(fixture.lastSave.manifest.profile.speechStyle, '改过的新口吻');
-    assert.deepEqual(fixture.entered, { characterId: 'oc-lin', worldId: 'desktop' });
+    assert.deepEqual(fixture.entered, { characterId: 'oc-lin', worldId: 'desktop', saveId: 'save-1' });
+    await page.locator('#startBtn').click();
+    await page.locator('#toWorldsBtn').click();
+    await page.getByText('新建独立存档', { exact: true }).click();
+    await page.locator('#lifeName').fill('同一个角色，新的开始');
+    await page.locator('#lifeSeed').selectOption('adventurer');
+    await page.locator('#lifeCreate').click();
+    await page.waitForFunction(() => document.getElementById('lifeSelect').value === 'save-2');
+    await page.locator('#lifeSelect').selectOption('save-1');
+    await page.locator('#enterBtn').click();
+    await page.locator('#home.active').waitFor();
+    assert.equal(fixture.entered.saveId, 'save-1');
 });
 
 test('two independent weight groups control the roll and zero groups keep the current draft', { timeout: 60000 }, async t => {

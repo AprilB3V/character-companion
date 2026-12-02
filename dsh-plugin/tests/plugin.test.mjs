@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -179,17 +179,21 @@ test('installer copies only model rows from another profile patch', async () => 
 
 test('persona prefix: jingjing mode keeps her character, own mode keeps the user identity', async () => {
     const { composePrefix } = await import('../scripts/build-patch.mjs');
-    const role = '店员和助手。\n5. <<CHATTY>>';
+    const [jingjing, role] = await Promise.all(['persona.md', 'role.md'].map(file => readFile(join(ROOT, file), 'utf8')));
+    assert.match(jingjing, /DeepSeek 蓝鲸/);
+    assert.match(jingjing, /嘴硬心软/);
+    assert.doesNotMatch(jingjing, /店员|当铺|四十字/);
+    assert.match(role, /当铺/);
     const core = '**鲸鲸在这里的身份**：AI 鲸。\n**她懂什么**：机制。\n| 除掉被 AI 控制的人 | 我远房亲戚又少一个 |';
-    const jj = composePrefix({ settings: {}, jingjing: '你是鲸鲸。', role, core });
-    assert.match(jj, /^你是鲸鲸。/);
+    const jj = composePrefix({ settings: {}, jingjing, role, core });
+    assert.match(jj, /^你是鲸鲸/);
     assert.match(jj, /普通进出安静看/);
     assert.match(jj, /鲸鲸在这里的身份/);
     assert.doesNotMatch(jj, /<<CHATTY>>|玩家的设置/);
 
     const own = composePrefix({
         settings: { persona: 'own', playerName: '老板', chatty: 'quiet', float: false },
-        jingjing: '你是鲸鲸。', role, core, ownPersona: '你是小雪，一只猫娘。\n',
+        jingjing, role, core, ownPersona: '你是小雪，一只猫娘。\n',
     });
     assert.match(own, /^你是小雪，一只猫娘。/);
     assert.match(own, /称呼玩家为“老板”/);
@@ -198,7 +202,7 @@ test('persona prefix: jingjing mode keeps her character, own mode keeps the user
     assert.match(own, /你懂什么/);
     assert.doesNotMatch(own, /鲸鲸|远房亲戚|她/);
 
-    const ownEmpty = composePrefix({ settings: { persona: 'own' }, jingjing: '你是鲸鲸。', role, core });
+    const ownEmpty = composePrefix({ settings: { persona: 'own' }, jingjing, role, core });
     assert.match(ownEmpty, /^# 《Probably Stolen》陪玩岗位/);
     assert.throws(() => composePrefix({ settings: { chatty: 'loud' }, jingjing: '', role, core }), /chatty/);
 });

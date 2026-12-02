@@ -85,6 +85,47 @@ test('requirement checks: hard failures block, soft ones only warn', async () =>
 
 const FREE_PORTS = { relay: 8800, cl: 8801, console: 8802 };
 
+test('named Jingjing keeps the same pack and life while changing the running entry', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'launcher-named-entry-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const installed = await loadCatalog(ROOT);
+    const character = { ...installed.characters[0], saves: [{ id: 'a' }, { id: 'b' }] };
+    const worlds = installed.worlds.map(item => ({ ...item, requires: [] }));
+    const pack = { packDir: 'builtin', kernelCharacterId: 'char_jingjing', version: 2 };
+    let running = false;
+    const stops = [];
+    const starts = [];
+    const session = createSession({
+        catalog: async () => ({ characters: [character], worlds }),
+        statePath: join(dir, 'state.json'), installDir: dir, checkContext: {},
+        desktopJingjing: async () => pack, pickPorts: async () => FREE_PORTS, running: async () => running,
+        stop: async ({ includeKernel }) => { stops.push(includeKernel); running = false; return { ok: true }; },
+        start: async (env, _ports, selected, saveId, entry) => {
+            starts.push({ env, selected, saveId, entry });
+            running = { cl: true, binding: { characterId: selected.id, templateId: selected.kernelCharacterId, version: selected.version, saveId, entry } };
+            return { ok: true };
+        },
+    });
+    await session.setSetting('probably-stolen', 'game-actions', true);
+    assert.equal((await session.enter('jingjing', 'probably-stolen', 'missing')).ok, false);
+    assert.equal((await session.enter('jingjing', 'probably-stolen', 'a')).ok, true);
+    assert.equal(starts[0].env.JINGJING_GAME_ACTIONS, undefined);
+    assert.equal((await session.status()).active.saveId, 'a');
+    running.binding.entry = 'desktop';
+    assert.equal((await session.status()).active, null);
+    running.binding.entry = 'probably-stolen';
+    assert.equal((await session.enter('jingjing', 'desktop', 'a')).ok, true);
+    assert.equal((await session.enter('jingjing', 'probably-stolen', 'b')).ok, true);
+    assert.deepEqual(stops, [true, true]);
+    assert.deepEqual(starts.map(s => [s.entry, s.saveId, s.selected.kernelCharacterId]), [
+        ['probably-stolen', 'a', pack.kernelCharacterId], ['desktop', 'a', pack.kernelCharacterId], ['probably-stolen', 'b', pack.kernelCharacterId],
+    ]);
+    assert.deepEqual((await session.status()).last, { characterId: 'jingjing', worldId: 'probably-stolen', saveId: 'b' });
+    assert.equal((await session.enter('jingjing', 'probably-stolen')).ok, true);
+    assert.equal(starts.at(-1).selected.packDir, undefined);
+    assert.equal(starts.at(-1).env.JINGJING_GAME_ACTIONS, '1');
+});
+
 function fakeSession(dir, { running = false, startOk = true, worlds, freePorts = FREE_PORTS } = {}) {
     const calls = [];
     const probes = [];

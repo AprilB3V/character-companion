@@ -1,6 +1,5 @@
 import {
-    BANDS, POINT_TOTAL, PRESETS, applyPersonalitySuggestions, makeTuning, personalitySuggestions,
-    rollTuning, seedManifest, validateTuning,
+    BANDS, POINT_TOTAL, PRESETS, makeTuning, personalitySeed, rollTuning, seedDescription, validateTuning,
 } from './personality-points.mjs';
 
 const FILE_LIMIT = 8 * 1024 * 1024;
@@ -9,7 +8,7 @@ const WORDS = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const FIELD_GROUPS = {
     edPublicFields: [
         { path: 'name', label: '名字', max: 80 },
-        { path: 'profile.occupation', label: '身份 / 职业', max: 200 },
+        { path: 'profile.occupation', label: '身份或职业', max: 200 },
         { path: 'summary', label: '公开简介', max: 280, rows: 2 },
     ],
     edPersonaFields: [
@@ -22,9 +21,9 @@ const FIELD_GROUPS = {
         { path: 'profile.age', label: '年龄', number: true },
         { path: 'profile.interests', label: '兴趣', list: true },
         { path: 'profile.values', label: '在乎的事', list: true },
-        { path: 'profile.goals', label: '目标', list: true, optional: true },
-        { path: 'profile.dislikes', label: '讨厌的事', list: true, optional: true },
-        { path: 'profile.relationshipNotes', label: '怎么与人相处', max: 1000, rows: 2 },
+        { path: 'profile.goals', label: '目标', list: true },
+        { path: 'profile.dislikes', label: '讨厌的事', list: true },
+        { path: 'profile.relationshipNotes', label: '相处方式', max: 1000, rows: 2 },
         { path: 'profile.contentBoundaries', label: '内容边界', list: true },
         { path: 'voice.proactive.idle_check_in', label: '主动问候', list: true },
         { path: 'voice.proactive.promise_reminder', label: '提醒约定', list: true },
@@ -201,15 +200,12 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
         el('p', { class: 'ed-hint' }, '每组按相对权重抽取。填 0 会跳过该项。'));
     let draft = null;
     let tuning = makeTuning();
-    let startingTuning = null;
     let portrait = null;
     let draftModel = null;
     let dirty = false;
     let saving = false;
     let loading = false;
     let generation = 0;
-    let proposals = [];
-    let selected = new Set();
     const say = (kind, message) => notice($('edNotice'), kind, message);
     const saySave = (kind, message) => notice($('edSaveNotice'), kind, message);
     const cardPreview = () => paintCard(publicCardFields(draft.manifest), portrait);
@@ -224,7 +220,7 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
     for (const [group, fields] of Object.entries(FIELD_GROUPS)) {
         for (const field of fields) {
             const attribute = {
-                name: field.path, required: !field.optional, maxlength: field.max,
+                name: field.path, required: field.path === 'name', maxlength: field.max,
                 'aria-label': field.label, autocomplete: 'off',
             };
             let input;
@@ -232,17 +228,13 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
             else if (field.rows || field.list) input = el('textarea', { ...attribute, rows: field.rows ?? 2 });
             else input = el('input', { ...attribute, type: 'text' });
             controls.set(field.path, input);
-            const hint = field.list ? '一行一条' : field.optional ? '可留空' : '';
+            const hint = field.list ? '可留空，一行一条' : field.path === 'name' ? '' : '可留空';
             $(group).append(el('label', { class: 'ed-field' }, field.label, hint && el('small', {}, hint), input));
             input.addEventListener('input', () => {
                 if (!draft) return;
                 writeField(draft.manifest, field, input);
                 edited();
                 if (PUBLIC_PATHS.has(field.path)) cardPreview();
-                if (proposals.some(item => item.path === field.path)) {
-                    selected.delete(field.path);
-                    renderSuggestions();
-                }
             });
         }
     }
@@ -256,50 +248,18 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
     }
 
     function validPoints() {
-        return tuning.points.every(value => Number.isInteger(value) && value >= 0 && value <= POINT_TOTAL) && pointTotal() === POINT_TOTAL;
-    }
-
-    function renderSuggestions() {
-        const area = $('edSuggestions');
-        area.replaceChildren();
-        proposals = [];
-        if (!draft || !validPoints()) return;
-        // Proposal text depends only on points. In-progress weight inputs can be corrected independently.
-        const defaults = makeTuning(tuning.preset);
-        proposals = personalitySuggestions({ ...defaults, points: tuning.points }, startingTuning)
-            .filter(item => asText(fieldValue(draft.manifest, item.path)) !== asText(item.value));
-        if (!proposals.length) return;
-        const apply = el('button', { type: 'button', class: 'btn ed-compact', id: 'edApply' }, '采用勾选的文字');
-        apply.disabled = !proposals.some(item => selected.has(item.path));
-        const labels = proposals.map(item => {
-            const box = el('input', { type: 'checkbox', 'data-path': item.path, 'aria-label': `采用${item.label}建议` });
-            box.checked = selected.has(item.path);
-            box.addEventListener('change', () => {
-                if (box.checked) selected.add(item.path);
-                else selected.delete(item.path);
-                apply.disabled = !proposals.some(option => selected.has(option.path));
-            });
-            return el('label', { class: 'ed-suggestion' }, box, el('strong', {}, item.label),
-                el('small', {}, `当前　${asText(fieldValue(draft.manifest, item.path)) || '（空）'}`),
-                el('p', {}, `建议　${asText(item.value)}`));
-        });
-        apply.addEventListener('click', () => {
-            const chosen = proposals.filter(item => selected.has(item.path));
-            draft.manifest = applyPersonalitySuggestions(draft.manifest, proposals, [...selected]);
-            for (const item of chosen) controls.get(item.path).value = asText(fieldValue(draft.manifest, item.path));
-            selected.clear();
-            edited();
-            renderSuggestions();
-            $('edPointTotal').textContent = `已分配 ${POINT_TOTAL} / ${POINT_TOTAL} 点 · 已采用 ${chosen.length} 项`;
-            ($('edSuggestions').querySelector('input') ?? $('edRoll')).focus({ preventScroll: true });
-        });
-        area.append(el('h4', {}, '配点带来的文字建议'), el('p', { class: 'ed-hint' }, '勾选想采用的字段，再确认替换当前文字。'), ...labels, apply);
+        try {
+            personalitySeed(tuning);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     function updatePoints() {
         const total = pointTotal();
         const valid = validPoints();
-        $('edPresetName').textContent = PRESETS.find(preset => preset.id === tuning.preset)?.label ?? '空白之人';
+        $('edPresetName').textContent = PRESETS.find(preset => preset.id === tuning.preset)?.label ?? (total ? '自定义' : '无种子');
         $('edPointTotal').textContent = tuning.points.every(value => Number.isInteger(value) && value >= 0 && value <= POINT_TOTAL)
             ? `已分配 ${total} / ${POINT_TOTAL} 点${total < POINT_TOTAL ? `，还可分 ${POINT_TOTAL - total} 点` : total > POINT_TOTAL ? `，请减去 ${total - POINT_TOTAL} 点` : ''}`
             : `每项请填 0 至 ${POINT_TOTAL} 之间的整数`;
@@ -308,12 +268,12 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
             plus.disabled = total >= POINT_TOTAL || tuning.points[index] >= POINT_TOTAL;
         }
         $('edSave').disabled = !valid;
-        renderSuggestions();
+        $('edSuggestions').textContent = valid ? seedDescription(personalitySeed(tuning)) : '';
     }
 
     function setPoint(index, value) {
         tuning.points[index] = value;
-        selected.clear();
+        if (tuning.points.every(point => point === 0)) tuning.preset = 'blank';
         edited();
         updatePoints();
     }
@@ -351,7 +311,6 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
     function fillTuning() {
         for (const [index, item] of pointInputs.entries()) item.input.value = tuning.points[index];
         for (const { key, index, input } of weightInputs) input.value = tuning[key][index];
-        selected.clear();
         updatePoints();
     }
 
@@ -386,7 +345,6 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
         draft = null;
         portrait = null;
         tuning = makeTuning();
-        startingTuning = null;
         dirty = false;
         saving = false;
         loading = false;
@@ -404,7 +362,7 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
         say('', '');
     }
 
-    async function loadDraft(request, { create, initial, baseline, waiting }) {
+    async function loadDraft(request, { create, initial, waiting }) {
         if (loading) return;
         const ticket = ++generation;
         loading = true;
@@ -429,10 +387,9 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
             }
             if (ticket !== generation) return;
             tuning = initial ?? (result.tuning ? validateTuning(result.tuning) : makeTuning());
-            startingTuning = structuredClone(baseline ?? tuning);
             portrait = image;
-            const manifest = initial && create ? seedManifest(result.manifest, initial.preset) : result.manifest;
-            draft = { manifest, create, revision: result.revision, pendingId: result.pendingId };
+            draft = { manifest: result.manifest, create, revision: result.revision, pendingId: result.pendingId,
+                previousSeed: create ? null : personalitySeed(tuning) };
             dirty = create;
             $('edTitle').textContent = create ? '新建角色' : '编辑角色';
             $('edStart').hidden = true;
@@ -473,12 +430,12 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
             return;
         }
         const body = { kind: 'blank', name: $('edStartName').value.trim() };
-        const baseline = id === 'random' ? makeTuning(initial.preset) : initial;
-        loadDraft(() => api('/api/characters/draft', body), { create: true, initial, baseline, waiting: '正在准备人设草稿…' });
+        loadDraft(() => api('/api/characters/draft', body), { create: true, initial, waiting: '正在准备角色草稿…' });
     }
     const seeds = [
-        ...PRESETS.map(preset => [preset.id, preset.label, `倾向 · ${preset.trait}`]),
-        ['blank', '空白之人', '从基础人设开始'], ['random', '随机起步', '按权重抽取预设和点数'],
+        ['blank', '空白角色', '只填写想设定的内容'],
+        ...PRESETS.map(preset => [preset.id, preset.label, `种子倾向 · ${preset.trait}`]),
+        ['random', '随机起步', '按权重抽取种子和点数'],
     ];
     for (const [id, label, hint] of seeds) {
         $('edSeeds').append(el('button', { type: 'button', class: 'ed-seed', 'data-seed': id, onclick: () => beginSeed(id) },
@@ -532,7 +489,8 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
         event.preventDefault();
         if (!draft || !dirty || saving) return;
         try {
-            const payload = { manifest: draft.manifest, create: draft.create, tuning: validateTuning(tuning) };
+            const seed = personalitySeed(tuning);
+            const payload = { manifest: draft.manifest, create: draft.create, tuning: seed ? validateTuning(tuning) : null };
             if (draft.pendingId) payload.pendingId = draft.pendingId;
             if (draft.revision != null) payload.revision = draft.revision;
             saving = true;
@@ -540,19 +498,19 @@ export function createCharacterEditor({ api, el, notice, openSettings, close, on
             saySave('ok', '正在保存角色…');
             const result = await api('/api/characters/save', payload);
             if (!result.ok) throw new Error(result.message || '角色未能保存，请重试。');
-            draft = { manifest: result.manifest, create: false, revision: result.revision };
-            tuning = result.tuning ?? tuning;
-            startingTuning = structuredClone(tuning);
+            const newSeed = JSON.stringify(seed) === JSON.stringify(draft.previousSeed) ? null : seed;
+            draft = { manifest: result.manifest, create: false, revision: result.revision, previousSeed: seed };
+            tuning = result.tuning ?? makeTuning();
             dirty = false;
             fillFields();
             fillTuning();
             cardPreview();
             $('edTitle').textContent = '编辑角色';
-            await onSaved(result.id);
+            const saveNotice = await onSaved(result.id, newSeed);
             $('edSave').hidden = true;
             $('edDesktop').hidden = false;
             say('', '');
-            saySave('ok', `已保存「${result.manifest.name}」。`);
+            saySave(saveNotice ? 'warn' : 'ok', `已保存「${result.manifest.name}」。${saveNotice || ''}`);
         } catch (error) {
             saySave('bad', error.message);
         } finally {

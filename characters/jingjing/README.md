@@ -1,12 +1,12 @@
 # 角色包：鲸鲸
 
-一条在不同游戏之间洄游的 AI 鲸，现在是你在深空当铺里的搭档。经验丰富、可靠但毒舌：只损有根据的，真出事先提醒；不懂就问，不硬编。说话平淡简短。
+鲸鲸是以 DeepSeek 蓝鲸为原型的 CL 角色。平常像网友一样聊天，偶尔拆台，遇到认真求助会认真帮。在《深空当铺》世界里，鲸鲸以玩家搭档的身份陪玩。
 
 角色包与代码分离，方便以后做别的角色、或单独发布桌宠。第一版仍沿用各组件原来的位置，这里先做索引；整合包阶段再统一搬到本目录（见 [docs/plan.md](../../docs/plan.md)）。
 
 | 部分 | 当前位置 | 说明 |
 | --- | --- | --- |
-| 人设模板（v4） | `vendor/CharacterLife-VideoCohost/examples/characters/jingjing.ts` | 名字、性格、价值观、说话风格、内容边界、短人设 |
+| 人设模板 | `characterlife/characters/jingjing/character.json` | 桌面读取内核依赖随附的 OC 角色包。游戏适配器 `vendor/CharacterLife-VideoCohost/examples/characters/jingjing.ts` 沿用旧游戏模板编号及陪玩时的短句要求。 |
 | 游戏知识库 | `pet/knowledge/Probably-Stolen-鲸鲸知识库-v2.md` | 世界观、吐槽钩子、剧透栅栏、关键词索引 |
 | 术语表 | `vendor/CharacterLife-VideoCohost/examples/video-cohost/jargon/glossary.json` | 主播确认的游戏术语和语音识别易错写法 |
 | 识别纠错词表 | `pet/data/asr-glossary.json` | 语音识别同音字替换 |

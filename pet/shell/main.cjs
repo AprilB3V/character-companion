@@ -211,7 +211,7 @@ function menuTemplate() {
 function openLocalPage(script) {
     try {
         const env = { ...process.env };
-        for (const key of ['CL_COMPANION_PACK', 'CL_COMPANION_CHARACTER_ID', 'CL_COMPANION_TEMPLATE_ID', 'CL_COMPANION_NAME']) delete env[key];
+        for (const key of ['CL_COMPANION_PACK', 'CL_COMPANION_CHARACTER_ID', 'CL_COMPANION_TEMPLATE_ID', 'CL_COMPANION_NAME', 'CL_COMPANION_SAVE_ID']) delete env[key];
         const child = spawn('node', [path.join(OVERLAY_DIR, script)], { cwd: OVERLAY_DIR, env, detached: true, stdio: 'ignore', windowsHide: true });
         child.on('error', error => console.error(`Cannot open ${script}:`, error.message));
         child.unref();

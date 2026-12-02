@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 
 const LAUNCHER = fileURLToPath(new URL('../launcher-app.mjs', import.meta.url));
 const PLANS = ['周三用蓝铃水壶浇花', '周五到铜叶书店还书'];
-const NEW_STYLE = '用灯塔值班员的短句说话';
+const BOUNDARIES = ['采样时请先别打扰我。', '听回声时请先别打扰我。'];
+const NEW_STYLE = '用成对的回声交流';
+const MODEL_REQUESTS = [];
 const closeServer = server => new Promise(done => server.close(done));
 
 async function listen(server) {
@@ -27,6 +29,7 @@ async function modelFixture(req, res) {
     for await (const chunk of req) text += chunk;
     const { messages } = JSON.parse(text);
     const context = messages.map(message => message.content).join('\n');
+    MODEL_REQUESTS.push(context);
     const plans = PLANS.filter(plan => context.includes(plan));
     const said = PLANS.find(plan => messages.at(-1).content.includes(plan));
     const content = messages[0].content.includes('JSON character sheet')
@@ -80,7 +83,7 @@ async function closeLauncher(app) {
     await exited;
 }
 
-test('the installed launcher keeps two editable desktop characters and their conversations across restarts', {
+test('two lives of one nonhuman OC keep their seed, memories and history across launcher restarts', {
     skip: process.platform !== 'win32', timeout: 480000,
 }, async () => {
     const home = await mkdtemp(join(tmpdir(), 'cl-launcher-desktop-'));
@@ -107,22 +110,38 @@ test('the installed launcher keeps two editable desktop characters and their con
         app = await launch(env);
         assert.equal((await app.api('catalog')).session.running, false);
 
-        const draft = await app.api('characters/draft', { kind: 'blank', name: 'Desk A' });
+        const draft = await app.api('characters/draft', { kind: 'blank', name: '回声雾' });
+        assert.equal(draft.tuning, undefined);
+        assert.equal(draft.manifest.profile.age, null);
+        assert.equal(draft.manifest.profile.occupation, '');
+        assert.equal(draft.manifest.profile.background, '');
+        assert.deepEqual(draft.manifest.profile.goals, []);
+        draft.manifest.profile.shortPersona = '一团有自我意识的雾，只借回声交流。';
         const first = await app.api('characters/save', { manifest: draft.manifest, create: true });
         const card = { spec: 'chara_card_v2', data: { name: 'Desk B', description: '书店店主', personality: '热心' } };
         const imported = await app.api('characters/draft', { kind: 'import', cardBase64: Buffer.from(JSON.stringify(card)).toString('base64') });
         const second = await app.api('characters/save', { manifest: imported.manifest, pendingId: imported.pendingId, create: true });
+        const seeds = [{ preset: 'scholar', points: [0, 12, 0, 0] }, { preset: 'traveler', points: [12, 0, 0, 0] }];
+        const saves = [];
+        for (const [index, seed] of seeds.entries()) {
+            const result = await app.api('characters/instances', { characterId: first.id, name: '雾' + index, seed });
+            assert.deepEqual(result.save.seed, seed);
+            saves.push(result.save);
+        }
+        assert.notEqual(saves[0].id, saves[1].id);
         const generated = await app.api('characters/draft', { kind: 'description', description: '一位习惯在海边灯塔记事的记录员。' });
         assert.equal(generated.manifest.name, 'Desk Author');
         assert.equal((await app.api('catalog')).draftModel, 'desktop-fixture');
 
-        async function enter(id) {
-            await app.api('enter', { characterId: id, worldId: 'desktop' });
+        async function enter(id, saveId) {
+            await app.api('enter', { characterId: id, worldId: 'desktop', ...(saveId && { saveId }) });
             const { session } = await app.api('catalog');
             assert.equal(session.active.characterId, id);
+            assert.equal(session.active.saveId, saveId);
             const base = 'http://127.0.0.1:' + session.ports.relay;
             const status = await (await fetch(base + '/api/status')).json();
             assert.equal(status.binding.characterId, id);
+            assert.equal(status.binding.saveId, saveId);
             assert.equal(status.cl.connected, true);
             const overlay = await (await fetch(base + '/overlay')).text();
             const binding = overlay.match(/<body\b[^>]*\bdata-binding="([^"]+)"/);
@@ -145,7 +164,7 @@ test('the installed launcher keeps two editable desktop characters and their con
         }
 
         secondLauncher = await launch(env);
-        const [a] = await Promise.all([enter(first.id), (async () => {
+        const [a] = await Promise.all([enter(first.id, saves[0].id), (async () => {
             await delay(250);
             await secondLauncher.api('world-setting', { worldId: 'probably-stolen', settingId: 'game-actions', value: true });
         })()]);
@@ -155,39 +174,68 @@ test('the installed launcher keeps two editable desktop characters and their con
         assert.equal(sharedCatalog.worlds.find(world => world.id === 'probably-stolen').settings[0].value, true);
         await closeLauncher(secondLauncher);
         assert.ok((await chat(a, '我们约好了' + PLANS[0] + '。')).includes(PLANS[0]));
-        const b = await enter(second.id);
+        assert.match(MODEL_REQUESTS.at(-1), /核对依据 12\/12/);
+        assert.match(MODEL_REQUESTS.at(-1), /一团有自我意识的雾，只借回声交流/);
+        assert.doesNotMatch(MODEL_REQUESTS.at(-1), /鲸鲸|修书|几岁|（待填写）|捏造的职业|当铺|逍遥旅者|理性学者/);
+        await chat(a, BOUNDARIES[0]);
+        const b = await enter(first.id, saves[1].id);
         assert.equal((await fetch(b.base + '/history')).status, 409);
         assert.equal((await fetch(b.base + '/history', { headers: a.headers })).status, 409);
+        assert.equal(await history(b), '');
         assert.ok((await chat(b, '我们约好了' + PLANS[1] + '。')).includes(PLANS[1]));
+        assert.match(MODEL_REQUESTS.at(-1), /新线索的好奇 12\/12/);
+        assert.match(MODEL_REQUESTS.at(-1), /一团有自我意识的雾，只借回声交流/);
+        assert.doesNotMatch(MODEL_REQUESTS.at(-1), /当铺|档案馆|渡船|救援|小餐桌/);
+        await chat(b, BOUNDARIES[1]);
         await app.api('leave', {});
         await closeLauncher(app);
         app = await launch(env);
-        assert.deepEqual((await app.api('catalog')).session.last, { characterId: second.id, worldId: 'desktop' });
+        assert.deepEqual((await app.api('catalog')).session.last, { characterId: first.id, worldId: 'desktop', saveId: saves[1].id });
 
-        const again = await enter(first.id);
+        const again = await enter(first.id, saves[0].id);
         assert.equal(await chat(again, '之前的约定是什么？'), PLANS[0]);
         const edit = await app.api('characters/open', { id: first.id });
         edit.manifest.profile.speechStyle = NEW_STYLE;
         const saved = await app.api('characters/save', { manifest: edit.manifest, create: false, revision: edit.revision });
         assert.equal(saved.manifest.version, 2);
-        const updated = await enter(first.id);
+        const updated = await enter(first.id, saves[0].id);
         assert.equal(await chat(updated, '再提醒我一次约定。'), '值班记事。' + PLANS[0]);
         assert.equal((await fetch(updated.base + '/history', { headers: again.headers })).status, 409);
         const firstHistory = await history(updated);
         assert.ok(firstHistory.includes(PLANS[0]) && !firstHistory.includes(PLANS[1]));
-        const other = await enter(second.id);
-        assert.equal(await chat(other, '我们约过什么？'), PLANS[1]);
+        const other = await enter(first.id, saves[1].id);
+        assert.equal(await chat(other, '我们约过什么？'), '值班记事。' + PLANS[1]);
         const secondHistory = await history(other);
         assert.ok(secondHistory.includes(PLANS[1]) && !secondHistory.includes(PLANS[0]));
+        const original = await enter(second.id);
+        assert.equal(await history(original), '');
+        assert.equal(await chat(original, '你知道雾的约定吗？'), '我还没有约定。');
+        assert.doesNotMatch(MODEL_REQUESTS.at(-1), /本次人生的初始人格倾向|成对的回声/);
+        const whale = await enter('jingjing');
+        await chat(whale, '你是什么样的角色？');
+        assert.match(MODEL_REQUESTS.at(-1), /DeepSeek 蓝鲸/);
+        assert.doesNotMatch(MODEL_REQUESTS.at(-1), /店员|店主|当铺|Probably Stolen|修书|还书|浇花/);
         await app.api('leave', {});
-        for (const [index, role] of [first, second].entries()) {
-            const db = new DatabaseSync(join(home, 'data', 'characters', role.id, 'characterlife.db'), { readOnly: true });
+        const templates = [];
+        for (const [index, save] of saves.entries()) {
+            const db = new DatabaseSync(join(home, 'data', 'characters', first.id, 'instances', save.id, 'characterlife.db'), { readOnly: true });
             try {
+                const instances = db.prepare('SELECT template_id, template_version, template_hash, player_id, world_id FROM instances').all();
+                assert.equal(instances.length, 1);
+                const { player_id, world_id, ...template } = instances[0];
+                assert.equal(player_id, 'sillytavern:desktop-player/' + save.id);
+                assert.equal(world_id, 'desktop');
+                assert.equal(template.template_version, 2);
+                templates.push(template);
+                const state = db.prepare('SELECT relationship_json FROM instance_state').get();
+                const boundaries = JSON.parse(state.relationship_json).boundaries.map(boundary => boundary.statement);
+                assert.deepEqual(boundaries, [BOUNDARIES[index]]);
                 const memories = db.prepare('SELECT content FROM memories').all().map(row => row.content).join('\n');
                 assert.ok(memories.includes(PLANS[index]));
                 assert.ok(!memories.includes(PLANS[1 - index]));
             } finally { db.close(); }
         }
+        assert.deepEqual(templates[0], templates[1]);
     } finally {
         if (secondLauncher && secondLauncher.child.exitCode === null) await closeLauncher(secondLauncher);
         if (app && app.child.exitCode === null) {

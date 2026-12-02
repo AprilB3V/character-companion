@@ -127,6 +127,20 @@ test('the live launcher creates and reopens a Studio pack and downloads public P
         assert.deepEqual(await shell.evaluate(() => globalThis.cardDownload),
             { state: 'completed', filename: '林屿-公开名片.png', type: 'image/png' });
         assert.equal((await readFile(output)).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+        await page.locator('#worlds [data-back]').click();
+        await page.locator('#newCharBtn').click();
+        await page.locator('#edStartName').fill('无形');
+        await page.locator('[data-seed="blank"]').click();
+        await page.locator('#edSave').waitFor({ state: 'visible' });
+        assert.deepEqual(await page.locator('#edPoints input').evaluateAll(inputs => inputs.map(input => input.valueAsNumber)), [0, 0, 0, 0]);
+        const blank = await saveInPage(page);
+        assert.equal(blank.manifest.profile.age, null);
+        assert.equal(blank.manifest.profile.occupation, '');
+        assert.equal(blank.manifest.profile.speechStyle, '');
+        assert.deepEqual(blank.manifest.profile.goals, []);
+        assert.equal(blank.tuning, undefined);
+        assert.equal(existsSync(join(home, 'data', 'characters', blank.id, 'instances')), false);
         assert.deepEqual(errors, []);
     } finally {
         if (shell) await shell.close();

@@ -59,7 +59,7 @@
 .ed-hint { margin: 6px 0 12px; line-height: 1.55; }
 .ed-field { display: block; margin: 12px 0 0; font-weight: 600; }
 .ed-field small { margin-left: .35em; }
-#characterEditor input:not([type=checkbox]), #characterEditor textarea {
+#characterEditor input:not([type=checkbox]), #characterEditor textarea, #lifePanel :is(input, select) {
     display: block;
     width: 100%;
     min-width: 0;
@@ -71,6 +71,9 @@
     background: var(--cl-card);
     border-radius: 7px;
 }
+#lifePanel { margin-top: 18px; }
+#lifePanel h3 { margin: 0; }
+#lifePanel details, #lifeCreate { margin-top: 12px; }
 #characterEditor textarea { resize: vertical; }
 #characterEditor input[type=file] { border-style: dashed; padding: 8px; }
 #characterEditor input::file-selector-button {
@@ -127,13 +130,7 @@ button.ed-compact { font-size: 14px; padding: 5px 10px; }
 .ed-weight-grid { margin-top: 6px; }
 .ed-weight-grid label { display: flex; gap: 5px; justify-content: space-between; align-items: center; font-size: 13px; }
 #characterEditor .ed-weight-grid input { width: 4.3em; margin: 0; padding: 4px; }
-.ed-suggestion { display: block; padding: 9px 0; border-bottom: 1px solid var(--cl-rule); cursor: pointer; }
-.ed-suggestion input { accent-color: var(--cl-orange); width: 16px; height: 16px; margin: 0 7px 0 0; vertical-align: middle; }
-.ed-suggestion small, .ed-suggestion p { display: block; white-space: pre-line; overflow-wrap: anywhere; margin: 4px 0 0; }
-.ed-suggestion small { color: var(--cl-ink-soft); }
-.ed-suggestion p { font-size: 14px; }
-#edSuggestions > button { margin-top: 12px; }
-#edSuggestions h4 { margin: 16px 0 0; }
+#edSuggestions:not(:empty) { margin-top: 12px; font-size: 14px; }
 .ed-side { position: sticky; top: 14px; }
 .ed-side-inner { padding: 14px; }
 #edCard { display: block; width: 100%; height: auto; margin-top: 10px; }
