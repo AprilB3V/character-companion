@@ -27,7 +27,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(pageOrigin) || !app.requestSingleInstanc
         });
         win.webContents.setWindowOpenHandler(({ url }) => {
             const link = new URL(url);
-            if (link.protocol === 'https:' || (link.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(link.hostname))) {
+            if (['http:', 'https:'].includes(link.protocol)) {
                 void shell.openExternal(link.href);
             }
             return { action: 'deny' };

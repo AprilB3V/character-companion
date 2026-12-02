@@ -134,8 +134,6 @@ if ($Installed -and !$custom -and $env:CL_COMPANION_FROM_MENU -ne '1') {
     $menuPath = Join-Path $installData 'launcher\state.json'
     $menu = if (Test-Path -LiteralPath $menuPath) { Get-Content -Raw -Encoding UTF8 -LiteralPath $menuPath | ConvertFrom-Json }
     if ($previousState.saveId -or $menu.last.saveId -or ($menu.last -and ($menu.last.worldId -cne 'probably-stolen' -or $menu.last.characterId -cne 'jingjing'))) {
-        $transitionLock.ReleaseMutex()
-        $transitionLock.Dispose()
         throw 'A named life is selected. Open CharacterCompanion.cmd, or use start to resume that selection.'
     }
 }

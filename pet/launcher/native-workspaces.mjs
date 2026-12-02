@@ -52,10 +52,9 @@ export async function registerWorkspace(file, { name, address, browser = '' }) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 60) throw new Error('请填写 1 到 60 字的工作区名称。');
     let url;
     try { url = new URL(address); } catch { throw new Error('请填写 DSH 工作区的网页地址。'); }
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if (!(url.protocol === 'https:' || (local && url.protocol === 'http:')) ||
+    if (!['http:', 'https:'].includes(url.protocol) ||
         url.username || url.password || url.search || url.hash) {
-        throw new Error('请使用登录后的工作区地址，去掉登录令牌、查询参数及片段。远程地址需要 HTTPS。');
+        throw new Error('请使用登录后的 HTTP(S) 工作区地址，去掉登录令牌、查询参数及片段。');
     }
     if (browser && !(await browserChoices()).some(item => item.id === browser)) throw new Error('登记的浏览器配置不可用。');
     const entries = await nativeWorkspaces(file);
