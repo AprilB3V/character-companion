@@ -205,7 +205,8 @@ test('rejected pairs and failed starts', async () => {
         const failed = await session.enter('jingjing', 'game');
         assert.equal(failed.ok, false);
         assert.equal(failed.output, 'boom');
-        assert.deepEqual(await readState(statePath), { last: { characterId: 'jingjing', worldId: 'game' }, active: null, ports: null, settings: {} });
+        assert.deepEqual(await readState(statePath), { last: { characterId: 'jingjing', worldId: 'game' }, active: null, ports: FREE_PORTS, settings: {} });
+        assert.equal((await session.status()).needsCleanup, true);
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
