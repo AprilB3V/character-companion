@@ -1,10 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { validateSaveId } from './launcher/instance-saves.mjs';
-
-const OWNER_KEY = 'companion.named-life.owner.v1';
 
 function refuse(reason) {
     throw Object.assign(new Error(reason), { code: 'CL_NAMED_LIFE_OWNER', status: 409 });
@@ -39,20 +36,19 @@ function writeRegistration(path, registration) {
     } finally { rmSync(temp, { force: true }); }
 }
 
-function checkMarker(record, readMarker) {
-    const marker = readMarker()?.value;
+function checkMarker(record, marker) {
     if (record && marker !== record.nonce) {
         refuse(record.status === 'pending' ? '人生首次登记未完成，未确认原存档。请恢复配对的登记和原库，或新建独立人生。'
             : '所选人生数据库与已登记的原库不符。请恢复原存档。');
     }
-    if (!record && marker !== undefined) refuse('该库已属于登记过的人生，请恢复对应的人生登记。');
+    if (!record && marker !== null) refuse('该库已属于登记过的人生，请恢复对应的人生登记。');
 }
 
 /** Run before any writable SQLite open; the verified save directory comes from loadSave. */
-export function inspectNamedLifeOwner(dataDir, binding) {
+export function inspectNamedLifeOwner(dataDir, binding, core, expected) {
     validateSaveId(binding.saveId);
     if (binding.characterId !== 'jingjing' || basename(dataDir) !== binding.saveId) refuse('所选人生与实际目录不符。');
-    const guard = { dbPath: join(dataDir, 'characterlife.db'), saveId: binding.saveId,
+    const guard = { dbPath: join(dataDir, 'characterlife.db'), saveId: binding.saveId, core, expected,
         registry: join(dirname(dataDir), '.' + binding.saveId + '.owner.json') };
     const record = readRegistration(guard);
     const file = regularFile(guard.dbPath);
@@ -61,14 +57,22 @@ export function inspectNamedLifeOwner(dataDir, binding) {
         return { ...guard, enrolled: false, fresh: true };
     }
     if (file.size === 0) refuse('人生数据库为空，无法验证归属。请恢复原存档。');
-    const db = new DatabaseSync(guard.dbPath, { readOnly: true });
-    try {
-        checkMarker(record, () => db.prepare('SELECT value FROM meta WHERE key = ?').get(OWNER_KEY));
-    } catch (error) {
-        if ((error.errcode & 255) === 5) throw Object.assign(new Error('存档正在使用中，请关闭占用此存档的服务。'), { code: 'CL_SAVE_IN_USE' });
-        throw error;
-    } finally { db.close(); }
+    verifyOwner(guard, record, guard.dbPath);
     return { ...guard, enrolled: Boolean(record), fresh: false };
+}
+
+function verifyOwner(guard, record, database) {
+    const { instanceId, marker } = guard.core.inspectSaveOwner(database, guard.expected);
+    checkMarker(record, marker);
+    if ((!instanceId && (record || !guard.fresh)) || (record && instanceId !== record.instanceId)) {
+        refuse('此人生缺少唯一的原实例，已停止进入。');
+    }
+    return instanceId;
+}
+
+export function verifyNamedLifeDatabase(guard, database) {
+    if (resolve(database.filePath) !== resolve(guard.dbPath)) refuse('运行时没有打开所选人生的权威存档。');
+    return verifyOwner(guard, readRegistration(guard), database);
 }
 
 /** Bind the existing Core owner, or create the first owner, under its lifetime DB lock. */
@@ -76,21 +80,17 @@ export function claimNamedLifeOwner(guard, runtime, resolveOwner) {
     if (resolve(runtime.db.filePath) !== resolve(guard.dbPath)) refuse('运行时没有打开所选人生的权威存档。');
     let record = readRegistration(guard);
     const owner = runtime.db.transaction(() => {
-        checkMarker(record, () => runtime.db.prepare('SELECT value FROM meta WHERE key = ?').get(OWNER_KEY));
-        const rows = runtime.persistence.listInstances();
-        if (rows.length !== 1 && (record || !guard.fresh || rows.length > 0)) refuse('此人生缺少唯一的原实例，已停止进入。');
-        if (rows.length && (rows[0].worldId !== 'desktop' || rows[0].playerId !== 'sillytavern:desktop-player/' + guard.saveId ||
-            runtime.identityService.instanceFor('sillytavern', 'desktop-player/' + guard.saveId) !== rows[0].id ||
-            (record && rows[0].id !== record.instanceId))) refuse('所选人生的原实例或账号绑定不符。');
+        verifyOwner(guard, record, runtime.db);
         const result = resolveOwner();
+        if (verifyOwner(guard, record, runtime.db) !== result.life.instanceId) refuse('运行时返回了不同的原实例。');
         if (!record) {
             record = { status: 'pending', saveId: guard.saveId, instanceId: result.life.instanceId, nonce: randomUUID() };
             // Publish the intent before the DB commit. Restart can finish only if the same nonce committed.
             writeRegistration(guard.registry, record);
-            runtime.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(OWNER_KEY, record.nonce);
+            guard.core.registerSaveOwner(runtime.db, guard.expected.namespace, record.nonce);
         }
         return result;
     });
     if (record.status === 'pending') writeRegistration(guard.registry, { ...record, status: 'ready' });
-    return owner;
+    return { ...owner, nonce: record.nonce };
 }

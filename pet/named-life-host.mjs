@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { claimNamedLifeOwner } from './named-life-owner.mjs';
+import { desktopOwnerSubject } from './desktop-character.mjs';
 import { checkedCapability, checkedTradeReply, isCapabilityQuestion, isTradeHistory, selectActions } from './trade-reply.mjs';
 import { actionSentence, capabilityText, ownerKey, receiptAction, tradePermission, TRADE_RULE, TradeJournal } from './trade-context.mjs';
 
@@ -55,17 +56,9 @@ function receiptFrom(body) {
         ...(body.operator === 'external' && { operator: 'external' }) };
 }
 
-function checkOwner(runtime, binding) {
-    const account = 'desktop-player/' + binding.saveId;
-    const owners = runtime.persistence.listInstances();
-    if (owners.length > 1 || owners.some(row => row.playerId !== 'sillytavern:' + account || row.worldId !== 'desktop' ||
-        runtime.identityService.instanceFor('sillytavern', account) !== row.id)) fail(409, '人生的既有归属不符，已停止进入。');
-    const owner = runtime.identityService.resolveOrCreate('sillytavern', account).instance;
-    const bindings = runtime.identityService.listBindings(owner.id);
-    if (bindings.length !== 1 || bindings[0].platform !== 'sillytavern' || bindings[0].platformUserId !== account) {
-        fail(409, '此人生另有平台绑定，无法确定旧资料的可见范围。');
-    }
-    return { account, life: runtime.runtimeManager.get(owner.id) };
+function resolveOwner(runtime, subject) {
+    const owner = runtime.identityService.resolveOrCreate(subject.platform, subject.platformUserId).instance;
+    return { life: runtime.runtimeManager.get(owner.id) };
 }
 
 function initialState(workspace) {
@@ -92,9 +85,12 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     if (!['desktop', SHOP].includes(entry) || binding.characterId !== 'jingjing' || !binding.saveId ||
         !relayToken || (entry === SHOP && (!readerToken || readerToken === relayToken))) throw new Error('命名人生入口配置不完整。');
     if (runtime.db.filePath !== ':memory:' && !guard) fail(409, '请先验证此人生的权威存档登记。');
-    const { account, life } = guard ? claimNamedLifeOwner(guard, runtime, () => checkOwner(runtime, binding)) : checkOwner(runtime, binding);
+    if (guard && guard.saveId !== binding.saveId) fail(409, '人生登记与所选人生不符。');
+    const subject = desktopOwnerSubject(binding.saveId);
+    if (!guard) core.inspectSaveOwner(runtime.db, subject);
+    const { life, nonce } = guard ? claimNamedLifeOwner(guard, runtime, () => resolveOwner(runtime, subject)) : resolveOwner(runtime, subject);
     const { workspace, instanceId } = life;
-    const principal = ownerKey(binding.saveId, runtime.db.prepare('SELECT value FROM meta WHERE key = ?').get('companion.named-life.owner.v1')?.value, instanceId);
+    const principal = ownerKey(binding.saveId, nonce, instanceId);
     const journal = guard && new TradeJournal(join(dirname(guard.dbPath), 'trade-actions.sqlite'));
     let liveTrade = null;
     const manager = runtime.runtimeManager;
@@ -132,6 +128,10 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const frozen = row.action?.commandId && row.action.principal === principal && row.action.runId === row.receipt?.runId
             && row.action.eventId === row.receipt.eventId && row.action.commandId === row.receipt.commandId;
         const action = row.receipt && (frozen ? row.action : receiptAction(row.receipt, journal, principal));
+        if (!frozen && action?.commandId) {
+            // A result can arrive after the first observation. Retain the verified attribution in the life snapshot.
+            commit(() => { row.action = action; });
+        }
         return { id: row.id, kind: row.kind, sourceWorld: row.sourceWorld, sourceRef: row.sourceRef,
             shared: row.shared, text: action ? actionSentence(action) : promise?.text ?? memory.content, ...(promise && { status: promise.status }),
             ...(action && { runId: row.receipt.runId, action }) };
@@ -365,7 +365,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const credential = readerPath ? readerToken : relayToken;
         if (req.headers.authorization !== 'Bearer ' + credential) fail(401, '入口凭据无效。');
         if (req.method === 'GET') {
-            if (path === '/v1/identity/me') return { instanceId, platform: 'sillytavern', platformUserId: account,
+            if (path === '/v1/identity/me') return { instanceId, platform: subject.platform, platformUserId: subject.platformUserId,
                 saveId: binding.saveId, entry, tradePrincipal: principal, templateId: pack.template.id, templateVersion: pack.template.version, templateHash: pack.template.contentHash };
             if (path === '/v1/models') return { object: 'list', data: [{ id: core.packModelId(pack.manifest), object: 'model' }] };
             if (path === '/v1/characters/' + instanceId + '/state') return status();

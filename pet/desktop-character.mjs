@@ -4,7 +4,13 @@ import { basename, join, resolve } from 'node:path';
 import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
 import { loadSave } from './launcher/instance-saves.mjs';
 import { seedDescription } from './launcher/personality-points.mjs';
-import { inspectNamedLifeOwner } from './named-life-owner.mjs';
+import { inspectNamedLifeOwner, verifyNamedLifeDatabase } from './named-life-owner.mjs';
+
+// Both desktop and shop sessions inherit the identity used by the original desktop save.
+export function desktopOwnerSubject(saveId) {
+    return { namespace: 'companion.named-life', platform: 'sillytavern', worldId: 'desktop',
+        platformUserId: saveId ? 'desktop-player/' + saveId : 'desktop-player' };
+}
 
 export async function loadDesktopCharacter() {
     const id = process.env.CL_COMPANION_CHARACTER_ID;
@@ -34,15 +40,13 @@ export async function loadDesktopCharacter() {
     return { core, pack, binding, bindingKey, home, dataDir, relayToken, readerToken, seed: save?.seed };
 }
 
-function prepareDatabase(core, dbPath, template, binding) {
+function prepareDatabase(core, dbPath, template, binding, guard) {
     const database = new core.CharacterDatabase(dbPath);
     try {
         const persistence = new core.CharacterPersistence(database);
-        if (binding?.characterId === 'jingjing' && binding.saveId) {
+        if (guard) {
+            verifyNamedLifeDatabase(guard, database);
             const owners = persistence.listInstances();
-            if (binding.entry === 'probably-stolen' && (owners.length > 1 || owners.some(row => row.playerId !== 'sillytavern:desktop-player/' + binding.saveId || row.worldId !== 'desktop'))) {
-                throw new Error('人生的旧档归属与所选人生不符。');
-            }
             if (!binding.entry && owners.some(row => {
                 const level = persistence.latestSnapshot(row.id)?.state ?? persistence.loadState(row.id);
                 return level?.runtime?.extensions?.['companion.named-life.v1'];
@@ -76,25 +80,26 @@ function demoProvider(pack, model) {
 export async function startDesktopKernel(modelStatus) {
     const { core, pack, dataDir, relayToken, readerToken, seed, binding } = await loadDesktopCharacter();
     const demo = modelStatus.mode === 'demo';
-    const guard = binding.characterId === 'jingjing' && binding.saveId ? inspectNamedLifeOwner(dataDir, binding) : null;
+    const subject = desktopOwnerSubject(binding.saveId);
+    const guard = binding.characterId === 'jingjing' && binding.saveId ? inspectNamedLifeOwner(dataDir, binding, core, subject) : null;
     if (guard?.enrolled && (demo || !binding.entry)) {
         throw new Error('此人生已有权威存档，请从正常启动菜单进入持久模式。');
     }
     const dbPath = demo ? ':memory:' : join(dataDir, 'characterlife.db');
-    if (!demo) prepareDatabase(core, dbPath, pack.template, binding);
+    if (!demo) prepareDatabase(core, dbPath, pack.template, binding, guard);
     const provider = demo ? demoProvider(pack, modelStatus.model) : new core.DeepSeekProvider({
         apiKey: process.env.DEEPSEEK_API_KEY,
         baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || undefined,
         model: modelStatus.model,
     });
     const runtime = core.assembleRuntime({
-        dbPath, template: pack.template, worldId: 'desktop', provider,
+        dbPath, template: pack.template, worldId: subject.worldId, provider,
         ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
         modelSettingsPath: null, thinkProvider: null, webSearch: null, social: false, conduct: false,
     });
-    const platformUserId = binding.saveId ? 'desktop-player/' + binding.saveId : 'desktop-player';
+    const { platformUserId } = subject;
     let api;
     const owners = binding.characterId === 'jingjing' && binding.saveId ? runtime.persistence.listInstances() : [];
     const enrolled = owners.some(row => {

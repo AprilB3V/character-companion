@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { jingjingPackDirectory, loadCharacterCore } from '../launcher/character-core.mjs';
 import { createNamedLifeHost } from '../named-life-host.mjs';
+import { desktopOwnerSubject } from '../desktop-character.mjs';
 import { inspectNamedLifeOwner } from '../named-life-owner.mjs';
 import { actionSentence, TradeJournal } from '../trade-context.mjs';
 
@@ -29,7 +30,7 @@ function openRuntime(dbPath, calls) {
 
 async function openHost(dbPath, saveId, entry, calls) {
     const binding = { entry, characterId: 'jingjing', saveId };
-    const guard = inspectNamedLifeOwner(dirname(dbPath), binding);
+    const guard = inspectNamedLifeOwner(dirname(dbPath), binding, core, desktopOwnerSubject(saveId));
     const runtime = openRuntime(dbPath, calls);
     let server;
     try { server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
@@ -246,4 +247,53 @@ test('a legacy named desktop memory stays available only at its verified origin'
     const items = (await host.call('/v1/companion/items')).data.items;
     assert.deepEqual(items.map(item => [item.text, item.shared]), [['玻璃牧场', false]]);
     assert.equal((await host.call('/v1/identity/me')).data.instanceId, original.id);
+});
+
+test('a life checkpoint failure after the mod receipt leaves one attributable memory on replay', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'cl-receipt-rollback-'));
+    const dir = join(home, A);
+    const dbPath = join(dir, 'characterlife.db');
+    await mkdir(dir);
+    let host;
+    t.after(async () => { await host?.close(); await rm(home, { recursive: true, force: true }); });
+    async function reopen(entry) {
+        await host?.close();
+        host = null;
+        host = await openHost(dbPath, A, entry, []);
+    }
+    await reopen(SHOP);
+    const identity = (await host.call('/v1/identity/me')).data;
+    const order = { runId: '31:interrupted', commandId: 'b'.repeat(32), sessionId: 'receipt-reader', source: 'auto',
+        decisionMode: 'model', price: 75, itemId: 'lamp', itemName: '台灯', action: 'buy', note: 'fixture' };
+    const receipt = { runId: order.runId, commandId: order.commandId, readerSession: order.sessionId, readerSeq: 7,
+        eventId: 'ps-event:receipt-reader:7', type: 'item_bought', itemName: order.itemName, itemId: order.itemId, amount: order.price };
+    const journal = new TradeJournal(join(dir, 'trade-actions.sqlite'));
+    try {
+        journal.save(identity.tradePrincipal, { ...order, status: 'pending' });
+        journal.save(identity.tradePrincipal, { ...order, status: 'succeeded', eventId: 'receipt-reader:7' });
+    } finally { journal.close(); }
+    const record = () => host.call('/v1/companion/receipt', { reader: true, body: receipt });
+    const items = async () => (await host.call('/v1/companion/items')).data.items;
+    const checkpoint = t.mock.method(host.runtime.runtimeManager, 'saveSnapshot', () => {
+        throw new Error('injected failure before life checkpoint');
+    });
+    assert.equal((await record()).code, 500);
+    assert.equal(checkpoint.mock.callCount(), 1);
+    checkpoint.mock.restore();
+    assert.equal((await host.call('/healthz')).data.ok, false);
+
+    await reopen(SHOP);
+    assert.deepEqual(await items(), [], 'uncommitted memories must not survive a failed checkpoint');
+    const retried = await record();
+    assert.equal(retried.code, 200);
+    const item = retried.data.item;
+    assert.equal(item.action.actor, 'self');
+    assert.equal(item.action.principal, identity.tradePrincipal);
+    assert.equal((await record()).data.item.id, item.id);
+    assert.deepEqual((await items()).map(row => row.id), [item.id]);
+    assert.equal((await host.call('/v1/companion/share', { body: { id: item.id } })).code, 200);
+    await reopen('desktop');
+    const carried = await items();
+    assert.deepEqual(carried.map(row => [row.id, row.shared, row.action.actor, row.action.commandId]),
+        [[item.id, true, 'self', order.commandId]]);
 });
