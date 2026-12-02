@@ -26,7 +26,7 @@ function git(directory, args) {
 }
 
 async function extract(zipPath, destination) {
-    // Environment variables keep arbitrary filesystem paths out of PowerShell source.
+    await mkdir(destination, { recursive: true });
     execFileSync('tar.exe', ['-xf', zipPath, '-C', destination]);
 }
 
