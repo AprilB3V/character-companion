@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AutoTrader, decideWithModel, GameCommandChannel } from './game-actions.mjs';
+import { AutoTrader, decideWithModel, GameCommandChannel, matchesReceipt, RESULT_FILE } from './game-actions.mjs';
 
 export const TRADE_RULE = '只凭本轮核对的行动记录说明谁做了哪笔交易。聊天不会触发买卖。理由只引用该笔留存的决策理由；未记录就说未记录。';
 
@@ -64,7 +66,7 @@ export function receiptAction(receipt, journal, principal) {
     const action = receipt.type === 'item_bought' ? 'buy' : 'sell';
     const observed = { actor: 'unknown', status: 'succeeded', action, itemName: receipt.itemName, price: receipt.amount, eventId: receipt.eventId };
     const record = journal?.match(principal, receipt, action);
-    if (record) return { ...observed, actor: record.source === 'auto' ? 'self' : 'other',
+    if (record && receipt.operator !== 'external') return { ...observed, actor: record.source === 'auto' ? 'self' : 'other',
         principal, runId: receipt.runId, commandId: record.commandId, decisionMode: record.decisionMode, note: record.note || null };
     if (receipt.operator === 'external') observed.actor = 'other';
     return observed;
@@ -86,8 +88,18 @@ export class TradeJournal {
     save(principal, entry) {
         if (!principal || !entry.commandId || !entry.runId) throw new Error('Missing trade owner or command');
         const data = JSON.stringify(entry);
-        if (entry.status === 'pending') {
-            this.db.prepare('INSERT INTO trade_commands VALUES (?, ?, ?, ?)').run(entry.commandId, principal, entry.runId, data);
+        if (entry.status === 'pending' && !entry.reason) {
+            // Reserve the physical offer before publishing. One SQLite statement also serializes competing relays.
+            const inserted = this.db.prepare(`INSERT INTO trade_commands SELECT ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM trade_commands WHERE principal = ? AND runId = ?
+                    AND json_extract(record, '$.sessionId') = ? AND json_extract(record, '$.action') = ?
+                    AND ((json_extract(record, '$.visitKey') = ? AND json_extract(record, '$.quoteId') IS ?)
+                      OR (? IS NOT NULL AND json_extract(record, '$.visitKey') IS NULL
+                          AND json_extract(record, '$.itemId') IS ? AND json_extract(record, '$.price') IS ?)))`)
+                .run(entry.commandId, principal, entry.runId, data, principal, entry.runId, entry.sessionId ?? null,
+                    entry.action, entry.visitKey ?? null, entry.quoteId ?? null, entry.visitKey ?? null,
+                    entry.itemId ?? null, entry.price ?? null);
+            if (!inserted.changes) throw Object.assign(new Error('Quote already submitted'), { code: 'CL_QUOTE_RESERVED' });
         } else {
             const updated = this.db.prepare(`UPDATE trade_commands SET record = ?
                 WHERE id = ? AND principal = ? AND runId = ? AND json_extract(record, '$.status') = 'pending'`)
@@ -96,8 +108,22 @@ export class TradeJournal {
         }
     }
 
+    recover(principal, runId, result) {
+        if (!principal || !runId || result?.ok !== true || !result.eventId || typeof result.id !== 'string') return;
+        const row = this.db.prepare('SELECT record FROM trade_commands WHERE id = ? AND principal = ? AND runId = ?')
+            .get(result.id, principal, runId);
+        if (!row) return;
+        const entry = JSON.parse(row.record);
+        if (entry.status !== 'pending' || !matchesReceipt(entry, result)) return;
+        const settled = { ...entry, ok: true, status: 'succeeded', reason: null, eventId: result.eventId,
+            cashBefore: result.cashBefore, cashAfter: result.cashAfter };
+        // A live relay may already have consumed this same result.
+        this.db.prepare("UPDATE trade_commands SET record = ? WHERE id = ? AND json_extract(record, '$.status') = 'pending'")
+            .run(JSON.stringify(settled), result.id);
+    }
+
     match(principal, receipt, action) {
-        if (!principal || !receipt.commandId) return null;
+        if (!principal || !receipt.commandId || receipt.operator === 'external') return null;
         const row = this.db.prepare('SELECT record FROM trade_commands WHERE id = ? AND principal = ? AND runId = ?')
             .get(receipt.commandId, principal, receipt.runId);
         if (!row) return null;
@@ -147,7 +173,7 @@ export function createTradeRuntime({ directory, journal, access, model, log, dec
         } },
         decide: decide ?? (deal => decideWithModel(deal, model)), decisionMode: decisionMode ?? (decide ? 'unknown' : 'model'), log, settleMs,
         async onAction(entry) {
-            if (entry.status === 'pending') {
+            if (entry.status === 'pending' && !entry.reason) {
                 if (!await check(entry)) throw new Error('Trade permission changed');
                 journal.save(decidingOwner, entry);
                 owners.set(entry.commandId, decidingOwner);
@@ -160,15 +186,23 @@ export function createTradeRuntime({ directory, journal, access, model, log, dec
             }
         },
     });
+    async function recoverOutstanding(live) {
+        if (trader.inFlight || !live.principal || !live.state?.runId) return;
+        const result = await readFile(join(directory, RESULT_FILE), 'utf8')
+            .then(text => JSON.parse(text.replace(/^\uFEFF/u, ''))).catch(() => null);
+        journal.recover(live.principal, live.state.saveSlot + ':' + live.state.runId, result);
+    }
     return {
         status: () => trader.status(),
         async poll() {
             const live = await access();
+            await recoverOutstanding(live);
             if (!trader.inFlight) decidingOwner = live.principal;
             return trader.observe(live.allowed && live.model && decidingOwner === live.principal ? live.state : null);
         },
         async manual(action, itemId) {
             const live = await access();
+            await recoverOutstanding(live);
             if (!live.allowed || !live.principal || trader.inFlight) return { ok: false, reason: 'permission_changed' };
             decidingOwner = live.principal;
             return trader.manual(action, itemId, live.state);

@@ -166,14 +166,14 @@ export async function decideWithModel(deal, { baseUrl, apiKey, model, fetchImpl 
     return { action, reason: typeof parsed?.reason === 'string' ? parsed.reason.slice(0, 80) : '' };
 }
 
-function matchesReceipt(intent, receipt) {
+export function matchesReceipt(intent, receipt) {
     if (receipt.id !== intent.commandId || receipt.action !== intent.action
         || (receipt.runId != null && receipt.runId !== intent.runId)) return false;
     if (receipt.eventId != null && (!intent.runId || receipt.runId !== intent.runId || !intent.sessionId
         || typeof receipt.eventId !== 'string' || !receipt.eventId.startsWith(intent.sessionId + ':')
         || !/^[1-9]\d*$/.test(receipt.eventId.slice(intent.sessionId.length + 1)))) return false;
     if (intent.action === 'dismiss') return receipt.eventId == null;
-    if (!intent.itemId || receipt.itemId !== intent.itemId || !Number.isSafeInteger(intent.price)
+    if (!receipt.eventId || !intent.itemId || receipt.itemId !== intent.itemId || !Number.isSafeInteger(intent.price)
         || receipt.price !== intent.price || !Number.isSafeInteger(receipt.cashBefore) || !Number.isSafeInteger(receipt.cashAfter)) return false;
     const expectedChange = intent.action === 'buy' ? -intent.price : intent.price;
     return receipt.cashAfter - receipt.cashBefore === expectedChange;
@@ -214,10 +214,14 @@ export class AutoTrader {
     async execute(command, state, entry, isCurrent = () => true) {
         const commandId = randomUUID().replaceAll('-', '');
         const runId = Number.isSafeInteger(state?.saveSlot) && state.runId ? `${state.saveSlot}:${state.runId}` : null;
-        const evidence = { ...entry, commandId, runId, sessionId: state?.sessionId ?? null, eventId: null };
+        const evidence = { ...entry, commandId, runId, visitKey: command.visitKey, quoteId: command.quoteId,
+            sessionId: state?.sessionId ?? null, eventId: null };
         try {
             await this.onAction({ ...evidence, status: 'pending', at: new Date(this.now()).toISOString() });
-        } catch {
+        } catch (error) {
+            if (error.code === 'CL_QUOTE_RESERVED') {
+                return this.record({ ...evidence, status: 'pending', ok: false, reason: 'quote_already_submitted' });
+            }
             return this.record({ ...evidence, status: 'failed', ok: false, reason: 'preflight_failed' });
         }
         let result;
@@ -226,10 +230,11 @@ export class AutoTrader {
         } catch {
             result = { ok: false, reason: 'channel_error' };
         }
-        if (result.ok && !matchesReceipt(evidence, result)) {
+        if (result.ok !== false && (result.ok !== true || !matchesReceipt(evidence, result))) {
             result = { ok: false, reason: 'invalid_receipt' };
         }
-        const full = { ...evidence, status: result.ok ? 'succeeded' : 'failed', ok: Boolean(result.ok),
+        const uncertain = ['invalid_receipt', 'channel_error', 'mod_not_responding'].includes(result.reason);
+        const full = { ...evidence, status: result.ok ? 'succeeded' : uncertain ? 'pending' : 'failed', ok: Boolean(result.ok),
             eventId: result.ok ? result.eventId ?? null : null, reason: result.reason ?? null, cashBefore: result.cashBefore ?? null,
             cashAfter: result.cashAfter ?? null, at: new Date(this.now()).toISOString() };
         await this.onAction(full);

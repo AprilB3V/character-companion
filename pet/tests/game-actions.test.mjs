@@ -130,7 +130,7 @@ test('manual receipts must match the submitted action, item, quote, settlement, 
     const trader = new AutoTrader({ onAction: row => rows.push(row),
         channel: { send: async command => ({ id: command.commandId, action: 'buy', itemId: 'lamp',
             price: 120, cashBefore: 500, cashAfter: 380, ...results.shift() }) } });
-    for (const expected of ['succeeded', ...Array(results.length - 1).fill('failed')]) {
+    for (const expected of [...Array(results.length - 1).fill('pending'), 'failed']) {
         const row = await trader.manual('buy', 'lamp', state());
         assert.equal(row.status, expected);
         assert.equal(row.eventId, null);
