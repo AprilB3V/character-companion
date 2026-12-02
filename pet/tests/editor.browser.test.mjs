@@ -41,8 +41,8 @@ function createFixture() {
                 draftModel: this.model, characters: custom ? [builtin, custom] : [builtin], problems: 0,
                 session: { running: Boolean(this.entered), active: this.entered, last: this.entered },
                 worlds: [
-                    { id: 'desktop', name: '桌面闲聊', kind: 'desktop', summary: '在桌面聊天', characters: ['*'], canEnter: true, checks: [], settings: [] },
-                    { id: 'probably-stolen', name: '深空当铺', kind: 'game-companion', summary: '陪玩', characters: ['jingjing'], canEnter: true, checks: [], settings: [] },
+                    { id: 'desktop', name: '桌面闲聊', kind: 'desktop', summary: '在桌面聊天', characters: ['*'], entryIssues: { jingjing: null, 'oc-lin': null }, canEnter: true, checks: [], settings: [] },
+                    { id: 'probably-stolen', name: '深空当铺', kind: 'game-companion', summary: '陪玩', characters: ['jingjing'], entryIssues: { jingjing: null, 'oc-lin': '不兼容' }, canEnter: true, checks: [], settings: [] },
                 ],
             };
         },

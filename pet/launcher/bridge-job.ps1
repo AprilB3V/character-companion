@@ -1,4 +1,13 @@
+param([switch]$Launch)
 $ErrorActionPreference = 'Stop'
+if ($Launch) {
+    $logs = Join-Path $env:CHARACTER_COMPANION_HOME 'logs'
+    $guardian = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath)
+    ) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'dsh-bridge.stdout.log') -RedirectStandardError (Join-Path $logs 'dsh-bridge.log')
+    Write-Output $guardian.Id
+    exit 0
+}
 # Descendants include the DSH command shim. Windows releases the whole tree if the guardian or worker dies.
 Add-Type -TypeDefinition @'
 using System;

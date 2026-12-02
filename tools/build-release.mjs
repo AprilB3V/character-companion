@@ -25,9 +25,15 @@ function git(directory, args) {
     return execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8' }).trim();
 }
 
+function archiveCommand(command, env) {
+    const prefix = '$ErrorActionPreference = "Stop"; $env:PSModulePath = [IO.Path]::Combine($PSHOME, "Modules") + [IO.Path]::PathSeparator + $env:PSModulePath';
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', prefix + '\n' + command], { env: { ...process.env, ...env } });
+}
+
 async function extract(zipPath, destination) {
     await mkdir(destination, { recursive: true });
-    execFileSync('tar.exe', ['-xf', zipPath, '-C', destination]);
+    archiveCommand('Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::ExtractToDirectory($env:CC_ARCHIVE, $env:CC_DESTINATION)',
+        { CC_ARCHIVE: zipPath, CC_DESTINATION: destination });
 }
 
 async function snapshot(relativePath, name, include) {
@@ -184,7 +190,8 @@ const manifest = {
 };
 await writeFile(join(packageDir, 'release-manifest.json'), JSON.stringify(manifest, null, 4));
 const zipPath = join(outputDir, packageName + '.zip');
-execFileSync('tar.exe', ['-a', '-cf', zipPath, '-C', outputDir, packageName]);
+archiveCommand('Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::CreateFromDirectory($env:CC_SOURCE, $env:CC_ZIP, [IO.Compression.CompressionLevel]::Optimal, $true)',
+    { CC_SOURCE: packageDir, CC_ZIP: zipPath });
 const checksum = createHash('sha256').update(await readFile(zipPath)).digest('hex');
 await writeFile(join(outputDir, 'SHA256SUMS.txt'), checksum + '  ' + packageName + '.zip\n');
 await cp(join(rootSnapshot.destination, 'tools/install-public.ps1'), join(outputDir, 'Install-Local.ps1'));

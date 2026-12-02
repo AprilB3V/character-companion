@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { mkdir, open as openFile, readFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -90,23 +91,20 @@ export function createBridge(home) {
         await writeState(file, { run, characterId: character.id, saveId, templateId: character.kernelCharacterId });
         const logs = join(home, 'logs');
         await mkdir(logs, { recursive: true });
-        const startupLog = await openFile(join(logs, 'dsh-bridge.log'), 'w', 0o600);
-        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            fileURLToPath(new URL('bridge-job.ps1', import.meta.url))], {
-            env: { ...process.env, CHARACTER_COMPANION_HOME: home, CL_BRIDGE_RUN: run, CL_BRIDGE_NODE: process.execPath },
-            windowsHide: true, stdio: ['ignore', 'ignore', startupLog.fd],
-        });
-        await startupLog.close();
-        let spawnError;
-        child.on('error', error => { spawnError = error; });
-        child.unref();
         try {
+            const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                fileURLToPath(new URL('bridge-job.ps1', import.meta.url)), '-Launch'], {
+                env: { ...process.env, CHARACTER_COMPANION_HOME: home, CL_BRIDGE_RUN: run, CL_BRIDGE_NODE: process.execPath },
+                windowsHide: true, timeout: 15000,
+            });
+            const guardian = Number(stdout.trim());
+            if (!Number.isSafeInteger(guardian) || guardian <= 0) throw new Error('未取得聊天桥进程记录。');
             const deadline = Date.now() + 60000;
             while (Date.now() < deadline) {
                 const current = await contact(run, 'open');
                 if (current?.ready) return { ok: true, url: current.url };
                 if (current?.error) throw new Error(current.error);
-                if (spawnError || child.exitCode !== null) throw new Error('DSH 聊天桥已退出（' + (spawnError?.code ?? child.exitCode) + '），请查看日志目录的 dsh-bridge.log。');
+                try { process.kill(guardian, 0); } catch { throw new Error('DSH 聊天桥已退出，请查看日志目录的 dsh-bridge.log。'); }
                 await delay(160);
             }
             throw new Error('DSH 聊天桥启动超时。');
