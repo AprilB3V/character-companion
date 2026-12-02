@@ -45,7 +45,7 @@ git clone --recurse-submodules https://github.com/AprilB3V/character-companion.g
 cd character-companion/pet && npm install
 ```
 
-复制 `pet/local.example.ps1` 为 `pet/local.ps1` 填好本机路径，然后运行 `pet/start.cmd`。详细说明见 [pet/README.md](pet/README.md)。
+双击仓库根目录的 `CharacterCompanion.cmd` 进入启动器。`pet/start.cmd` 兼容同一菜单。详细说明见 [pet/README.md](pet/README.md)。
 
 离线测试：
 

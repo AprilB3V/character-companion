@@ -128,10 +128,10 @@
     </section>
 
     <section class="card">
-        <h2><span class="step">3</span>启动鲸鲸</h2>
-        <p class="muted" style="margin-top:0">保存后点“启动 / 重新加载”。鲸鲸已经在运行时，会自动用新配置重启后台服务。</p>
+        <h2><span class="step">3</span>选择人生</h2>
+        <p class="muted" style="margin-top:0">保存后打开启动器，选择角色、人生和世界。修改正在使用的模型后，先停止服务再继续。</p>
         <div class="actions" style="margin-top:6px">
-            <button class="btn primary" id="startBtn">启动 / 重新加载</button>
+            <button class="btn primary" id="startBtn">打开启动器</button>
             <button class="btn" id="stopBtn">停止</button>
             <button class="btn" id="logsBtn">打开日志目录</button>
         </div>
@@ -234,8 +234,6 @@ function renderState() {
     const pills = $('statusPills');
     pills.textContent = '';
     pills.appendChild(state.status.ready ? pill('模型配置：可用', 'ok') : pill('模型配置：未完成', 'bad'));
-    if (state.running) pills.appendChild(pill(`鲸鲸：运行中${state.running.cl ? '' : '（后台未连上）'}`, state.running.cl ? 'ok' : 'bad'));
-    else pills.appendChild(pill('鲸鲸：未运行'));
     const problems = $('problems');
     problems.textContent = '';
     for (const problem of state.problems) {
@@ -301,7 +299,7 @@ $('saveBtn').onclick = () => withBusy([$('testBtn'), $('saveBtn')], async () => 
     state = result.state;
     renderState();
     fillForm();
-    notice('formResult', 'ok', state.running ? '已保存。鲸鲸正在运行，点下方“启动 / 重新加载”让新配置生效。' : '已保存。下一步点“启动 / 重新加载”。');
+    notice('formResult', 'ok', '已保存。可回到启动器选择人生。');
 });
 
 $('startBtn').onclick = () => withBusy([$('startBtn'), $('stopBtn')], async () => {

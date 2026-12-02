@@ -4,8 +4,6 @@ $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path $PSScriptRoot -Parent
 $petDir = Join-Path $rootDir 'pet'
 $cohostDir = Join-Path $rootDir 'vendor\CharacterLife-VideoCohost'
-$configDir = Join-Path $env:LOCALAPPDATA 'CharacterCompanion\config'
-$configPath = Join-Path $configDir '.env.video.local'
 
 function Invoke-Checked($executable, [string[]]$arguments) {
     & $executable @arguments
@@ -38,29 +36,9 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $electronDir 'dist\electron.exe'))) {
         throw 'Electron is missing after npm ci.'
     }
-    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
-    if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) {
-        $token = & node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
-        if ($LASTEXITCODE -ne 0 -or $token -notmatch '^[0-9a-f]{64}$') { throw 'Token generation failed.' }
-        $tokenLine = 'CHARACTERLIFE_API_TOKEN' + '=' + $token
-        $tempConfig = Join-Path $configDir ([guid]::NewGuid().ToString() + '.tmp')
-        try {
-            $bytes = [Text.Encoding]::UTF8.GetBytes(((@('# Use node pet\config-app.mjs to fill these in.', $tokenLine) + @('DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_MODEL' | ForEach-Object { $_ + '=' }) + '') -join "`n"))
-            [IO.File]::WriteAllBytes($tempConfig, $bytes)
-            try {
-                [IO.File]::Move($tempConfig, $configPath)
-            } catch [IO.IOException] {
-                if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) { throw }
-            }
-        } finally {
-            [IO.File]::Delete($tempConfig)
-        }
-    }
-    Write-Host "INSTALL_OK. Model configuration: $configPath"
-    if (!$NonInteractive) {
-        Write-Host 'Opening the local settings page. Save your model settings there, then start the companion from the page.'
-        Start-Process -FilePath (Get-Command node).Source -ArgumentList ('"{0}"' -f (Join-Path $petDir 'config-app.mjs'))
-    }
+    & (Join-Path $PSScriptRoot 'portable-setup.ps1') -NonInteractive:$NonInteractive -Shortcut
+    if (!$?) { throw 'Launcher setup failed.' }
+    Write-Host "INSTALL_OK. Start: $rootDir\CharacterCompanion.cmd"
     exit 0
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

@@ -1,5 +1,5 @@
 // Launcher window (Electron): a normal framed window that shows the local launcher page from launcher-app.mjs.
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, shell } = require('electron');
 const path = require('node:path');
 
 const PAGE_URL = process.env.CL_LAUNCHER_URL || '';
@@ -25,7 +25,13 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(pageOrigin) || !app.requestSingleInstanc
         win.webContents.on('will-navigate', (event, url) => {
             if (!url.startsWith(pageOrigin + '/')) event.preventDefault();
         });
-        win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        win.webContents.setWindowOpenHandler(({ url }) => {
+            const link = new URL(url);
+            if (link.protocol === 'https:' || (link.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(link.hostname))) {
+                void shell.openExternal(link.href);
+            }
+            return { action: 'deny' };
+        });
         win.loadURL(PAGE_URL);
         win.on('closed', () => { win = null; app.quit(); });
     });

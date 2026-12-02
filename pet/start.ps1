@@ -108,7 +108,19 @@ function Wait-Service($url, $process, $seconds = 30) {
 }
 
 function Start-Background($executable, $arguments, $directory, $logName) {
-    return Start-Process -FilePath $executable -ArgumentList $arguments -WorkingDirectory $directory -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logDir "$logName.stdout.log") -RedirectStandardError (Join-Path $logDir "$logName.stderr.log")
+    $child = Start-Process -FilePath $executable -ArgumentList $arguments -WorkingDirectory $directory -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logDir "$logName.stdout.log") -RedirectStandardError (Join-Path $logDir "$logName.stderr.log")
+    try {
+        $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.Id)"
+        if (!$details) { throw "Process exited before registration: $logName" }
+        $state[$logName] = $child.Id
+        $state[$logName + 'StartedAt'] = $details.CreationDate.ToUniversalTime().ToString('o')
+        if ($Installed) { $state[$logName + 'Scoped'] = $true }
+        Write-CompanionRecord $state $statePath
+        return $child
+    } catch {
+        if (!$child.HasExited) { $child.Kill() }
+        throw
+    }
 }
 
 if (!(Test-Path -LiteralPath $envPath)) { throw 'Missing CL video configuration.' }
@@ -118,6 +130,16 @@ $nodePath = (Get-Command node -ErrorAction Stop).Source
 $envFileArgument = '--env-file="{0}"' -f $envPath
 $transitionLock = Enter-CompanionLock $statePath
 $previousState = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+if ($Installed -and !$custom -and $env:CL_COMPANION_FROM_MENU -ne '1') {
+    $menuPath = Join-Path $installData 'launcher\state.json'
+    $menu = if (Test-Path -LiteralPath $menuPath) { Get-Content -Raw -Encoding UTF8 -LiteralPath $menuPath | ConvertFrom-Json }
+    if ($previousState.saveId -or $menu.last.saveId -or ($menu.last -and ($menu.last.worldId -cne 'probably-stolen' -or $menu.last.characterId -cne 'jingjing'))) {
+        $transitionLock.ReleaseMutex()
+        $transitionLock.Dispose()
+        throw 'A named life is selected. Open CharacterCompanion.cmd, or use start to resume that selection.'
+    }
+}
+if ($env:CL_COMPANION_SAVE_ID -and !$custom) { throw 'A named save requires an explicit character pack and template.' }
 $state = [ordered]@{}
 $startedProcesses = @()
 trap {
@@ -167,6 +189,11 @@ if ($Installed) {
         foreach ($role in @('window', 'relay', 'cl')) { Stop-CompanionProcess $owned[$role] }
         $owned = @{}
     }
+    foreach ($role in @('cl', 'relay', 'window')) {
+        if ($owned[$role]) {
+            foreach ($suffix in @('', 'StartedAt', 'Scoped')) { $state[$role + $suffix] = $previousState.($role + $suffix) }
+        }
+    }
     $state.installed = $true
     $state.dataRoot = $installData
     $state.characterId = $expectedId
@@ -178,6 +205,17 @@ if ($Installed) {
     $state.consolePort = $consolePort
     $state.configHash = $configHash
     $state.modelMode = $modelStatus.mode
+} else {
+    $state.devRoot = $overlayDir
+    foreach ($rolePort in @(@('cl', $clPort), @('relay', $relayPort), @('asr', 8791))) {
+        $listener = Get-ListenerProcess $rolePort[1]
+        if (!$listener) { continue }
+        $role = $rolePort[0]
+        $prior = Get-CompanionProcess $previousState $role $null $overlayDir
+        if (!$prior -or $prior.ProcessId -ne $listener) { throw "Debug port $($rolePort[1]) belongs to another process." }
+        $state[$role] = $listener
+        $state[$role + 'StartedAt'] = $previousState.($role + 'StartedAt')
+    }
 }
 
 if (!(Get-ListenerProcess $clPort)) {
@@ -189,14 +227,14 @@ if (!(Get-ListenerProcess $clPort)) {
     $startedProcesses += $clProcess
     $null = Wait-Service "$env:CL_URL/healthz" $clProcess
 }
-$state.cl = Get-ListenerProcess $clPort
+if (!$state.cl -or (Get-ListenerProcess $clPort) -ne $state.cl) { throw "Unexpected cl listener." }
 
 if ($useSpeech -and !(Get-ListenerProcess 8791)) {
     $asrProcess = Start-Background $asrPython @('speech_service.py') $overlayDir 'asr'
     $startedProcesses += $asrProcess
     $null = Wait-Service 'http://127.0.0.1:8791/health' $asrProcess 45
 }
-if ($useSpeech) { $state.asr = Get-ListenerProcess 8791 }
+if ($useSpeech) { if (!$state.asr -or (Get-ListenerProcess 8791) -ne $state.asr) { throw "Unexpected asr listener." } }
 
 if (!(Get-ListenerProcess $relayPort)) {
     $relayArgs = @($envFileArgument, 'relay.mjs')
@@ -205,7 +243,7 @@ if (!(Get-ListenerProcess $relayPort)) {
     $startedProcesses += $relayProcess
     $null = Wait-Service "$relayUrl/api/status" $relayProcess
 }
-$state.relay = Get-ListenerProcess $relayPort
+if (!$state.relay -or (Get-ListenerProcess $relayPort) -ne $state.relay) { throw "Unexpected relay listener." }
 $health = Invoke-RestMethod -Uri "$relayUrl/api/status" -TimeoutSec 15
 if (!$health.cl.connected -or ($useSpeech -and !$health.asr.ready)) { throw 'CL or speech recognition is not ready; check local logs.' }
 if ($Installed -and !$health.asr.disabled) { throw 'The running relay is not in installed text mode.' }
@@ -217,7 +255,7 @@ if ($Installed -and ($health.cl.character.id -cne $expectedTemplate -or ($custom
 if ($custom) { $env:CL_COMPANION_NAME = $health.cl.character.name }
 
 $existingWindow = if ($Installed) { $owned.window } else { Get-CompanionProcess $previousState 'window' $null $overlayDir }
-if ($existingWindow) { $state.window = $existingWindow.ProcessId }
+if ($existingWindow) { $state.window = $existingWindow.ProcessId; $state.windowStartedAt = $existingWindow.CreationDate.ToUniversalTime().ToString('o') }
 if (!$NoWindow -and !$state.window) {
     # This is the requested visible interactive overlay, not a background helper.
     $windowLogs = @{ RedirectStandardOutput = (Join-Path $logDir 'window.stdout.log'); RedirectStandardError = (Join-Path $logDir 'window.stderr.log') }
@@ -229,6 +267,7 @@ if (!$NoWindow -and !$state.window) {
         $windowProcess = Start-Process -FilePath $electronExe -ArgumentList $windowArgs -WorkingDirectory $overlayDir -PassThru @windowLogs
     }
     $state.window = $windowProcess.Id
+    $state.windowStartedAt = $windowProcess.StartTime.ToUniversalTime().ToString('o')
     $startedProcesses += $windowProcess
 }
 if ($Installed) {

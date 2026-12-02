@@ -1,12 +1,8 @@
 # Windows 安装
 
-便携版发布后，可运行 `install.cmd --portable --non-interactive`，或双击
-`install.cmd`。安装器下载 Release 附件，检查 SHA-256 及包内文件清单，
-安装到当前用户目录，并打开首次模型配置。便携版包含运行环境。
+第四批本地候选可直接解压后双击 `CharacterCompanion.cmd`。安装到当前用户目录并创建桌面快捷方式，用候选 ZIP 同目录的 `Install.cmd`。安装器校验 ZIP 的 SHA-256、所选清单及每个文件，完成后进入启动器。启动器主页可进入模型设置、角色库与原生 DSH 工作区。[菜单流程](launcher.md)
 
-当前候选版本为 `v0.1.0-rc.4`，公开附件发布前此下载入口不可用。
-也可以下载 ZIP 后完整解压，双击 `Configure.cmd` 配置、
-`CharacterCompanion.cmd` 启动，以及 `Stop.cmd` 停止。
+源码检出双击仓库的 `install.cmd` 安装锁定依赖，或运行 `install.cmd --non-interactive`。显式 `--portable` 保留历史公开 rc.4 下载入口；第四批离线安装使用随候选提供的 ZIP 和脚本。
 
 ## 开发者从源码安装
 

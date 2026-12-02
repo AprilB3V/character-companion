@@ -27,7 +27,7 @@ user to `Configure.cmd` (portable) or `node pet\config-app.mjs` (source), a
 local settings page where they enter and test the model settings themselves.
 `CharacterCompanion.cmd` with no arguments opens the launcher (main menu, characters,
 worlds), which links to the settings page when the configuration is incomplete;
-`CharacterCompanion.cmd start` keeps the direct start. See [Launcher](docs/launcher.md). Explicit
+`CharacterCompanion.cmd start` resumes the explicit choice or opens the menu. See [Launcher](docs/launcher.md). Explicit
 `CharacterCompanion.cmd -Demo` enables offline fixed responses and labels the
 window as a demo. Treat demo success separately from live model verification.
 

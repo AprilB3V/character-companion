@@ -20,6 +20,8 @@ import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
 import { loadCatalog, settingValues, worldEntryIssue, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
 import { checkWorld, READER_URL } from './launcher/checks.mjs';
+import { createBridge, installProfile } from './launcher/dsh-bridge.mjs';
+import { nativeWorkspaces, registerWorkspace, forgetWorkspace, browserChoices, openWorkspace } from './launcher/native-workspaces.mjs';
 import { createSession } from './launcher/session.mjs';
 import { runPowerShell } from './launcher/run-script.mjs';
 import { DEFAULT_PORTS, pickPorts, portEnv, validPorts } from './launcher/ports.mjs';
@@ -30,6 +32,7 @@ const INSTALL_DIR = process.env.CHARACTER_COMPANION_HOME
     ?? join(process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? '.', 'AppData', 'Local'), 'CharacterCompanion');
 const CONFIG_PATH = process.env.CHARACTER_COMPANION_CONFIG ?? join(INSTALL_DIR, 'config', '.env.video.local');
 const LOG_DIR = join(INSTALL_DIR, 'logs');
+const WORKSPACES = join(INSTALL_DIR, 'launcher', 'native-workspaces.json');
 const STATE_PATH = join(INSTALL_DIR, 'launcher', 'state.json');
 const ELECTRON_EXE = join(HERE, 'node_modules', 'electron', 'dist', 'electron.exe');
 const IDLE_EXIT_MS = 180_000;
@@ -126,7 +129,9 @@ async function worldEnvKeys() {
     return new Set(worlds.flatMap(envKeysOf));
 }
 
+const bridge = createBridge(INSTALL_DIR);
 const session = createSession({
+    bridge,
     catalog: combinedCatalog,
     checkContext,
     statePath: STATE_PATH,
@@ -139,11 +144,12 @@ const session = createSession({
         const pack = core.loadCharacterPack(jingjingPackDirectory());
         return { packDir: pack.dir, version: pack.template.version, kernelCharacterId: pack.template.id };
     },
-    start: async (worldEnv, ports, character, saveId, entry) => {
+    start: async (worldEnv, ports, character, saveId, entry, bridge) => {
         const env = { ...process.env };
         for (const key of await worldEnvKeys()) delete env[key];
         Object.assign(env, worldEnv, portEnv(ports));
         env.CL_TRADE_SETTINGS_PATH = STATE_PATH;
+        env.CL_COMPANION_FROM_MENU = '1';
         if (entry === 'probably-stolen' && process.env.JINGJING_GAME_STATE_PATH) {
             env.JINGJING_GAME_STATE_PATH = process.env.JINGJING_GAME_STATE_PATH;
         }
@@ -155,7 +161,7 @@ const session = createSession({
             env.CL_COMPANION_CHARACTER_ID = character.id;
             env.CL_COMPANION_TEMPLATE_ID = character.kernelCharacterId;
         }
-        return runPowerShell(join(HERE, 'start.ps1'), worldArgs, { cwd: ROOT, env, timeoutMs: 180_000 });
+        return runPowerShell(join(HERE, 'start.ps1'), bridge ? ['-Installed', '-NoWindow'] : worldArgs, { cwd: ROOT, env, timeoutMs: 180_000 });
     },
     stop: ({ includeKernel }) => runPowerShell(join(HERE, 'stop.ps1'), ['-Installed', ...(includeKernel ? ['-IncludeCl'] : [])], { cwd: ROOT, timeoutMs: 60_000 }),
 });
@@ -240,7 +246,7 @@ function tokenOk(given) {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save']);
+const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget']);
 
 async function withLauncherWrite(operation) {
     // Browser launchers can run in separate processes for the same player. Hold one OS-backed lock from read to final state write.
@@ -266,6 +272,9 @@ async function withLauncherWrite(operation) {
 }
 
 const routes = {
+    'GET /api/native/browsers': browserChoices,
+    'POST /api/native/open': body => openWorkspace(WORKSPACES, body.id),
+    'GET /api/native': async () => nativeWorkspaces(WORKSPACES),
     'GET /api/catalog': async () => catalogView(),
     'POST /api/characters/draft': body => library.draft(body),
     'POST /api/characters/open': body => library.open(body),
@@ -278,6 +287,10 @@ const routes = {
         return { ok: true, save: await createSave(INSTALL_DIR, body.characterId, body.name, body.seed) };
     },
     'POST /api/enter': async body => session.enter(String(body.characterId ?? ''), String(body.worldId ?? ''), body.saveId),
+    'POST /api/leave-bridge': () => session.leaveBridge(),
+    'POST /api/dsh/setup': installProfile,
+    'POST /api/native/register': body => registerWorkspace(WORKSPACES, body),
+    'POST /api/native/forget': body => forgetWorkspace(WORKSPACES, body.id),
     'POST /api/leave': async () => session.leave(),
     'POST /api/bind-original-game': async ({ runId, token }) => {
         const shop = originalShopUrl(await session.status());
@@ -294,6 +307,24 @@ const routes = {
     'POST /api/close': async () => { setTimeout(shutdown, 200); return { ok: true }; },
 };
 
+if (args.includes('--resume')) {
+    const result = await withLauncherWrite(async () => {
+        const selected = (await session.status()).last;
+        return selected ? session.enter(selected.characterId, selected.worldId, selected.saveId) : null;
+    });
+    if (result) {
+        if (!result.ok) { console.error(result.message, result.output ?? ''); process.exit(1); }
+        if (result.url) detached('rundll32.exe', ['url.dll,FileProtocolHandler', result.url]);
+        console.log(result.message);
+        process.exit(0);
+    }
+}
+if (args.includes('--stop-services')) {
+    const result = await withLauncherWrite(() => session.leave());
+    console.log(result.message);
+    process.exit(result.ok ? 0 : 1);
+}
+
 const pageHtml = await readFile(join(HERE, 'launcher.html'), 'utf8');
 let expectedHost = '';
 let allowedHosts = new Set();
@@ -303,6 +334,14 @@ const server = createServer(async (req, res) => {
     // Reject DNS-rebinding and cross-site requests: only our own loopback host is accepted.
     if (!allowedHosts.has(req.headers.host)) return send(res, 421, { error: 'Bad host' });
     const url = new URL(req.url, `http://${expectedHost}`);
+    if (req.method === 'GET' && url.pathname === '/bridge/open') {
+        if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, '请从启动器打开聊天桥。', 'text/plain; charset=utf-8');
+        try {
+            const location = await bridge.browserUrl(url.searchParams.get('character'), url.searchParams.get('life'));
+            res.writeHead(303, { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+            return res.end();
+        } catch (error) { return send(res, 409, error.message, 'text/plain; charset=utf-8'); }
+    }
     if (req.method === 'GET' && url.pathname === '/') {
         if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, '请重新打开角色伴侣启动器。', 'text/plain; charset=utf-8');
         pageLoaded = true;
@@ -355,11 +394,13 @@ const server = createServer(async (req, res) => {
 });
 
 let finished = false;
+let launcherWindow;
 function shutdown() {
     if (finished) return;
     if (busy) { setTimeout(shutdown, 250).unref(); return; }
     finished = true;
     server.close();
+    if (launcherWindow && launcherWindow.exitCode === null) launcherWindow.kill();
     process.exit(0);
 }
 
@@ -372,6 +413,7 @@ function openWindow(pageUrl) {
         cwd: HERE, stdio: 'ignore', windowsHide: false,
         env: { ...process.env, CL_LAUNCHER_URL: pageUrl, CL_LAUNCHER_DATA: join(INSTALL_DIR, 'electron-launcher') },
     });
+    launcherWindow = child;
     child.on('error', error => {
         console.error('Cannot open launcher window, falling back to browser:', error.message);
         detached('rundll32.exe', ['url.dll,FileProtocolHandler', pageUrl]);

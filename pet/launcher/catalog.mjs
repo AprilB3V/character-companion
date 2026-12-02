@@ -9,8 +9,8 @@ const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Manifests may only tune the companion's own variables, never PATH, NODE_OPTIONS or credentials.
 const ENV_KEY = /^JINGJING_[A-Z0-9_]{1,40}$/;
 const ENV_DENY = new Set(['JINGJING_WORLD_TOKEN']);
-export const KNOWN_REQUIREMENTS = ['model-config', 'overlay-window', 'game-reader'];
-export const WORLD_KINDS = ['game-companion', 'desktop'];
+export const KNOWN_REQUIREMENTS = ['model-config', 'overlay-window', 'game-reader', 'dsh-profile'];
+export const WORLD_KINDS = ['game-companion', 'desktop', 'dsh-bridge'];
 export const SETTING_TYPES = ['toggle'];
 const MAX_SETTINGS = 8;
 // start.ps1 binds the kernel to this character; other characters wait for the multi-character kernel.
@@ -118,7 +118,8 @@ export function worldAllows(world, characterId) {
 }
 
 export function worldEntryIssue(world, character) {
-    if (character.editable && world.kind !== 'desktop') return '自建角色目前可以进入桌面闲聊。';
+    if (world.kind === 'dsh-bridge') return character.editable ? null : '不兼容：此角色没有 DSH CL 聊天桥授权。';
+    if (character.editable && world.kind !== 'desktop') return '不兼容：自建角色支持桌面闲聊和 DSH CL 聊天桥；当铺只适配鲸鲸。';
     if (!worldAllows(world, character.id)) return `${character.name} 不能进入「${world.name}」。请从菜单选择支持该角色的世界。`;
     return null;
 }

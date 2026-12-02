@@ -12,7 +12,8 @@ export async function readState(statePath) {
         const data = JSON.parse(await readFile(statePath, 'utf8'));
         const settings = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : {};
         return { last: data.last ?? null, active: data.active ?? null, ports: validPorts(data.ports) ? data.ports : null, settings };
-    } catch {
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw new Error('启动记录无法读取，请恢复 launcher/state.json。');
         return { last: null, active: null, ports: null, settings: {} };
     }
 }
@@ -57,8 +58,11 @@ export function createSession(deps) {
         if (!character.available) return { error: `${character.name} 的角色包还不能运行。` };
         const issue = worldEntryIssue(world, character);
         if (issue) return { error: issue };
+        if (world.kind === 'dsh-bridge' && !saveId) return { error: '请选择要桥接的命名人生。' };
+        const bridgeIssue = world.kind === 'dsh-bridge' && character.saves?.find(s => s.id === saveId)?.bridgeIssue;
+        if (bridgeIssue) return { error: bridgeIssue };
         const entry = namedEntry(characterId, worldId, saveId);
-        if (saveId != null && ((world.kind !== 'desktop' && !entry) || !character.saves?.some(save => save.id === saveId))) {
+        if (saveId != null && ((world.kind !== 'desktop' && world.kind !== 'dsh-bridge' && !entry) || !character.saves?.some(save => save.id === saveId))) {
             return { error: '找不到这个角色在所选世界的指定人生存档。' };
         }
         if (character.id === 'jingjing' && (world.kind === 'desktop' || entry)) {
@@ -81,7 +85,11 @@ export function createSession(deps) {
         const running = await deps.running(currentPorts(state));
         // A companion started outside the launcher has no known world.
         const active = state.active && matchesBinding(running, state.active.characterId, state.active.characterVersion, state.active.saveId, state.active.worldId) ? state.active : null;
-        return { last: state.last, active, running: Boolean(running), ports: running ? currentPorts(state) : null, settings: state.settings };
+        const wantsBridge = state.last?.worldId === 'dsh-cl';
+        const sameLife = active && active.worldId === 'desktop' && active.characterId === state.last?.characterId && active.saveId === state.last?.saveId;
+        const bridged = wantsBridge && sameLife && await deps.bridge.status();
+        return { last: state.last, active: wantsBridge ? (bridged ? { ...active, worldId: 'dsh-cl' } : null) : active,
+            host: active, needsCleanup: Boolean(state.ports && !active), running: Boolean(running), ports: running ? currentPorts(state) : null, settings: state.settings };
     }
 
     /** Save one world setting; it applies the next time that world is entered. */
@@ -107,11 +115,33 @@ export function createSession(deps) {
     }
 
     async function enter(characterId, worldId, saveId) {
-        const pair = await resolvePair(characterId, worldId, saveId);
-        if (pair.error) return { ok: false, message: pair.error };
-        const { checks, canEnter } = await checkWorld(pair.world, deps.checkContext);
+        const requested = { characterId, worldId, ...(saveId != null && { saveId }) };
+        const selected = await resolvePair(characterId, worldId, saveId);
+        if (selected.error) return { ok: false, message: selected.error };
+        const bridge = selected.world.kind === 'dsh-bridge';
+        if (bridge) {
+            const { checks, canEnter } = await checkWorld(selected.world, deps.checkContext);
+            if (!canEnter) return { ok: false, message: '请先完成聊天桥的必需项。', checks };
+        }
+        const hostPair = bridge ? await resolvePair(characterId, 'desktop', saveId) : selected;
+        if (hostPair.error) return { ok: false, message: hostPair.error };
+        const host = await enterHost(hostPair, requested, bridge);
+        if (!host.ok || !bridge) return host;
+        try {
+            return { ...await deps.bridge.open(selected.character, saveId), message: '已绑定所选人生，点击「打开 DSH 聊天」进入。' };
+        } catch (error) {
+            return { ok: false, message: '聊天桥未连接。所选桌面宿主仍可单独停止。' + error.message };
+        }
+    }
+
+    async function enterHost(pair, requested, bridge) {
+        const { characterId, saveId } = requested;
+        const worldId = pair.world.id;
+        const hostWorld = bridge ? { ...pair.world, requires: pair.world.requires.filter(id => id !== 'overlay-window') } : pair.world;
+        const { checks, canEnter } = await checkWorld(hostWorld, deps.checkContext);
         if (!canEnter) return { ok: false, message: '还有必需项没准备好。', checks };
         const state = await readState(deps.statePath);
+        if (!bridge || state.last?.saveId !== saveId || state.last?.characterId !== characterId) await deps.bridge?.stop();
         const running = await deps.running(currentPorts(state));
         const values = settingValues(pair.world, state.settings[pair.entry === 'probably-stolen' ? worldId + '/' + saveId : worldId]);
         const version = pair.character.packDir ? pair.character.version : undefined;
@@ -121,7 +151,11 @@ export function createSession(deps) {
             && state.active.characterVersion === version && (state.active.saveId ?? null) === (saveId ?? null);
         // Re-entering the running world with changed settings restarts the window and relay to apply them.
         const sameSettings = JSON.stringify(state.active?.settings ?? settingValues(pair.world)) === JSON.stringify(values);
-        if (sameWorld && sameSettings) return { ok: true, message: `已经在「${pair.world.name}」里了。`, alreadyRunning: true };
+        if (sameWorld && sameSettings && (bridge || !state.active.bridgeOnly)) {
+            await writeState(deps.statePath, { ...state, last: requested });
+            return { ok: true, message: `已经在「${pair.world.name}」里了。`, alreadyRunning: true };
+        }
+        await writeState(deps.statePath, { ...state, last: requested });
         // Stop an orphaned kernel after a relay crash before selecting another port block.
         let ports = currentPorts(state);
         if (running || state.ports) {
@@ -134,22 +168,33 @@ export function createSession(deps) {
         }
         const env = expandEnv(pair.world.env, { installDir: deps.installDir });
         if (pair.entry !== 'probably-stolen') Object.assign(env, settingsEnv(pair.world, values));
-        const started = await deps.start(env, ports, pair.character, saveId, pair.entry);
+        await writeState(deps.statePath, { ...state, last: requested, active: null, ports });
+        const started = await deps.start(env, ports, pair.character, saveId, pair.entry, bridge);
         const pairRef = { characterId, worldId, ...(saveId && { saveId }) };
         // Remember the choice even on failure, so "continue" retries the same pair.
-        await writeState(deps.statePath, { ...state, last: pairRef, active: started.ok ? { ...pairRef, ...(version === undefined ? {} : { characterVersion: version }), since: now(), settings: values } : null,
-            ports: started.ok ? ports : state.ports });
+        await writeState(deps.statePath, { ...state, last: requested, active: started.ok ? { ...pairRef, ...(version === undefined ? {} : { characterVersion: version }), since: now(), settings: values, ...(bridge && { bridgeOnly: true }) } : null,
+            ports });
         return started.ok
             ? { ok: true, message: `${pair.character.name} 已进入「${pair.world.name}」。` }
             : { ok: false, message: '进入失败，请查看输出和日志目录。', output: started.output };
     }
 
+    async function leaveBridge() {
+        await deps.bridge.stop();
+        const state = await readState(deps.statePath);
+        if (state.last?.worldId === 'dsh-cl' && state.active?.worldId === 'desktop') {
+            await writeState(deps.statePath, { ...state, last: { ...state.last, worldId: 'desktop' } });
+        }
+        return { ok: true, message: '聊天桥已退出，桌面宿主仍在运行。' };
+    }
+
     async function leave() {
+        await deps.bridge?.stop();
         const state = await readState(deps.statePath);
         const result = await deps.stop({ includeKernel: true });
         if (result.ok) await writeState(deps.statePath, { ...state, active: null, ports: null });
         return { ok: result.ok, message: result.ok ? '已离开世界。' : '停止时出现问题。', output: result.output };
     }
 
-    return { status, enter, leave, resolvePair, setSetting };
+    return { status, enter, leave, leaveBridge, resolvePair, setSetting };
 }

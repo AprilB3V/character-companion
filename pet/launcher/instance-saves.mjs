@@ -52,6 +52,15 @@ export async function createSave(home, characterId, name, tuning) {
     return save;
 }
 
+// Menu hints use companion registration files only. The active host still verifies the actual save.
+async function bridgeIssue(parent, id) {
+    const info = file => lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
+    const [db, registration] = await Promise.all([info(join(parent, id, 'characterlife.db')), info(join(parent, '.' + id + '.owner.json'))]);
+    if (db && !registration) return '旧桌面人生尚未登记聊天桥';
+    if (registration && !db) return '已登记的人生缺少原存档';
+    return null;
+}
+
 export async function listSaves(home, characterId) {
     const saves = [];
     const problems = [];
@@ -63,7 +72,11 @@ export async function listSaves(home, characterId) {
     }
     for (const entry of await readdir(dir, { withFileTypes: true })) {
         if (!entry.isDirectory() || !SAVE_ID.test(entry.name)) continue;
-        try { saves.push(await readSlot(join(dir, entry.name), characterId, entry.name)); }
+        try {
+            const save = await readSlot(join(dir, entry.name), characterId, entry.name);
+            const issue = await bridgeIssue(dir, entry.name);
+            saves.push(issue ? { ...save, bridgeIssue: issue } : save);
+        }
         catch (error) {
             if (error.code !== 'ENOENT') problems.push({ id: entry.name, message: '无法读取人生存档。' });
         }

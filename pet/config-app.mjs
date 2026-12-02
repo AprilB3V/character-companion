@@ -114,7 +114,7 @@ async function currentState() {
         baseUrl: values.DEEPSEEK_BASE_URL ?? '',
         model: values.DEEPSEEK_MODEL ?? '',
         defaults: { baseUrl: DEFAULT_BASE_URL, model: DEFAULT_MODEL },
-        running: await companionRunning(),
+
     };
 }
 
@@ -164,41 +164,6 @@ async function testConnection(input) {
     return { ok: false, status: response.status, message: `HTTP ${response.status}。${hint}`, detail };
 }
 
-function runPowerShell(script, scriptArgs, timeoutMs) {
-    return new Promise(resolvePromise => {
-        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...scriptArgs], {
-            cwd: ROOT, windowsHide: true, env: process.env,
-        });
-        let output = '';
-        const collect = chunk => { output = (output + chunk.toString()).slice(-4000); };
-        child.stdout.on('data', collect);
-        child.stderr.on('data', collect);
-        const timer = setTimeout(() => child.kill(), timeoutMs);
-        child.on('error', error => { clearTimeout(timer); resolvePromise({ ok: false, output: error.message }); });
-        // Use 'exit', not 'close': services started by the script inherit the pipes and keep them open.
-        child.on('exit', code => {
-            clearTimeout(timer);
-            // Give buffered output a moment, then stop reading so inherited pipes cannot hold us.
-            setTimeout(() => {
-                child.stdout.destroy();
-                child.stderr.destroy();
-                resolvePromise({ ok: code === 0, code, output: output.trim() });
-            }, 300);
-        });
-    });
-}
-
-async function companionRunning() {
-    try {
-        const response = await fetch('http://127.0.0.1:8790/api/status', { signal: AbortSignal.timeout(1500) });
-        if (!response.ok) return false;
-        const data = await response.json();
-        return { model: data.model?.mode ?? null, cl: Boolean(data.cl?.connected) };
-    } catch {
-        return false;
-    }
-}
-
 function openPath(target) {
     spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref();
 }
@@ -222,12 +187,17 @@ const routes = {
         return { ok: true, message: '已保存。', state: await currentState() };
     },
     'POST /api/start': async () => {
-        const result = await runPowerShell(join(HERE, 'start.ps1'), ['-Installed'], 180_000);
-        return { ...result, message: result.ok ? '鲸鲸已启动（或已用新配置重新加载）。' : '启动失败，请查看下方输出和日志目录。' };
+        const child = spawn(process.execPath, [join(HERE, 'launcher-app.mjs')], {
+            cwd: ROOT, env: { ...process.env, CHARACTER_COMPANION_CONFIG: CONFIG_PATH }, detached: true, stdio: 'ignore', windowsHide: true,
+        });
+        await new Promise((done, fail) => { child.once('spawn', done); child.once('error', fail); });
+        child.unref();
+        return { ok: true, message: '启动器已打开。请选择要继续的人生。' };
     },
     'POST /api/stop': async () => {
-        const result = await runPowerShell(join(HERE, 'stop.ps1'), ['-Installed', '-IncludeCl'], 60_000);
-        return { ...result, message: result.ok ? '已停止。' : '停止时出现问题。' };
+        const child = spawn(process.execPath, [join(HERE, 'launcher-app.mjs'), '--stop-services'], { windowsHide: true, stdio: 'ignore' });
+        const code = await new Promise((done, fail) => { child.once('exit', done); child.once('error', fail); });
+        return { ok: code === 0, message: code === 0 ? '已停止本启动器管理的服务。' : '停止失败，请查看日志。' };
     },
     'POST /api/open-logs': async () => {
         await mkdir(LOG_DIR, { recursive: true });

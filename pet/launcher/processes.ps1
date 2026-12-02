@@ -45,6 +45,7 @@ function Write-CompanionRecord($record, $stateFile) {
 
 function Get-CompanionProcess($record, $role, $dataRoot, $petDir) {
     if (!$record -or !$record.$role) { return $null }
+    if (!$dataRoot -and ($record.devRoot -ine $petDir -or !$record.($role + 'StartedAt'))) { return $null }
     if ($dataRoot -and (!$record.installed -or ($record.dataRoot -and $record.dataRoot -ine $dataRoot))) { return $null }
     $patterns = @{
         window = 'float_window\.py|shell[/\\]main\.cjs'

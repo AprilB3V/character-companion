@@ -1,8 +1,11 @@
-param([switch]$NonInteractive)
+param([switch]$NonInteractive, [switch]$Shortcut)
 
 $ErrorActionPreference = 'Stop'
-$configDir = Join-Path $env:LOCALAPPDATA 'CharacterCompanion\config'
-$configPath = Join-Path $configDir '.env.video.local'
+. (Join-Path $PSScriptRoot '..\pet\launcher\processes.ps1')
+$configPath = Get-CompanionConfig (Get-CompanionHome)
+$configDir = Split-Path $configPath -Parent
+$rootDir = Split-Path $PSScriptRoot -Parent
+$launcher = Join-Path $rootDir 'CharacterCompanion.cmd'
 try {
     New-Item -ItemType Directory -Path $configDir -Force | Out-Null
     if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) {
@@ -21,11 +24,18 @@ try {
         } finally { [IO.File]::Delete($tempPath) }
     }
     Write-Host "SETUP_OK. Configuration: $configPath"
-    if (!$NonInteractive) {
-        # Open the local settings page; the launcher sets up the bundled Node runtime.
-        $launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'CharacterCompanion.cmd'
-        Start-Process -FilePath $launcher -ArgumentList 'setup'
+    if ($Shortcut) {
+        $desktop = if ($env:CHARACTER_COMPANION_DESKTOP) { $env:CHARACTER_COMPANION_DESKTOP } else { [Environment]::GetFolderPath('DesktopDirectory') }
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcutPath = Join-Path $desktop 'CharacterCompanion.lnk'
+        $link = $shell.CreateShortcut($shortcutPath)
+        $link.TargetPath = $launcher
+        $link.Arguments = ''
+        $link.WindowStyle = 7
+        $link.WorkingDirectory = $rootDir
+        $link.Save()
     }
+    if (!$NonInteractive) { Start-Process -FilePath $launcher -WindowStyle Hidden }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1

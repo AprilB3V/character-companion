@@ -23,8 +23,8 @@ test('repository manifests load without problems', async () => {
     assert.deepEqual(catalog.problems, []);
     assert.deepEqual(catalog.characters.map(c => c.id), ['jingjing']);
     assert.equal(catalog.characters[0].available, true);
-    assert.deepEqual(catalog.worlds.map(w => w.id).sort(), ['desktop', 'probably-stolen']);
-    for (const w of catalog.worlds) assert.ok(worldAllows(w, 'jingjing'));
+    assert.deepEqual(catalog.worlds.map(w => w.id).sort(), ['desktop', 'dsh-cl', 'probably-stolen']);
+    for (const w of catalog.worlds.filter(w => w.kind !== 'dsh-bridge')) assert.ok(worldAllows(w, 'jingjing'));
 });
 
 test('world manifests cannot set arbitrary environment variables', () => {

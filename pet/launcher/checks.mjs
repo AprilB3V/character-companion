@@ -1,4 +1,5 @@
 // Requirement checks shown on world cards. "hard" failures block entering; "soft" ones only warn.
+import { profileCheck } from './dsh-bridge.mjs';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { statusFromText } from '../config-core.mjs';
@@ -39,7 +40,7 @@ async function gameReader({ gameStatePaths = DEFAULT_GAME_STATE_PATHS, now = Dat
     return { ok: true, level: 'soft', label: '已装读取模组，游戏未运行' };
 }
 
-const CHECKS = { 'model-config': modelConfig, 'overlay-window': overlayWindow, 'game-reader': gameReader };
+const CHECKS = { 'model-config': modelConfig, 'overlay-window': overlayWindow, 'game-reader': gameReader, 'dsh-profile': profileCheck };
 
 /** Run each requirement of a world; returns { checks, canEnter }. */
 export async function checkWorld(world, context) {

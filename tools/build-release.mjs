@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { findReleaseFindings, loadLocalTerms } from './redact.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '0.1.0-rc.4';
+const VERSION = '0.1.0-rc.4-m1.4';
 const NODE_VERSION = '26.7.0';
 const COHOST = 'vendor/CharacterLife-VideoCohost';
 const CORE = COHOST + '/vendor/characterlife';
@@ -88,11 +88,11 @@ async function inventory(directory, prefix = '') {
 
 await mkdir(outputDir, { recursive: true });
 console.log('Snapshotting committed application sources.');
-const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'worlds', 'tools/portable.cmd', 'tools/portable-setup.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
+const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'worlds', 'CharacterCompanion.cmd', 'tools/portable-setup.ps1', 'tools/install-public.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
 const cohostSnapshot = await snapshot(COHOST, 'cohost', ['examples', 'package.json']);
 const expectedCohost = git(ROOT, ['rev-parse', 'HEAD:' + COHOST]);
 if (cohostSnapshot.commit !== expectedCohost) throw new Error('VideoCohost differs from the pinned revision.');
-const coreSnapshot = await snapshot(CORE, 'core', ['src', ':(exclude)src/**/tests/**', 'examples/characters', 'characters/jingjing', 'package.json']);
+const coreSnapshot = await snapshot(CORE, 'core', ['src', ':(exclude)src/**/tests/**', 'examples/characters', 'examples/dsh/bound.ts', 'examples/dsh/chat.ts', 'examples/dsh/common.ts', 'examples/dsh/install.ts', 'integrations/dsh', 'characters/jingjing', 'package.json']);
 const expectedCore = git(join(ROOT, COHOST), ['rev-parse', 'HEAD:vendor/characterlife']);
 if (coreSnapshot.commit !== expectedCore) throw new Error('CharacterLife differs from the pinned revision.');
 const jingjingAsset = JSON.parse(await readFile(join(coreSnapshot.destination, 'characters/jingjing/character.json'), 'utf8'));
@@ -102,7 +102,8 @@ await mkdir(packageDir, { recursive: true });
 const petFiles = (await readdir(join(archiveDir, 'companion', 'pet'))).filter(name => /\.(?:mjs|html)$/.test(name));
 for (const name of petFiles) await copy('pet/' + name);
 for (const path of ['pet/shell', 'pet/launcher', 'characters/jingjing/character.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
-await copy('tools/portable.cmd', 'CharacterCompanion.cmd');
+await copy('CharacterCompanion.cmd');
+await copy('pet/start.cmd');
 await writeFile(join(packageDir, 'Configure.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" setup\r\n');
 await writeFile(join(packageDir, 'Stop.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" stop\r\n');
 await copy('docs/releases/quickstart.txt', 'READ-ME.txt');
@@ -132,10 +133,8 @@ const electronVersion = petLock.packages['node_modules/electron'].version;
 const electronName = 'electron-v' + electronVersion + '-win32-x64.zip';
 const electronBase = 'https://github.com/electron/electron/releases/download/v' + electronVersion + '/';
 console.log('Verifying the pinned Electron runtime.');
-const electronSums = await fetch(electronBase + 'SHASUMS256.txt', { signal: AbortSignal.timeout(60000) });
-if (!electronSums.ok) throw new Error('Cannot fetch official Electron checksums.');
-const electronSum = (await electronSums.text()).split('\n').find(line => line.trim().split(/\s+/).at(-1).replace(/^\*/, '') === electronName);
-if (!electronSum) throw new Error('Missing checksum for Electron runtime.');
+if (electronVersion !== '45.2.1') throw new Error('Update the verified Electron archive digest for this version.');
+const electronSha256 = '7c342aee45d5b4ccafe5dfe9037028796b082735a576e21e2b4e2d8422ebb727';
 let electronZip;
 for (const cacheDir of [
     process.env.ELECTRON_RELEASE_CACHE,
@@ -154,23 +153,20 @@ if (!electronZip) {
     if (!electronResponse.ok || !electronResponse.body) throw new Error('Cannot download Electron.');
     await pipeline(electronResponse.body, createWriteStream(electronZip));
 }
-if (createHash('sha256').update(await readFile(electronZip)).digest('hex') !== electronSum.split(/\s+/)[0]) throw new Error('Electron checksum mismatch.');
+if (createHash('sha256').update(await readFile(electronZip)).digest('hex') !== electronSha256) throw new Error('Electron checksum mismatch.');
 await extract(electronZip, join(packageDir, 'pet/node_modules/electron/dist'));
 
 const nodeFileName = 'node-v' + NODE_VERSION + '-win-x64.zip';
 console.log('Downloading and verifying the pinned Node.js runtime.');
 const nodeBase = 'https://nodejs.org/dist/v' + NODE_VERSION + '/';
-const sumsResponse = await fetch(nodeBase + 'SHASUMS256.txt', { signal: AbortSignal.timeout(60000) });
-if (!sumsResponse.ok) throw new Error('Cannot fetch official Node checksums.');
-const sumLine = (await sumsResponse.text()).split('\n').find(line => line.trim().split(/\s+/).at(-1).replace(/^\*/, '') === nodeFileName);
-if (!sumLine) throw new Error('No checksum for pinned Node runtime.');
+const nodeSha256 = 'd3bd72755141ed32bbcd841228ee81897c8a98d50dfa7dae2179399a0a7c90f8';
 const nodeZip = process.env.NODE_RELEASE_ARCHIVE ?? join(outputDir, nodeFileName);
 if (!process.env.NODE_RELEASE_ARCHIVE) {
     const response = await fetch(nodeBase + nodeFileName, { signal: AbortSignal.timeout(180000) });
     if (!response.ok || !response.body) throw new Error('Cannot download pinned Node runtime.');
     await pipeline(response.body, createWriteStream(nodeZip));
 }
-if (createHash('sha256').update(await readFile(nodeZip)).digest('hex') !== sumLine.split(/\s+/)[0]) throw new Error('Node checksum mismatch.');
+if (createHash('sha256').update(await readFile(nodeZip)).digest('hex') !== nodeSha256) throw new Error('Node checksum mismatch.');
 await mkdir(join(packageDir, 'runtime/node'), { recursive: true });
 execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
@@ -186,7 +182,7 @@ const manifest = {
     version: VERSION, platform: 'win-x64', nodeVersion: NODE_VERSION,
     electronVersion: (await readFile(join(packageDir, 'pet/node_modules/electron/dist/version'), 'utf8')).trim(),
     commits: { companion: rootSnapshot.commit, cohost: cohostSnapshot.commit, core: coreSnapshot.commit },
-    runtimeArchives: { nodeSha256: sumLine.split(/\s+/)[0], electronSha256: electronSum.split(/\s+/)[0] },
+    runtimeArchives: { nodeSha256, electronSha256 },
     workshopId: '3835039157', files: await inventory(packageDir),
 };
 await writeFile(join(packageDir, 'release-manifest.json'), JSON.stringify(manifest, null, 4));
@@ -197,4 +193,6 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
 });
 const checksum = createHash('sha256').update(await readFile(zipPath)).digest('hex');
 await writeFile(join(outputDir, 'SHA256SUMS.txt'), checksum + '  ' + packageName + '.zip\n');
+await cp(join(rootSnapshot.destination, 'tools/install-public.ps1'), join(outputDir, 'Install-Local.ps1'));
+await writeFile(join(outputDir, 'Install.cmd'), '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-Local.ps1" -ArchivePath "%~dp0' + packageName + '.zip" -ChecksumPath "%~dp0SHA256SUMS.txt" %*\r\nexit /b %errorlevel%\r\n');
 console.log(JSON.stringify({ outputDir, zipPath, bytes: (await stat(zipPath)).size, sha256: checksum }, null, 4));

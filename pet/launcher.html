@@ -143,16 +143,31 @@
                 <span class="continue-portrait" aria-hidden="true"><img id="continueImg" alt=""><span id="continueInitial" hidden></span></span>
                 <span class="meta"><span id="continueTitle">继续</span><small id="continueSub"></small></span>
             </button>
+            <a class="btn" id="bridgeLink" target="_blank" rel="noopener noreferrer" hidden>打开 DSH 聊天</a>
+            <button class="btn" id="leaveBridgeBtn" hidden>退出聊天桥，保留桌面宿主</button>
             <button class="btn" id="leaveBtn" hidden>离开当前世界</button>
             <button class="btn" id="startBtn">开始 · 选角色</button>
             <div class="menu-row">
                 <button class="btn" id="worldsBtn">世界一览</button>
                 <button class="btn" id="settingsBtn">模型设置</button>
             </div>
+            <button class="btn" id="nativeBtn">原生 DSH 工作区</button>
             <button class="btn" id="quitBtn">退出启动器</button>
         </div>
     </section>
 
+    <section id="native" class="view" aria-labelledby="nativeTitle">
+        <div class="head"><h2 id="nativeTitle">原生 DSH 工作区</h2><button class="btn" data-back>返回</button></div>
+        <p class="sub">浏览器版在当前浏览器打开，桌面版使用系统默认浏览器。若登录在其他浏览器，可复制地址到原窗口。</p>
+        <div class="menu" id="nativeList"></div>
+        <form id="nativeForm" class="ed-panel">
+            <label>工作区名称 <input id="nativeName" maxlength="60" required></label>
+            <label>登录后的网页地址 <input id="nativeAddress" type="url" required placeholder="http://127.0.0.1:8080/"></label>
+            <label>原浏览器 <select id="nativeBrowser"><option value="">当前浏览器（桌面版使用系统默认）</option></select></label>
+            <button class="btn" type="submit">登记工作区</button>
+        </form>
+        <div id="nativeNotice" aria-live="polite"></div>
+    </section>
     <section id="characters" class="view" aria-labelledby="charTitle">
         <div class="head">
             <div>
@@ -332,7 +347,7 @@ function show(view) {
         home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'),
         characters: document.querySelector('#charGrid .selected:not(:disabled)') ?? document.querySelector('#charGrid .card:not(:disabled)'),
         worlds: document.querySelector('#worldGrid .selected:not(:disabled)') ?? document.querySelector('#worldGrid .card:not(:disabled)'),
-        characterEditor: $('edTitle'),
+        characterEditor: $('edTitle'), native: $('nativeName'),
     }[view];
     focusTarget?.focus();
 }
@@ -367,8 +382,13 @@ function renderHome() {
         btn.disabled = !running && !w.canEnter;
         btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
     }
-    $('leaveBtn').hidden = !session.running;
-    $('leaveBtn').textContent = session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的角色';
+    $('leaveBridgeBtn').hidden = session.active?.worldId !== 'dsh-cl';
+    $('bridgeLink').hidden = session.active?.worldId !== 'dsh-cl';
+    if ($('bridgeLink').hidden) $('bridgeLink').removeAttribute('href');
+    else $('bridgeLink').href = '/bridge/open?' + new URLSearchParams({ t: PAGE_SESSION, character: session.active.characterId, life: session.active.saveId });
+    if (session.last && (!c || !w)) notice($('homeNotice'), 'bad', '上次选择的角色或世界已不可用。请恢复它，或从菜单另行选择。');
+    $('leaveBtn').hidden = !session.running && !session.needsCleanup;
+    $('leaveBtn').textContent = session.last?.worldId === 'dsh-cl' ? '停止聊天桥和桌面宿主' : session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的角色';
 }
 
 function selectCharacter(id) {
@@ -413,6 +433,7 @@ function updateCharacterSelection() {
 function checkItem(check) {
     const cls = check.ok ? 'ok' : check.level === 'soft' ? 'soft' : 'bad';
     const fix = check.fix === 'settings' ? el('button', { class: 'link', onclick: event => { event.stopPropagation(); openSettings(); } }, '去设置')
+        : check.fix === 'dsh-setup' && !check.ok ? el('button', { class: 'link', onclick: async event => { event.stopPropagation(); await run('正在配置 CL 专用 DSH', '/api/dsh/setup', {}, $('worldNotice')); } }, '配置聊天桥')
         : check.fix === 'reader' ? el('button', { class: 'link', onclick: event => { event.stopPropagation(); api('/api/open-reader', {}); } }, '订阅模组')
         : null;
     return el('li', { class: cls }, check.label, fix);
@@ -434,7 +455,7 @@ function renderWorlds() {
             disabled: !usable,
             onclick: () => { if (!state.browseOnly) { state.worldId = w.id; updateWorldSelection(); } },
             ondblclick: () => { if (!state.browseOnly && w.canEnter) { state.worldId = w.id; enter(); } },
-        }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : '桌面'),
+        }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : w.kind === 'dsh-bridge' ? '聊天桥' : '桌面'),
             el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.entryIssues[c?.id] ?? w.summary),
             el('ul', { class: 'checks' }, w.checks.map(checkItem)));
     }));
@@ -450,19 +471,22 @@ function updateWorldSelection() {
     const c = character(state.characterId);
     const w = world(state.worldId);
     const shopLife = c?.id === 'jingjing' && w?.id === 'probably-stolen';
-    $('lifePanel').hidden = state.browseOnly || !c || (w?.kind !== 'desktop' && !shopLife);
+    $('lifePanel').hidden = state.browseOnly || !c || (w?.kind !== 'desktop' && w?.kind !== 'dsh-bridge' && !shopLife);
     $('shopLifeHint').hidden = !shopLife || !state.saveId;
     if (!$('lifePanel').hidden) {
         const saves = c.saves ?? [];
-        $('lifeSelect').replaceChildren(el('option', { value: '' }, '原始存档'),
-            ...saves.map(save => el('option', { value: save.id }, save.name)));
+        $('lifeSelect').replaceChildren(el('option', { value: '' }, w?.kind === 'dsh-bridge' ? '请选择命名人生' : '原始存档'),
+            ...saves.map(save => {
+                const issue = w?.kind === 'dsh-bridge' && save.bridgeIssue;
+                return el('option', { value: save.id, disabled: Boolean(issue) }, save.name + (issue ? ' · ' + issue : ''));
+            }));
         if (state.saveId && !saves.some(save => save.id === state.saveId)) {
             $('lifeSelect').append(el('option', { value: state.saveId, disabled: true }, '上次选择的人生已不可用'));
         }
         $('lifeSelect').value = state.saveId ?? '';
     }
     $('enterBtn').hidden = state.browseOnly;
-    $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter);
+    $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter && (w.kind !== 'dsh-bridge' || state.saveId) && (!state.saveId || c.saves.some(s => s.id === state.saveId && (w.kind !== 'dsh-bridge' || !s.bridgeIssue))));
     renderWorldSettings();
 }
 
@@ -571,6 +595,9 @@ async function enter(characterId = state.characterId, worldId = state.worldId, s
         notice($('homeNotice'), 'ok', result.message);
         show('home');
     }
+    if (result.ok && result.url) {
+        $('bridgeLink').focus();
+    }
 }
 
 function openSettings() {
@@ -589,7 +616,7 @@ const editor = createCharacterEditor({
             const label = PRESETS.find(preset => preset.id === newSeed.preset)?.label ?? '自定义种子';
             const result = await api('/api/characters/instances', { characterId: id, name: label, seed: newSeed });
             if (result.ok) state.saveId = result.save.id;
-            else message = result.message || '新人生存档未能创建，可在选择世界时重新创建。';
+            else throw new Error(result.message || '新人生未能创建，请重新选择。');
         }
         await refresh();
         return message;
@@ -627,6 +654,33 @@ $('lifeCreate').addEventListener('click', async () => {
 $('leaveBtn').addEventListener('click', () => run('正在离开', '/api/leave', {}, $('homeNotice')));
 $('startBtn').addEventListener('click', () => show('characters'));
 $('worldsBtn').addEventListener('click', () => { state.browseOnly = true; show('worlds'); });
+async function renderNative() {
+    const entries = await api('/api/native');
+    if (!Array.isArray(entries)) return notice($('nativeNotice'), 'bad', entries.message);
+    $('nativeList').replaceChildren(...entries.map(item => el('div', { class: 'menu-row' },
+        item.browser ? el('button', { class: 'btn', onclick: async () => {
+            const result = await api('/api/native/open', { id: item.id }); notice($('nativeNotice'), result.ok ? 'ok' : 'bad', result.message);
+        } }, '打开 · ' + item.name) : el('a', { class: 'btn', href: item.address, target: '_blank', rel: 'noopener noreferrer' }, '打开 · ' + item.name),
+        el('button', { class: 'link', onclick: async () => {
+            try { await navigator.clipboard.writeText(item.address); notice($('nativeNotice'), 'ok', '地址已复制，可在原浏览器打开。'); }
+            catch { notice($('nativeNotice'), 'warn', item.address); }
+        } }, '复制地址'),
+        el('button', { class: 'link', onclick: async () => {
+            await api('/api/native/forget', { id: item.id }); await renderNative();
+        } }, '移除登记'))));
+}
+$('nativeForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const result = await api('/api/native/register', { name: $('nativeName').value, address: $('nativeAddress').value, browser: $('nativeBrowser').value });
+    if (result.ok) { $('nativeForm').reset(); await renderNative(); }
+    notice($('nativeNotice'), result.ok ? 'ok' : 'bad', result.ok ? '工作区已登记。' : result.message);
+});
+$('nativeBtn').addEventListener('click', async () => {
+    show('native'); await renderNative();
+    const choices = await api('/api/native/browsers');
+    if (Array.isArray(choices)) $('nativeBrowser').replaceChildren(el('option', { value: '' }, '当前浏览器（桌面版使用系统默认）'), ...choices.map(c => el('option', { value: c.id }, c.name)));
+});
+$('leaveBridgeBtn').addEventListener('click', () => run('正在退出聊天桥', '/api/leave-bridge', {}, $('homeNotice')));
 $('settingsBtn').addEventListener('click', openSettings);
 $('quitBtn').addEventListener('click', async () => { await api('/api/close', {}); window.close(); document.body.replaceChildren(el('main', {}, el('p', { class: 'sub' }, '启动器已关闭，可以关掉这个页面。'))); });
 $('toWorldsBtn').addEventListener('click', toWorlds);

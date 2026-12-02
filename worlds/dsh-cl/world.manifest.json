@@ -1,0 +1,9 @@
+{
+    "schema": 1,
+    "id": "dsh-cl",
+    "name": "DSH CL 聊天桥",
+    "kind": "dsh-bridge",
+    "summary": "用 DSH 和所选人生聊天。可带回桌面分享的记录。",
+    "characters": ["*"],
+    "requires": ["model-config", "dsh-profile"]
+}
