@@ -154,7 +154,7 @@ export async function decideWithModel(deal, { baseUrl, apiKey, model, fetchImpl 
     const prompt = buildDecisionPrompt(deal);
     const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
         body: JSON.stringify({ model, temperature: 0, max_tokens: 200, response_format: { type: 'json_object' }, thinking: { type: 'disabled' },
             messages: [{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }] }),
         signal: AbortSignal.timeout(timeoutMs),

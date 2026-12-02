@@ -8,7 +8,13 @@ import { DEFAULT_GAME_STATE_PATHS } from '../game-world.mjs';
 const GAME_LIVE_MS = 15_000;
 export const READER_URL = 'https://steamcommunity.com/sharedfiles/filedetails/?id=3835039157';
 
-async function modelConfig({ configPath }) {
+async function modelConfig({ configPath, modelFor, choice }) {
+    if (modelFor) {
+        try {
+            if (await modelFor(choice)) return { ok: true, level: 'hard', label: '模型已配置' };
+        } catch { return { ok: false, level: 'hard', label: '模型配置无法读取，请在管理后台核对', fix: 'settings' }; }
+        return { ok: false, level: 'hard', label: '请先配置模型', fix: 'settings' };
+    }
     let configText;
     try {
         configText = await readFile(configPath, 'utf8');

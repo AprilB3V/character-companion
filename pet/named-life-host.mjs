@@ -426,6 +426,16 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     });
     return {
         bridgeIdentity,
+        ownerSections() {
+            if (entry !== SHOP) return [];
+            const recent = state.items.filter(item => item.receipt).slice(-12).reverse();
+            return [{ kind: 'fields', title: '最近一次宿主核验', items: [
+                { label: '当前局', value: state.runId || '尚未关联' },
+                { label: '现场权限', value: liveTrade && Date.now() - liveTrade.at < MAX_SCENE_AGE_MS ? liveTrade.mode : '未知，请刷新现场' },
+            ] }, { kind: 'table', title: '已核验的交易回执', columns: [
+                { key: 'item', label: '物品' }, { key: 'action', label: '行动' }, { key: 'id', label: '回执编号' },
+            ], rows: recent.map(row => ({ cells: { item: row.receipt.itemName, action: row.receipt.type, id: row.receipt.eventId } })) }];
+        },
         listen: () => new Promise((resolve, reject) => {
             server.once('error', reject);
             server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve({ url: 'http://127.0.0.1:' + server.address().port }); });

@@ -97,7 +97,7 @@ test('normal Windows entries preserve selected lives, native browser sessions an
         const child = command(entry, args);
         const url = new URL(await address(child, /http:\/\/127\.0\.0\.1:\d+\/\?t=[a-f0-9]+/));
         const page = await context.newPage();
-        await page.goto(url.href);
+        await page.goto(url.href, { waitUntil: 'domcontentloaded' });
         await page.locator('#startBtn').waitFor();
         const api = async (route, payload) => (await fetch(url.origin + '/api/' + route, {
             method: payload === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json', 'x-launcher-token': url.searchParams.get('t') },

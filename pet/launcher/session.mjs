@@ -2,6 +2,7 @@
 // Worlds share the relay and overlay ports. A kernel belongs to one version of a character.
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dirname } from 'node:path';
 import { expandEnv, settingsEnv, settingValues, worldEntryIssue } from './catalog.mjs';
 import { checkWorld } from './checks.mjs';
@@ -23,7 +24,14 @@ export async function writeState(statePath, state) {
     const temp = `${statePath}.${randomBytes(6).toString('hex')}.tmp`;
     try {
         await writeFile(temp, `${JSON.stringify(state, null, 4)}\n`, 'utf8');
-        await rename(temp, statePath);
+        // Windows readers may briefly deny delete sharing while opening the previous state.
+        for (let attempt = 0; ; attempt++) {
+            try { await rename(temp, statePath); break; }
+            catch (error) {
+                if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 8) throw error;
+                await delay(25 * (attempt + 1));
+            }
+        }
     } finally {
         await rm(temp, { force: true });
     }
@@ -120,7 +128,7 @@ export function createSession(deps) {
         if (selected.error) return { ok: false, message: selected.error };
         const bridge = selected.world.kind === 'dsh-bridge';
         if (bridge) {
-            const { checks, canEnter } = await checkWorld(selected.world, deps.checkContext);
+            const { checks, canEnter } = await checkWorld(selected.world, { ...deps.checkContext, choice: requested });
             if (!canEnter) return { ok: false, message: '请先完成聊天桥的必需项。', checks };
         }
         const hostPair = bridge ? await resolvePair(characterId, 'desktop', saveId) : selected;
@@ -138,7 +146,7 @@ export function createSession(deps) {
         const { characterId, saveId } = requested;
         const worldId = pair.world.id;
         const hostWorld = bridge ? { ...pair.world, requires: pair.world.requires.filter(id => id !== 'overlay-window') } : pair.world;
-        const { checks, canEnter } = await checkWorld(hostWorld, deps.checkContext);
+        const { checks, canEnter } = await checkWorld(hostWorld, { ...deps.checkContext, choice: requested });
         if (!canEnter) return { ok: false, message: '还有必需项没准备好。', checks };
         const state = await readState(deps.statePath);
         if (!bridge || state.last?.saveId !== saveId || state.last?.characterId !== characterId) await deps.bridge?.stop();

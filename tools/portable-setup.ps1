@@ -14,7 +14,7 @@ try {
         try { $generator.GetBytes($randomBytes) } finally { $generator.Dispose() }
         $randomHex = [BitConverter]::ToString($randomBytes).Replace('-', '').ToLowerInvariant()
         $tokenLine = 'CHARACTERLIFE_API_TOKEN' + '=' + $randomHex
-        $content = ((@('# Use Configure.cmd (or CharacterCompanion.cmd setup) to fill these in.', $tokenLine) + @('DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_MODEL' | ForEach-Object { $_ + '=' }) + '') -join "`n")
+        $content = ((@('# Open Configure.cmd for the CL Console. These legacy fallback variables are optional.', $tokenLine) + @('DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_MODEL' | ForEach-Object { $_ + '=' }) + '') -join "`n")
         $tempPath = Join-Path $configDir ([guid]::NewGuid().ToString() + '.tmp')
         try {
             [IO.File]::WriteAllText($tempPath, $content, (New-Object Text.UTF8Encoding($false)))

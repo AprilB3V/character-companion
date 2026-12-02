@@ -32,6 +32,7 @@ if ($entry -and (!$custom -or ($entry -ceq 'probably-stolen' -and $env:CL_COMPAN
 if ($custom -and !$Installed) { throw 'A desktop character pack requires -Installed.' }
 if ($Installed) {
     $installData = Get-CompanionHome
+    $env:CL_COMPANION_INSTALLED = '1'
     $statePath = Join-Path $installData 'running-processes.json'
     $logDir = Join-Path $installData 'logs'
     $envPath = Get-CompanionConfig $installData
@@ -153,7 +154,7 @@ if ($Installed) {
     }
     Remove-Item Env:JINGJING_THINKING -ErrorAction SilentlyContinue
     $env:JINGJING_ALLOW_MOCK = if ($Demo) { '1' } else { '0' }
-    $modelStatusJson = & $nodePath "--env-file=$envPath" (Join-Path $overlayDir 'model-status.mjs') --check
+    $modelStatusJson = & $nodePath "--env-file=$envPath" (Join-Path $overlayDir 'installed-model-status.mjs')
     if ($LASTEXITCODE -ne 0) {
         throw 'Model configuration is required. Run Configure.cmd (or CharacterCompanion.cmd setup) to open the settings page, save the API key, base URL and model name, then start again. Use CharacterCompanion.cmd -Demo only for offline fixed-response testing.'
     }

@@ -149,13 +149,29 @@
             <button class="btn" id="startBtn">开始 · 选角色</button>
             <div class="menu-row">
                 <button class="btn" id="worldsBtn">世界一览</button>
-                <button class="btn" id="settingsBtn">模型设置</button>
+                <button class="btn" id="settingsBtn">管理后台 · QQ</button>
             </div>
             <button class="btn" id="nativeBtn">原生 DSH 工作区</button>
             <button class="btn" id="quitBtn">退出启动器</button>
         </div>
     </section>
 
+    <section id="management" class="view" aria-labelledby="managementTitle">
+        <div class="head"><h2 id="managementTitle" tabindex="-1">管理后台</h2><button class="btn" data-back>返回</button></div>
+        <div class="ed-panel"><h3>伴侣</h3>
+            <p><a id="defaultConsole" target="_blank" rel="noopener noreferrer">配置伴侣默认模型</a></p>
+            <p>工作室立即读取默认连接。运行中的宿主在重启后读取新默认值，人生后台可单独切换回复模型。</p>
+            <div id="activeConsole"></div>
+        </div>
+        <div class="ed-panel"><h3>QQ Bot</h3>
+            <div id="qqList"></div>
+            <form id="qqForm"><label>已有服务配置档 <select id="qqProfile" required></select></label>
+                <button class="btn" type="submit">登记 QQ 服务</button></form>
+            <p id="qqHint"></p>
+        </div>
+        <div id="managementNotice" role="status"></div>
+        <button class="btn" id="refreshManagement">刷新运行状态</button>
+    </section>
     <section id="native" class="view" aria-labelledby="nativeTitle">
         <div class="head"><h2 id="nativeTitle">原生 DSH 工作区</h2><button class="btn" data-back>返回</button></div>
         <p class="sub">浏览器版在当前浏览器打开，桌面版使用系统默认浏览器。若登录在其他浏览器，可复制地址到原窗口。</p>
@@ -323,6 +339,11 @@ const portraitUrl = id => `/portrait/${encodeURIComponent(id)}?t=${PAGE_SESSION}
 const character = id => state.catalog?.characters.find(item => item.id === id);
 const world = id => state.catalog?.worlds.find(item => item.id === id);
 const allows = (w, cid) => w.entryIssues?.[cid] === null;
+function checksFor(w, characterId = state.characterId, saveId = state.saveId) {
+    const override = state.catalog?.modelOverrides?.[[w.id, characterId, saveId || ''].join('/')];
+    return override ? w.checks.map(check => check.id === 'model-config' ? { ...check, ok: true, label: '人生模型已配置', fix: null } : check) : w.checks;
+}
+const ready = (w, cid, sid) => checksFor(w, cid, sid).every(check => check.ok || check.level === 'soft');
 
 function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
@@ -347,7 +368,7 @@ function show(view) {
         home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'),
         characters: document.querySelector('#charGrid .selected:not(:disabled)') ?? document.querySelector('#charGrid .card:not(:disabled)'),
         worlds: document.querySelector('#worldGrid .selected:not(:disabled)') ?? document.querySelector('#worldGrid .card:not(:disabled)'),
-        characterEditor: $('edTitle'), native: $('nativeName'),
+        characterEditor: $('edTitle'), native: $('nativeName'), management: $('managementTitle'),
     }[view];
     focusTarget?.focus();
 }
@@ -379,7 +400,7 @@ function renderHome() {
         const pending = running && w.settings?.some(setting => setting.pending);
         const save = c.saves?.find(item => item.id === pair.saveId);
         $('continueSub').textContent = (running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`) + (save ? ' · ' + save.name : '');
-        btn.disabled = !running && !w.canEnter;
+        btn.disabled = !running && !ready(w, pair.characterId, pair.saveId ?? null);
         btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
     }
     $('leaveBridgeBtn').hidden = session.active?.worldId !== 'dsh-cl';
@@ -454,10 +475,10 @@ function renderWorlds() {
             'aria-pressed': String(state.worldId === w.id),
             disabled: !usable,
             onclick: () => { if (!state.browseOnly) { state.worldId = w.id; updateWorldSelection(); } },
-            ondblclick: () => { if (!state.browseOnly && w.canEnter) { state.worldId = w.id; enter(); } },
+            ondblclick: () => { if (!state.browseOnly && ready(w)) { state.worldId = w.id; enter(); } },
         }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : w.kind === 'dsh-bridge' ? '聊天桥' : '桌面'),
             el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.entryIssues[c?.id] ?? w.summary),
-            el('ul', { class: 'checks' }, w.checks.map(checkItem)));
+            el('ul', { class: 'checks' }, checksFor(w).map(checkItem)));
     }));
     updateWorldSelection();
 }
@@ -486,7 +507,7 @@ function updateWorldSelection() {
         $('lifeSelect').value = state.saveId ?? '';
     }
     $('enterBtn').hidden = state.browseOnly;
-    $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter && (w.kind !== 'dsh-bridge' || state.saveId) && (!state.saveId || c.saves.some(s => s.id === state.saveId && (w.kind !== 'dsh-bridge' || !s.bridgeIssue))));
+    $('enterBtn').disabled = !(c && w && allows(w, c.id) && ready(w) && (w.kind !== 'dsh-bridge' || state.saveId) && (!state.saveId || c.saves.some(s => s.id === state.saveId && (w.kind !== 'dsh-bridge' || !s.bridgeIssue))));
     renderWorldSettings();
 }
 
@@ -600,10 +621,40 @@ async function enter(characterId = state.characterId, worldId = state.worldId, s
     }
 }
 
-function openSettings() {
-    api('/api/open-settings', {});
-    notice($('homeNotice'), 'warn', '设置页已在浏览器中打开；保存后回到这里，状态会自动刷新。');
+function managementLink(target, params = {}) {
+    return '/management/open?' + new URLSearchParams({ target, t: PAGE_SESSION, ...params });
 }
+async function refreshManagement() {
+    const data = await api('/api/management');
+    if (!data.qq) return notice($('managementNotice'), 'bad', data.message);
+    $('defaultConsole').href = managementLink('defaults');
+    const host = data.active;
+    const label = host && (character(host.character)?.saves?.find(s => s.id === host.save)?.name || host.save || '原始档');
+    $('activeConsole').replaceChildren(host ? el('a', { target: '_blank', rel: 'noopener noreferrer',
+        href: managementLink('active', { boot: host.boot }) }, '打开' + (host.entry === 'desktop' ? '桌面' : '当铺') + '后台 · ' + label) : '当前没有可验证的活动人生。');
+    const services = data.qq;
+    const labels = { running: '运行中', stopped: '已关闭', conflict: '占用或归属不符', 'no-console': '运行中，后台不可用', missing: '配置不可用' };
+    $('qqList').replaceChildren(...services.items.map(item => el('p', {}, item.profile + ' · ' + labels[item.status] + ' ',
+        item.status === 'running' ? el('a', { target: '_blank', rel: 'noopener noreferrer', href: managementLink('qq', { profile: item.profile, boot: item.boot }) },
+            item.legacy ? '打开旧版后台（使用原令牌登录）' : '打开 QQ 后台') : null,
+        item.status === 'stopped' ? el('button', { class: 'btn', onclick: () => qqAction('start', item.profile) }, '启动已有 Bot') : null,
+        el('button', { class: 'link', onclick: () => qqAction('forget', item.profile) }, '取消登记'))));
+    const choices = services.choices.filter(id => !services.items.some(item => item.profile === id));
+    $('qqProfile').replaceChildren(...choices.map(id => el('option', { value: id }, id)));
+    $('qqForm').hidden = !choices.length;
+    $('qqHint').textContent = services.message || (services.items.length || choices.length ? 'QQ 使用原有角色、人生和群聊配置。' : '在 QQ 的 Core 目录中准备 OneBot 配置档后刷新。');
+}
+async function qqAction(action, profile) {
+    const result = await run('正在更新 QQ 服务', '/api/qq/' + action, { profile }, $('managementNotice'));
+    await refreshManagement();
+    return result;
+}
+function openSettings() {
+    show('management');
+    refreshManagement();
+}
+$('qqForm').addEventListener('submit', event => { event.preventDefault(); qqAction('register', $('qqProfile').value); });
+$('refreshManagement').addEventListener('click', refreshManagement);
 
 const editor = createCharacterEditor({
     api, el, notice, openSettings,
@@ -624,7 +675,7 @@ const editor = createCharacterEditor({
     onDesktop: async () => {
         state.worldId = 'desktop';
         toWorlds();
-        if (world('desktop')?.canEnter) await enter();
+        if (world('desktop') && ready(world('desktop'))) await enter();
         else notice($('worldNotice'), 'warn', '请先完成「桌面闲聊」的必需项。');
     },
 });
@@ -710,7 +761,7 @@ document.addEventListener('keydown', event => {
 setInterval(() => api('/api/heartbeat', {}), 30_000);
 window.addEventListener('focus', refresh);
 setInterval(() => { if (document.visibilityState === 'visible' && !$('busy').classList.contains('show')) refresh(); }, 8_000);
-refresh();
+refresh().then(() => { if (location.hash === '#management') openSettings(); });
 </script>
 </body>
 </html>

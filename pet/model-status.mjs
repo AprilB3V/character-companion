@@ -5,7 +5,12 @@ export function getModelStatus(env = process.env) {
     if (env.JINGJING_ALLOW_MOCK === '1') {
         return { mode: 'demo', ready: true, model: 'mock-in-character' };
     }
-    if (!env.DEEPSEEK_API_KEY?.trim()) {
+    let local = false;
+    try {
+        const url = new URL(env.DEEPSEEK_BASE_URL);
+        local = (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.hostname.endsWith('.localhost')) && Boolean(env.DEEPSEEK_MODEL?.trim());
+    } catch { /* A missing remote endpoint uses the historical default. */ }
+    if (!env.DEEPSEEK_API_KEY?.trim() && !local) {
         return { mode: 'unconfigured', ready: false, model: null, reason: 'missing-key' };
     }
     try {

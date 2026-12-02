@@ -9,6 +9,10 @@ export function jingjingPackDirectory() {
     return join(dirname(cohostRequire.resolve('characterlife/package.json')), 'characters', 'jingjing');
 }
 
+export function loadOwnerConsole() {
+    return import(pathToFileURL(cohostRequire.resolve('characterlife/console')).href);
+}
+
 export async function loadCharacterCore() {
     const core = await import(pathToFileURL(cohostRequire.resolve('characterlife')).href);
     if (typeof core.saveCharacterPack !== 'function' || typeof core.upgradeInstancesToTemplate !== 'function') {

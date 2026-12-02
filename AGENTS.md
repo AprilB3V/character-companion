@@ -24,7 +24,7 @@ missing prerequisite or denied submodule access as an installation failure.
 Do not ask for model credentials in chat or inspect the contents of local
 credential files. Installed startup requires model configuration: point the
 user to `Configure.cmd` (portable) or `node pet\config-app.mjs` (source), a
-local settings page where they enter and test the model settings themselves.
+launcher management entry where they open CL Console and select a model connection.
 `CharacterCompanion.cmd` with no arguments opens the launcher (main menu, characters,
 worlds), which links to the settings page when the configuration is incomplete;
 `CharacterCompanion.cmd start` resumes the explicit choice or opens the menu. See [Launcher](docs/launcher.md). Explicit

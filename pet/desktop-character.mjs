@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { lstatSync, writeFileSync, renameSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
+import { jingjingPackDirectory, loadCharacterCore, loadOwnerConsole } from './launcher/character-core.mjs';
 import { loadSave } from './launcher/instance-saves.mjs';
 import { seedDescription } from './launcher/personality-points.mjs';
 import { inspectNamedLifeOwner, verifyNamedLifeDatabase } from './named-life-owner.mjs';
@@ -105,21 +105,32 @@ export async function startDesktopKernel(modelStatus) {
         throw new Error('此人生已有权威存档，请从正常启动菜单进入持久模式。');
     }
     const dbPath = demo ? ':memory:' : join(dataDir, 'characterlife.db');
-    const provider = demo ? demoProvider(pack, modelStatus.model) : new core.DeepSeekProvider({
-        apiKey: process.env.DEEPSEEK_API_KEY,
-        baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || undefined,
-        model: modelStatus.model,
-    });
+    const provider = demo ? demoProvider(pack, modelStatus.model) : undefined;
+    let api;
     const runtime = core.assembleRuntime({
+        configureInstance: () => ({
+            sync() {},
+            consolePlugin: () => ({
+                id: 'companion', title: binding.entry === 'probably-stolen' ? '当铺现场' : '桌面设置',
+                panels: () => [{ id: 'companion-host', title: '当前人生', sections: [
+                    { kind: 'fields', title: '宿主与入口', items: [
+                        { label: '角色', value: pack.template.profile.name },
+                        { label: '人生', value: binding.saveId || '原始档' },
+                        { label: '入口', value: binding.entry === 'probably-stolen' ? '深空当铺' : '桌面闲聊' },
+                        { label: '初始人格', value: seed ? seedDescription(seed) : '模板默认' },
+                    ] }, ...(api?.ownerSections?.() ?? []),
+                ] }],
+                act() { throw new Error('请在启动器或当局游戏中调整授权。'); },
+            }),
+        }),
         dbPath, template: pack.template, worldId: subject.worldId, provider,
         ...(!demo && desktopSavePreparation(core, dbPath, pack.template, binding, guard)),
         ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
-        modelSettingsPath: null, thinkProvider: null, webSearch: null, social: false, conduct: false,
+        modelSettingsPath: demo ? null : join(dataDir, 'model-settings.json'), thinkProvider: null, webSearch: null, social: false, conduct: false,
     });
     const { platformUserId } = subject;
-    let api;
     const bridgeEnabled = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing';
     const bridgeToken = bridgeEnabled ? randomBytes(32).toString('hex') : null;
     const owners = binding.saveId ? runtime.persistence.listInstances() : [];
@@ -146,7 +157,15 @@ export async function startDesktopKernel(modelStatus) {
         credentials: [{ token: relayToken, platformUserId }, { token: process.env.CHARACTERLIFE_API_TOKEN, platformUserId }],
         modelId: core.packModelId(pack.manifest),
     });
+    let ownerConsole;
     try {
+        if (process.env.CHARACTERLIFE_CONSOLE_TOKEN) {
+            const { createConsoleServer } = await loadOwnerConsole();
+            ownerConsole = createConsoleServer({ runtime, token: process.env.CHARACTERLIFE_CONSOLE_TOKEN,
+                port: Number(process.env.CHARACTERLIFE_CONSOLE_PORT || 8788),
+                label: (binding.entry === 'probably-stolen' ? '当铺' : '桌面') + ' · ' + pack.template.profile.name + ' · ' + (binding.saveId || '原始档') });
+            await ownerConsole.listen();
+        }
         const address = await api.listen();
         if (bridgeToken && api.bridgeIdentity) {
             const file = join(dataDir, 'dsh-binding.json');
@@ -156,10 +175,12 @@ export async function startDesktopKernel(modelStatus) {
         }
         console.log(`Desktop character ${pack.manifest.id}@${pack.template.version} ready at ${address.url}.`);
     } catch (error) {
+        await ownerConsole?.close();
+        await api.close().catch(() => {});
         runtime.close();
         throw error;
     }
-    const stop = () => { void api.close().finally(() => { runtime.close(); process.exit(0); }); };
+    const stop = () => { void Promise.all([api.close(), ownerConsole?.close()]).finally(() => { runtime.close(); process.exit(0); }); };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
 }

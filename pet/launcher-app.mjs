@@ -13,8 +13,9 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { parseEnv } from './config-core.mjs';
-import { getModelStatus } from './model-status.mjs';
+import { defaultModel, lifeConnection } from './companion-model.mjs';
+import { activeConsole, defaultsConsole } from './launcher/owner-console.mjs';
+import { qqServices } from './launcher/qq-services.mjs';
 import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
 import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
@@ -32,6 +33,7 @@ const INSTALL_DIR = process.env.CHARACTER_COMPANION_HOME
     ?? join(process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? '.', 'AppData', 'Local'), 'CharacterCompanion');
 const CONFIG_PATH = process.env.CHARACTER_COMPANION_CONFIG ?? join(INSTALL_DIR, 'config', '.env.video.local');
 const LOG_DIR = join(INSTALL_DIR, 'logs');
+const qq = qqServices(ROOT, INSTALL_DIR);
 const WORKSPACES = join(INSTALL_DIR, 'launcher', 'native-workspaces.json');
 const STATE_PATH = join(INSTALL_DIR, 'launcher', 'state.json');
 const ELECTRON_EXE = join(HERE, 'node_modules', 'electron', 'dist', 'electron.exe');
@@ -64,18 +66,11 @@ let pageLoaded = false;
 let busy = false;
 
 const checkContext = { configPath: CONFIG_PATH, electronExe: ELECTRON_EXE,
+    modelFor: async choice => await lifeConnection(choice, null, true) || await defaultModel(CONFIG_PATH, true),
     ...(process.env.JINGJING_GAME_STATE_PATH && { gameStatePaths: [process.env.JINGJING_GAME_STATE_PATH] }) };
 
 async function draftModelConfig() {
-    const text = await readFile(CONFIG_PATH, 'utf8').catch(error => {
-        if (error.code === 'ENOENT') return '';
-        throw error;
-    });
-    const { active } = parseEnv(text);
-    const status = getModelStatus({ ...active, JINGJING_ALLOW_MOCK: '0' });
-    return status.mode === 'model'
-        ? { apiKey: active.DEEPSEEK_API_KEY?.trim(), baseUrl: active.DEEPSEEK_BASE_URL?.trim() || undefined, model: status.model }
-        : null;
+    return defaultModel(CONFIG_PATH);
 }
 
 const library = createCharacterLibrary({
@@ -83,8 +78,8 @@ const library = createCharacterLibrary({
     getProvider: async () => {
         const config = await draftModelConfig();
         if (!config) return null;
-        const { DeepSeekProvider } = await loadCharacterCore();
-        return new DeepSeekProvider(config);
+        const { DeepSeekProvider, reasoningBody, resolveReasoningMode } = await loadCharacterCore();
+        return new DeepSeekProvider({ ...config, extraBody: reasoningBody(resolveReasoningMode(config.model, config.reasoning)) });
     },
 });
 
@@ -179,8 +174,25 @@ async function catalogView() {
     const bindingOffer = shop ? await fetch(shop + '/api/game/trades', { signal: AbortSignal.timeout(2500) })
         .then(async response => response.ok ? (await response.json()).bindingOffer ?? null : null).catch(() => null) : null;
     const worldViews = [];
+    const overrides = {};
+    const unique = new Map();
+    async function hasOverride(choice) {
+        const key = [choice.characterId, choice.saveId || (choice.worldId === 'probably-stolen' ? 'shop' : 'desktop')].join('/');
+        if (!unique.has(key)) unique.set(key, lifeConnection(choice, null, true).then(Boolean).catch(() => false));
+        return unique.get(key);
+    }
     for (const world of worlds) {
         const { checks, canEnter } = await checkWorld(world, checkContext);
+        if (checks.some(check => check.id === 'model-config' && !check.ok)) {
+            for (const character of characters.filter(item => !worldEntryIssue(world, item))) {
+                const choices = [null, ...character.saves.map(save => save.id)];
+                for (const saveId of choices) {
+                    if (await hasOverride({ worldId: world.id, characterId: character.id, saveId })) {
+                        overrides[[world.id, character.id, saveId || ''].join('/')] = true;
+                    }
+                }
+            }
+        }
         const values = settingValues(world, savedSettings[world.id]);
         // The running world keeps the values it was entered with until it is entered again.
         const active = sessionView.active;
@@ -194,7 +206,8 @@ async function catalogView() {
     return {
         characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves }) =>
             ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves })),
-        draftModel: (await draftModelConfig())?.model ?? null,
+        draftModel: (await defaultModel(CONFIG_PATH, true).catch(() => null))?.model ?? null,
+        modelOverrides: overrides,
         worlds: worldViews,
         bindingOffer,
         namedTradeSettings: Object.fromEntries((characters.find(c => c.id === 'jingjing')?.saves ?? []).map(save =>
@@ -246,7 +259,7 @@ function tokenOk(given) {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget']);
+const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start']);
 
 async function withLauncherWrite(operation) {
     // Browser launchers can run in separate processes for the same player. Hold one OS-backed lock from read to final state write.
@@ -272,6 +285,14 @@ async function withLauncherWrite(operation) {
 }
 
 const routes = {
+    'GET /api/management': async () => {
+        const active = await activeConsole(session).catch(() => null);
+        const services = await qq.list().catch(error => ({ choices: [], items: [], message: error.message }));
+        return { active: active && { character: active.character, save: active.save, entry: active.entry, boot: active.boot }, qq: services };
+    },
+    'POST /api/qq/register': ({ profile }) => qq.register(profile),
+    'POST /api/qq/forget': ({ profile }) => qq.forget(profile),
+    'POST /api/qq/start': ({ profile }) => qq.start(profile),
     'GET /api/native/browsers': browserChoices,
     'POST /api/native/open': body => openWorkspace(WORKSPACES, body.id),
     'GET /api/native': async () => nativeWorkspaces(WORKSPACES),
@@ -300,7 +321,7 @@ const routes = {
         return { ok: response.ok, message: response.ok ? '已关联游戏局 ' + runId : '游戏局或交易授权已改变，请刷新后再确认。' };
     },
     'POST /api/world-setting': async body => session.setSetting(String(body.worldId ?? ''), String(body.settingId ?? ''), body.value, body.saveId ?? null),
-    'POST /api/open-settings': async () => { detached(process.execPath, [join(HERE, 'config-app.mjs')]); return { ok: true }; },
+    'POST /api/open-settings': async () => ({ ok: true, view: 'management' }),
     'POST /api/open-reader': async () => { detached('rundll32.exe', ['url.dll,FileProtocolHandler', READER_URL]); return { ok: true }; },
     'POST /api/open-logs': async () => { await mkdir(LOG_DIR, { recursive: true }); detached('explorer.exe', [LOG_DIR]); return { ok: true }; },
     'POST /api/heartbeat': async () => ({ ok: true }),
@@ -334,6 +355,21 @@ const server = createServer(async (req, res) => {
     // Reject DNS-rebinding and cross-site requests: only our own loopback host is accepted.
     if (!allowedHosts.has(req.headers.host)) return send(res, 421, { error: 'Bad host' });
     const url = new URL(req.url, `http://${expectedHost}`);
+    if (req.method === 'GET' && url.pathname === '/management/open') {
+        if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, '请从启动器打开后台。', 'text/plain; charset=utf-8');
+        const target = url.searchParams.get('target');
+        const boot = url.searchParams.get('boot');
+        try {
+            const location = await withLauncherWrite(async () => {
+                if (target === 'defaults') return (await defaultsConsole()).url;
+                if (target === 'active' && boot) return (await activeConsole(session, boot)).url;
+                if (target === 'qq') return qq.open(url.searchParams.get('profile'), boot);
+                throw new Error('请选择运行中的宿主。');
+            });
+            res.writeHead(303, { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+            return res.end();
+        } catch (error) { return send(res, 409, error.message, 'text/plain; charset=utf-8'); }
+    }
     if (req.method === 'GET' && url.pathname === '/bridge/open') {
         if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, '请从启动器打开聊天桥。', 'text/plain; charset=utf-8');
         try {
@@ -426,7 +462,7 @@ server.listen(fixedPort, '127.0.0.1', () => {
     const { port } = server.address();
     expectedHost = `127.0.0.1:${port}`;
     allowedHosts = new Set([expectedHost, `localhost:${port}`]);
-    const pageUrl = `http://${expectedHost}/?t=${sessionToken}`;
+    const pageUrl = `http://${expectedHost}/?t=${sessionToken}` + (args.includes('--manage') ? '#management' : '');
     console.log('角色伴侣启动器已打开。也可以复制下面的地址到浏览器。');
     console.log(pageUrl);
     if (!noWindow) openWindow(pageUrl);

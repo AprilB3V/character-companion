@@ -7,7 +7,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
 $version = '0.1.0-rc.4'
-if ($ArchivePath -and [IO.Path]::GetFileName($ArchivePath) -ceq 'CharacterCompanion-0.1.0-rc.4-m1.4-win-x64.zip') { $version = '0.1.0-rc.4-m1.4' }
+if ($ArchivePath) {
+    foreach ($localVersion in @('0.1.0-rc.4-m1.4', '0.1.0-rc.4-m1.4.1')) {
+        if ([IO.Path]::GetFileName($ArchivePath) -ceq "CharacterCompanion-$localVersion-win-x64.zip") { $version = $localVersion }
+    }
+}
 $packageName = "CharacterCompanion-$version-win-x64"
 $playerRoot = if ($env:CHARACTER_COMPANION_HOME) { [IO.Path]::GetFullPath($env:CHARACTER_COMPANION_HOME) } else { Join-Path $env:LOCALAPPDATA 'CharacterCompanion' }
 $appsDir = Join-Path $playerRoot 'apps'
@@ -82,7 +86,7 @@ try {
     }
     Test-Package $targetDir
     $setupArgs = @{ NonInteractive = $true }
-    if ($version -eq '0.1.0-rc.4-m1.4') { $setupArgs.Shortcut = $true }
+    if ($version -in @('0.1.0-rc.4-m1.4', '0.1.0-rc.4-m1.4.1')) { $setupArgs.Shortcut = $true }
     & (Join-Path $targetDir 'tools\portable-setup.ps1') @setupArgs
     if (!$?) { throw 'Configuration setup failed.' }
     Write-Host "INSTALL_OK. Start: $targetDir\CharacterCompanion.cmd"
