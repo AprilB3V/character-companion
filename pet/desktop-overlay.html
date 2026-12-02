@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>__CHARACTER_NAME__ · 桌面闲聊</title>
+    <title>__CHARACTER_NAME__ · __ENTRY_NAME__</title>
     <style>
         :root { --ink:#2b2d42; --muted:#5c5f78; --card:#fffef8; --sky:#8cd3f5; --orange:#f28c38; --rule:#e3d5b8; --alpha:.96; }
         * { box-sizing:border-box; }
@@ -33,10 +33,15 @@
         textarea { flex:1; min-width:0; resize:none; padding:7px; border:2px solid var(--ink); border-radius:8px; background:var(--card); }
         form button { background:var(--orange); }
         #error { margin:0; padding:6px 14px; color:#d64545; background:var(--card); font-size:13px; }
+        #life { padding:5px 14px; border-bottom:1px solid var(--rule); background:var(--card); font-size:13px; max-height:42%; overflow:auto; }
+        #life summary { cursor:pointer; font-weight:600; }
+        #life label,#gameScene,#shareOption { display:block; padding:4px 0; }
+        #life input,#life select { max-width:100%; font:inherit; }
+        #shareOption { background:var(--card); padding:4px 14px; font-size:13px; }
         #resize { position:fixed; right:0; bottom:0; width:12px; height:12px; cursor:nwse-resize; touch-action:none; }
     </style>
 </head>
-<body data-binding="__BINDING__">
+<body data-binding="__BINDING__" data-entry="__ENTRY__">
     <main>
         <header>
             __PORTRAIT__
@@ -44,8 +49,20 @@
             <button type="button" id="menu" aria-label="浮窗菜单" hidden>⋯</button>
             <button type="button" id="hide" aria-label="隐藏到托盘" hidden>×</button>
         </header>
+        <details id="life" hidden>
+            <summary>人生记录</summary>
+            <label>搜索此入口的聊天 <input id="historySearch" type="search" maxlength="120"></label>
+            <section id="gameControls" hidden aria-label="当前游戏">
+                <span id="gameScene"></span>
+                <button type="button" id="bindRun" hidden>关联当前游戏到这段人生</button>
+                <label id="receiptChoice" hidden>已确认的成交 <select id="receipts"></select></label>
+                <button type="button" id="carryReceipt" hidden>将所选成交带到桌面</button>
+            </section>
+            <ul id="lifeItems" aria-label="本入口可见的记录"></ul>
+        </details>
         <section id="history" aria-label="对话记录" aria-live="polite"></section>
         <p id="error" role="alert" hidden></p>
+        <label id="shareOption" hidden><input id="shareNext" type="checkbox"> <span id="shareLabel"></span></label>
         <form id="chat"><textarea id="message" rows="2" maxlength="4000" required aria-label="消息" placeholder="输入消息…" autofocus></textarea><button id="send" type="submit" disabled>发送</button></form>
     </main>
     <div id="resize" hidden></div>
@@ -53,6 +70,13 @@
         const element = id => document.getElementById(id);
         const headers = { 'X-Companion-Binding': document.body.dataset.binding };
         const name = element('name').textContent;
+        const entry = document.body.dataset.entry;
+        const shop = entry === 'probably-stolen';
+        let currentRun = null;
+        if (entry) {
+            element('gameControls').hidden = !shop;
+            element('shareLabel').textContent = shop ? '把这条消息登记为约定，允许桌面读回' : '把这条消息留给当铺，作为回程标记';
+        }
         let sending = false;
         let connected = false;
         let lastHistory = null;
@@ -82,7 +106,7 @@
         }
         async function refreshHistory() {
             const revision = ++refreshId;
-            const { conversations } = await request('/history');
+            const { conversations } = await request('/history?q=' + encodeURIComponent(element('historySearch').value));
             const signature = JSON.stringify(conversations);
             if (revision !== refreshId || signature === lastHistory) return;
             lastHistory = signature;
@@ -103,12 +127,49 @@
             history.replaceChildren(...items);
             if (atBottom) history.scrollTop = history.scrollHeight;
         }
+        element('historySearch').addEventListener('input', () => refreshHistory().catch(error => report(error.message)));
+        async function refreshLife() {
+            if (!entry || !element('life').open) return;
+            const { items, game } = await request('/api/life');
+            element('lifeItems').replaceChildren(...items.map(item => {
+                const li = document.createElement('li');
+                li.textContent = item.text;
+                return li;
+            }));
+            if (!shop) return;
+            currentRun = game.runId;
+            element('gameScene').textContent = game.bound && game.ready
+                ? '游戏槽 ' + game.saveSlot + ' · 当前余额 ' + game.cash
+                : game.canBind ? '可关联游戏槽 ' + game.saveSlot : '当前人生没有可用的实时游戏现场';
+            element('bindRun').hidden = !game.canBind || game.bound;
+            const select = element('receipts');
+            const previous = select.value;
+            select.replaceChildren(...game.events.map(event => new Option(event.summary, event.eventId)));
+            if (game.events.some(event => event.eventId === previous)) select.value = previous;
+            element('receiptChoice').hidden = !game.events.length;
+            element('carryReceipt').hidden = !game.events.length;
+        }
+        element('life').addEventListener('toggle', () => refreshLife().catch(error => report(error.message)));
+        async function gameAction(button, path, body) {
+            button.disabled = true;
+            try {
+                await request(path, body);
+                report('');
+                await refresh();
+            } catch (error) { report(error.message); }
+            finally { button.disabled = false; }
+        }
+        element('bindRun').addEventListener('click', event => gameAction(event.currentTarget, '/api/life/bind', { runId: currentRun }));
+        element('carryReceipt').addEventListener('click', event => gameAction(event.currentTarget, '/api/life/receipt', { eventId: element('receipts').value }));
         async function refresh() {
             try {
                 const health = await request('/api/status');
                 connected = health.cl.connected;
-                element('status').textContent = !connected ? '角色离线' : health.model.mode === 'demo' ? '离线演示 · 固定台词' : '桌面闲聊 · ' + health.cl.memories + ' 条记忆';
+                element('life').hidden = !health.cl.namedLife;
+                element('shareOption').hidden = !health.cl.namedLife;
+                element('status').textContent = !connected ? '角色离线' : health.model.mode === 'demo' ? '离线演示 · 固定台词' : '__ENTRY_NAME__ · ' + health.cl.memories + ' 条记忆';
                 await refreshHistory();
+                await refreshLife();
             } catch (error) {
                 connected = false;
                 element('status').textContent = '角色离线';
@@ -125,7 +186,9 @@
             element('send').textContent = '回复中…';
             report('');
             try {
-                await request('/api/chat', { text });
+                const carry = entry && element('shareNext').checked;
+                await request('/api/chat', { text, ...(carry && { shareAs: shop ? 'promise' : 'marker' }) });
+                if (carry) element('shareNext').checked = false;
                 if (input.value.trim() === text) input.value = '';
             } catch (error) { report(error.message); }
             finally {

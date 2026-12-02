@@ -15,7 +15,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from './config-core.mjs';
 import { getModelStatus } from './model-status.mjs';
-import { loadCharacterCore } from './launcher/character-core.mjs';
+import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
+import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
 import { loadCatalog, settingValues, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
 import { checkWorld, READER_URL } from './launcher/checks.mjs';
@@ -59,7 +60,8 @@ let lastSeen = Date.now();
 let pageLoaded = false;
 let busy = false;
 
-const checkContext = { configPath: CONFIG_PATH, electronExe: ELECTRON_EXE };
+const checkContext = { configPath: CONFIG_PATH, electronExe: ELECTRON_EXE,
+    ...(process.env.JINGJING_GAME_STATE_PATH && { gameStatePaths: [process.env.JINGJING_GAME_STATE_PATH] }) };
 
 async function draftModelConfig() {
     const text = await readFile(CONFIG_PATH, 'utf8').catch(error => {
@@ -86,10 +88,12 @@ const library = createCharacterLibrary({
 async function combinedCatalog() {
     const [builtIn, custom] = await Promise.all([loadCatalog(ROOT), library.list()]);
     const reserved = new Set(builtIn.characters.map(character => character.id));
+    const characters = [...builtIn.characters, ...custom.characters.filter(character => !reserved.has(character.id))];
+    const slots = await Promise.all(characters.map(character => listSaves(INSTALL_DIR, character.id)));
     return {
-        characters: [...builtIn.characters, ...custom.characters.filter(character => !reserved.has(character.id))],
+        characters: characters.map((character, index) => ({ ...character, saves: slots[index].saves })),
         worlds: builtIn.worlds,
-        problems: [...builtIn.problems, ...custom.problems],
+        problems: [...builtIn.problems, ...custom.problems, ...slots.flatMap(slot => slot.problems)],
     };
 }
 
@@ -130,12 +134,23 @@ const session = createSession({
     running: companionRunning,
     defaultPorts,
     pickPorts: () => pickPorts({ defaults: defaultPorts }),
-    start: async (worldEnv, ports, character) => {
+    desktopJingjing: async () => {
+        const core = await loadCharacterCore();
+        const pack = core.loadCharacterPack(jingjingPackDirectory());
+        return { packDir: pack.dir, version: pack.template.version, kernelCharacterId: pack.template.id };
+    },
+    start: async (worldEnv, ports, character, saveId, entry) => {
         const env = { ...process.env };
         for (const key of await worldEnvKeys()) delete env[key];
         Object.assign(env, worldEnv, portEnv(ports));
-        for (const key of ['CL_COMPANION_PACK', 'CL_COMPANION_CHARACTER_ID', 'CL_COMPANION_TEMPLATE_ID']) delete env[key];
-        if (character.editable && character.packDir) {
+        env.CL_TRADE_SETTINGS_PATH = STATE_PATH;
+        if (entry === 'probably-stolen' && process.env.JINGJING_GAME_STATE_PATH) {
+            env.JINGJING_GAME_STATE_PATH = process.env.JINGJING_GAME_STATE_PATH;
+        }
+        for (const key of ['CL_COMPANION_PACK', 'CL_COMPANION_CHARACTER_ID', 'CL_COMPANION_TEMPLATE_ID', 'CL_COMPANION_SAVE_ID', 'CL_COMPANION_ENTRY']) delete env[key];
+        if (character.packDir) {
+            if (saveId) env.CL_COMPANION_SAVE_ID = saveId;
+            if (entry) env.CL_COMPANION_ENTRY = entry;
             env.CL_COMPANION_PACK = character.packDir;
             env.CL_COMPANION_CHARACTER_ID = character.id;
             env.CL_COMPANION_TEMPLATE_ID = character.kernelCharacterId;
@@ -153,16 +168,20 @@ async function catalogView() {
         const { checks, canEnter } = await checkWorld(world, checkContext);
         const values = settingValues(world, savedSettings[world.id]);
         // The running world keeps the values it was entered with until it is entered again.
-        const runningValues = sessionView.active?.worldId === world.id ? sessionView.active.settings ?? settingValues(world) : null;
+        const active = sessionView.active;
+        const namedShop = active?.worldId === 'probably-stolen' && active.saveId;
+        const runningValues = active?.worldId === world.id && !namedShop ? active.settings ?? settingValues(world) : null;
         const settings = world.settings.map(({ env, ...setting }) => ({ ...setting, value: values[setting.id],
             pending: runningValues ? runningValues[setting.id] !== values[setting.id] : false }));
         worldViews.push({ id: world.id, name: world.name, kind: world.kind, summary: world.summary, characters: world.characters, checks, canEnter, settings });
     }
     return {
-        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath }) =>
-            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath) })),
+        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves }) =>
+            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves })),
         draftModel: (await draftModelConfig())?.model ?? null,
         worlds: worldViews,
+        namedTradeSettings: Object.fromEntries((characters.find(c => c.id === 'jingjing')?.saves ?? []).map(save =>
+            [save.id, savedSettings['probably-stolen/' + save.id]?.['game-actions'] === true])),
         problems: problems.length,
         session: sessionView,
     };
@@ -240,9 +259,16 @@ const routes = {
     'POST /api/characters/draft': body => library.draft(body),
     'POST /api/characters/open': body => library.open(body),
     'POST /api/characters/save': body => library.save(body),
-    'POST /api/enter': async body => session.enter(String(body.characterId ?? ''), String(body.worldId ?? '')),
+    'POST /api/characters/instances': async body => {
+        const { characters } = await combinedCatalog();
+        if (!characters.some(item => item.id === body.characterId && item.available)) {
+            throw Object.assign(new Error('找不到这个角色。'), { status: 404 });
+        }
+        return { ok: true, save: await createSave(INSTALL_DIR, body.characterId, body.name, body.seed) };
+    },
+    'POST /api/enter': async body => session.enter(String(body.characterId ?? ''), String(body.worldId ?? ''), body.saveId),
     'POST /api/leave': async () => session.leave(),
-    'POST /api/world-setting': async body => session.setSetting(String(body.worldId ?? ''), String(body.settingId ?? ''), body.value),
+    'POST /api/world-setting': async body => session.setSetting(String(body.worldId ?? ''), String(body.settingId ?? ''), body.value, body.saveId ?? null),
     'POST /api/open-settings': async () => { detached(process.execPath, [join(HERE, 'config-app.mjs')]); return { ok: true }; },
     'POST /api/open-reader': async () => { detached('rundll32.exe', ['url.dll,FileProtocolHandler', READER_URL]); return { ok: true }; },
     'POST /api/open-logs': async () => { await mkdir(LOG_DIR, { recursive: true }); detached('explorer.exe', [LOG_DIR]); return { ok: true }; },

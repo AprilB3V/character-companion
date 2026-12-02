@@ -182,7 +182,7 @@
         <fieldset id="edStart" class="ed-bare">
             <div class="ed-start-layout">
                 <section class="ed-panel">
-                    <h3>选择起点</h3>
+                    <h3>选择空白起点或初始人格种子</h3>
                     <label class="ed-field">角色名字 <small>可稍后填写</small>
                         <input id="edStartName" maxlength="80" autocomplete="off">
                     </label>
@@ -196,8 +196,8 @@
                     </label>
                     <hr>
                     <h3>一句话起草</h3>
-                    <label class="ed-field" for="edDescription">这个角色是什么样的人？
-                        <textarea id="edDescription" rows="3" minlength="10" maxlength="4000" placeholder="一位替人修旧收音机的店主，习惯把难题解释成小故事。"></textarea>
+                    <label class="ed-field" for="edDescription">这个角色是什么样的？
+                        <textarea id="edDescription" rows="3" minlength="10" maxlength="4000" placeholder="一团随声变色的雾，用不同节奏的回声交流。"></textarea>
                     </label>
                     <p id="edModel" class="ed-hint"></p>
                     <button type="button" id="edDescribe" class="btn">生成草稿</button>
@@ -223,7 +223,7 @@
                         </section>
                         <section class="ed-panel" aria-labelledby="edPointsTitle">
                             <div class="ed-section-head"><h3 id="edPointsTitle">人格配点</h3><span class="tag" id="edPresetName"></span></div>
-                            <p class="ed-hint">把 12 点分给四种倾向。减下一项的点数，就能加到另一项。</p>
+                            <p class="ed-hint">可留 0 点。分满 12 点可以把这组倾向用于一份新的人生存档。角色资产保留你填写的设定。</p>
                             <div id="edPoints" class="ed-points"></div>
                             <div class="ed-line">
                                 <output id="edPointTotal" aria-live="polite"></output>
@@ -262,6 +262,16 @@
         </div>
         <div id="worldNotice"></div>
         <div class="grid" id="worldGrid"></div>
+        <section id="lifePanel" class="ed-panel" hidden>
+            <h3>人生存档</h3>
+            <label class="ed-field">本次进入的存档 <select id="lifeSelect"></select></label>
+            <p id="shopLifeHint" class="sub" hidden>自动买卖仅对选中的人生和已关联的游戏局生效。</p>
+            <details><summary>新建独立存档</summary>
+                <label class="ed-field">存档名字 <input id="lifeName" maxlength="60" autocomplete="off"></label>
+                <label class="ed-field">初始人格种子 <select id="lifeSeed"></select></label>
+                <button type="button" id="lifeCreate" class="btn">创建并选中</button>
+            </details>
+        </section>
         <div id="worldSettings"></div>
         <div class="bar">
             <button class="btn" data-back>← 返回 <kbd>Esc</kbd></button>
@@ -278,10 +288,11 @@
 
 <script type="module">
 import { createCharacterEditor, nameInitial } from '/launcher/editor.mjs';
+import { PRESETS, makeTuning, personalitySeed } from '/launcher/personality-points.mjs';
 
 const PAGE_SESSION = '__SESSION_TOKEN__';
 const $ = id => document.getElementById(id);
-const state = { catalog: null, view: 'home', characterId: null, worldId: null, browseOnly: false };
+const state = { catalog: null, view: 'home', characterId: null, worldId: null, saveId: null, browseOnly: false };
 
 async function api(path, body) {
     const options = body === undefined
@@ -351,12 +362,21 @@ function renderHome() {
         }
         $('continueTitle').textContent = running ? `回到：${c.name}` : `继续：${c.name}`;
         const pending = running && w.settings?.some(setting => setting.pending);
-        $('continueSub').textContent = running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`;
+        const save = c.saves?.find(item => item.id === pair.saveId);
+        $('continueSub').textContent = (running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`) + (save ? ' · ' + save.name : '');
         btn.disabled = !running && !w.canEnter;
         btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
     }
     $('leaveBtn').hidden = !session.running;
     $('leaveBtn').textContent = session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的角色';
+}
+
+function selectCharacter(id) {
+    if (state.characterId !== id) {
+        state.saveId = null;
+        $('lifeName').value = '';
+    }
+    state.characterId = id;
 }
 
 function renderCharacters() {
@@ -367,8 +387,8 @@ function renderCharacters() {
         'data-pick': c.id,
         'aria-pressed': String(state.characterId === c.id),
         disabled: !c.available,
-        onclick: () => { state.characterId = c.id; updateCharacterSelection(); },
-        ondblclick: () => { state.characterId = c.id; toWorlds(); },
+        onclick: () => { selectCharacter(c.id); updateCharacterSelection(); },
+        ondblclick: () => { selectCharacter(c.id); toWorlds(); },
     }, el('div', { class: 'portrait' }, c.hasPortrait === false
         ? el('span', { class: 'char-initial', 'aria-hidden': 'true' }, nameInitial(c.name))
         : el('img', { src: portraitUrl(c.id), alt: '' })),
@@ -406,7 +426,7 @@ function renderWorlds() {
     const active = state.catalog.session.active;
     $('worldGrid').replaceChildren(...state.catalog.worlds.map(w => {
         const usable = state.browseOnly || (c && allows(w, c.id));
-        const here = active && active.worldId === w.id && active.characterId === c?.id;
+        const here = active && active.worldId === w.id && active.characterId === c?.id && (active.saveId ?? null) === state.saveId;
         return el('button', {
             class: `card${!state.browseOnly && state.worldId === w.id ? ' selected' : ''}${usable ? '' : ' disabled'}`,
             'data-world': w.id,
@@ -418,7 +438,6 @@ function renderWorlds() {
             el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.summary),
             el('ul', { class: 'checks' }, w.checks.map(checkItem)));
     }));
-    renderWorldSettings();
     updateWorldSelection();
 }
 
@@ -430,16 +449,30 @@ function updateWorldSelection() {
     }
     const c = character(state.characterId);
     const w = world(state.worldId);
+    const shopLife = c?.id === 'jingjing' && w?.id === 'probably-stolen';
+    $('lifePanel').hidden = state.browseOnly || !c || (w?.kind !== 'desktop' && !shopLife);
+    $('shopLifeHint').hidden = !shopLife || !state.saveId;
+    if (!$('lifePanel').hidden) {
+        const saves = c.saves ?? [];
+        $('lifeSelect').replaceChildren(el('option', { value: '' }, '原始存档'),
+            ...saves.map(save => el('option', { value: save.id }, save.name)));
+        if (state.saveId && !saves.some(save => save.id === state.saveId)) {
+            $('lifeSelect').append(el('option', { value: state.saveId, disabled: true }, '上次选择的人生已不可用'));
+        }
+        $('lifeSelect').value = state.saveId ?? '';
+    }
     $('enterBtn').hidden = state.browseOnly;
     $('enterBtn').disabled = !(c && w && allows(w, c.id) && w.canEnter);
+    renderWorldSettings();
 }
 
 function settingRow(w, setting) {
     const box = el('input', { type: 'checkbox', id: `set-${w.id}-${setting.id}` });
-    box.checked = setting.value;
+    const saveId = w.id === 'probably-stolen' && !state.browseOnly ? state.saveId : null;
+    box.checked = saveId ? state.catalog.namedTradeSettings?.[saveId] === true : setting.value;
     box.addEventListener('change', async () => {
         box.disabled = true;
-        const result = await api('/api/world-setting', { worldId: w.id, settingId: setting.id, value: box.checked });
+        const result = await api('/api/world-setting', { worldId: w.id, settingId: setting.id, value: box.checked, ...(saveId && { saveId }) });
         notice($('worldNotice'), result.ok ? 'ok' : 'bad', result.message);
         await refresh();
     });
@@ -451,7 +484,7 @@ function settingRow(w, setting) {
 }
 
 function renderWorldSettings() {
-    const panels = state.catalog.worlds.filter(w => w.settings?.length).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
+    const panels = state.catalog.worlds.filter(w => w.settings?.length && (state.browseOnly || !state.saveId || w.id === state.worldId)).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
         el('h3', {}, `「${w.name}」设置`), w.settings.map(setting => settingRow(w, setting))));
     $('worldSettings').replaceChildren(...panels);
 }
@@ -492,7 +525,11 @@ async function refresh() {
     appliedRefresh = order;
     if (data.ok === false) return notice($('homeNotice'), 'bad', data.message);
     state.catalog = data;
-    if (!state.characterId) state.characterId = (data.session.active ?? data.session.last)?.characterId ?? data.characters.find(c => c.available)?.id ?? null;
+    if (!state.characterId) {
+        const previous = data.session.active ?? data.session.last;
+        state.characterId = previous?.characterId ?? data.characters.find(c => c.available)?.id ?? null;
+        state.saveId = previous?.saveId ?? null;
+    }
     if (!state.worldId) state.worldId = (data.session.active ?? data.session.last)?.worldId ?? null;
     render();
 }
@@ -519,9 +556,10 @@ async function run(label, path, body, target) {
     }
 }
 
-async function enter(characterId = state.characterId, worldId = state.worldId) {
+async function enter(characterId = state.characterId, worldId = state.worldId, saveId = state.saveId) {
     const w = world(worldId);
-    const result = await run(`正在进入「${w?.name ?? ''}」`, '/api/enter', { characterId, worldId }, state.view === 'worlds' ? $('worldNotice') : $('homeNotice'));
+    const chosen = saveId ? { saveId } : {};
+    const result = await run(`正在进入「${w?.name ?? ''}」`, '/api/enter', { characterId, worldId, ...chosen }, state.view === 'worlds' ? $('worldNotice') : $('homeNotice'));
     if (result.ok && state.view === 'worlds') {
         notice($('homeNotice'), 'ok', result.message);
         show('home');
@@ -536,10 +574,18 @@ function openSettings() {
 const editor = createCharacterEditor({
     api, el, notice, openSettings,
     close: () => show('characters'),
-    onSaved: async id => {
-        state.characterId = id;
+    onSaved: async (id, newSeed) => {
+        selectCharacter(id);
         state.worldId = 'desktop';
+        let message = '';
+        if (newSeed) {
+            const label = PRESETS.find(preset => preset.id === newSeed.preset)?.label ?? '自定义种子';
+            const result = await api('/api/characters/instances', { characterId: id, name: label, seed: newSeed });
+            if (result.ok) state.saveId = result.save.id;
+            else message = result.message || '新人生存档未能创建，可在选择世界时重新创建。';
+        }
         await refresh();
+        return message;
     },
     onDesktop: async () => {
         state.worldId = 'desktop';
@@ -551,7 +597,25 @@ const editor = createCharacterEditor({
 
 $('continueBtn').addEventListener('click', () => {
     const pair = state.catalog.session.active ?? state.catalog.session.last;
-    if (pair) enter(pair.characterId, pair.worldId);
+    if (pair) enter(pair.characterId, pair.worldId, pair.saveId ?? null);
+});
+$('lifeSeed').append(el('option', { value: 'blank' }, '无种子'),
+    ...PRESETS.map(item => el('option', { value: item.id }, item.label + ' · ' + item.trait)));
+$('lifeSelect').addEventListener('change', () => { state.saveId = $('lifeSelect').value || null; renderWorlds(); });
+$('lifeCreate').addEventListener('click', async () => {
+    const name = $('lifeName').value.trim();
+    if (!name) { notice($('worldNotice'), 'warn', '请给新存档起个名字。'); $('lifeName').focus(); return; }
+    $('lifeCreate').disabled = true;
+    try {
+        const result = await api('/api/characters/instances', { characterId: state.characterId, name,
+            seed: personalitySeed(makeTuning($('lifeSeed').value)) });
+        if (!result.ok) { notice($('worldNotice'), 'bad', result.message); return; }
+        state.saveId = result.save.id;
+        $('lifeName').value = '';
+        $('lifePanel').querySelector('details').open = false;
+        await refresh();
+        notice($('worldNotice'), 'ok', '已选中「' + name + '」。');
+    } finally { $('lifeCreate').disabled = false; }
 });
 $('leaveBtn').addEventListener('click', () => run('正在离开', '/api/leave', {}, $('homeNotice')));
 $('startBtn').addEventListener('click', () => show('characters'));

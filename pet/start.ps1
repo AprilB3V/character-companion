@@ -26,6 +26,9 @@ $relayPort = 8790
 $expectedId = 'jingjing'
 $expectedTemplate = 'jingjing'
 $custom = $env:CL_COMPANION_PACK -or $env:CL_COMPANION_CHARACTER_ID -or $env:CL_COMPANION_TEMPLATE_ID
+$entry = $env:CL_COMPANION_ENTRY
+if ($entry -and (!$custom -or $env:CL_COMPANION_CHARACTER_ID -cne 'jingjing' -or !$env:CL_COMPANION_SAVE_ID -or
+        $entry -cnotin @('desktop', 'probably-stolen'))) { throw 'Invalid named character entry.' }
 if ($custom -and !$Installed) { throw 'A desktop character pack requires -Installed.' }
 if ($Installed) {
     $installData = Get-CompanionHome
@@ -35,14 +38,21 @@ if ($Installed) {
     $cohostDir = Join-Path $workspaceDir 'vendor\CharacterLife-VideoCohost'
     if ($custom) {
         if (!$env:CL_COMPANION_PACK -or !$env:CL_COMPANION_TEMPLATE_ID -or
-            $env:CL_COMPANION_CHARACTER_ID -cnotmatch '^[a-z0-9]+(-[a-z0-9]+)*$' -or $env:CL_COMPANION_CHARACTER_ID -eq 'jingjing') {
+            $env:CL_COMPANION_CHARACTER_ID -cnotmatch '^[a-z0-9]+(-[a-z0-9]+)*$') {
             throw 'Invalid desktop character binding.'
         }
         $expectedId = $env:CL_COMPANION_CHARACTER_ID
         $expectedTemplate = $env:CL_COMPANION_TEMPLATE_ID
         $manifestPath = Join-Path $env:CL_COMPANION_PACK 'character.json'
         $packHash = Get-CompanionFileHash $manifestPath
-        $env:JINGJING_ELECTRON_DATA = Join-Path $installData "data\characters\$expectedId\electron"
+        $characterData = Join-Path $installData "data\characters\$expectedId"
+        if ($env:CL_COMPANION_SAVE_ID) {
+            if ($env:CL_COMPANION_SAVE_ID -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$') {
+                throw 'Invalid desktop save ID.'
+            }
+            $characterData = Join-Path $characterData "instances\$env:CL_COMPANION_SAVE_ID"
+        }
+        $env:JINGJING_ELECTRON_DATA = Join-Path $characterData 'electron'
     } else {
         $env:CHARACTERLIFE_VIDEO_DB = Join-Path $installData 'data\characterlife.db'
         $env:JINGJING_DATA_DIR = Join-Path $installData 'data'
@@ -151,6 +161,8 @@ if ($Installed) {
     }
     $previousId = if ($previousState.characterId) { $previousState.characterId } else { 'jingjing' }
     if ($previousState -and ($changedPorts -or $previousId -cne $expectedId -or $previousState.packHash -ne $packHash -or
+            $previousState.saveId -cne $env:CL_COMPANION_SAVE_ID -or
+            $previousState.entry -cne $entry -or
             $previousState.configHash -ne $configHash -or $previousState.modelMode -ne $modelStatus.mode)) {
         foreach ($role in @('window', 'relay', 'cl')) { Stop-CompanionProcess $owned[$role] }
         $owned = @{}
@@ -158,6 +170,8 @@ if ($Installed) {
     $state.installed = $true
     $state.dataRoot = $installData
     $state.characterId = $expectedId
+    $state.saveId = $env:CL_COMPANION_SAVE_ID
+    $state.entry = $entry
     $state.packHash = $packHash
     $state.relayPort = $relayPort
     $state.clPort = $clPort
@@ -196,7 +210,8 @@ $health = Invoke-RestMethod -Uri "$relayUrl/api/status" -TimeoutSec 15
 if (!$health.cl.connected -or ($useSpeech -and !$health.asr.ready)) { throw 'CL or speech recognition is not ready; check local logs.' }
 if ($Installed -and !$health.asr.disabled) { throw 'The running relay is not in installed text mode.' }
 if ($Installed -and $health.model.mode -ne $modelStatus.mode) { throw 'The running companion model mode does not match the configuration.' }
-if ($Installed -and ($health.cl.character.id -cne $expectedTemplate -or ($custom -and $health.binding.characterId -cne $expectedId))) {
+if ($Installed -and ($health.cl.character.id -cne $expectedTemplate -or ($custom -and
+        ($health.binding.characterId -cne $expectedId -or $health.binding.saveId -cne $env:CL_COMPANION_SAVE_ID -or $health.binding.entry -cne $entry)))) {
     throw 'The running kernel is not bound to the selected character.'
 }
 if ($custom) { $env:CL_COMPANION_NAME = $health.cl.character.name }

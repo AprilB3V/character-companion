@@ -28,6 +28,10 @@ export async function writeState(statePath, state) {
     }
 }
 
+function namedJingjingEntry(characterId, worldId, saveId) {
+    if (characterId === 'jingjing' && saveId && (worldId === 'desktop' || worldId === 'probably-stolen')) return worldId;
+}
+
 /**
  * @param {object} deps
  * @param {() => Promise<{characters: object[], worlds: object[]}>} deps.catalog
@@ -44,60 +48,77 @@ export function createSession(deps) {
     // The ports of the last launcher start; before any, the defaults (a companion started by the old direct path).
     const currentPorts = state => state.ports ?? deps.defaultPorts ?? DEFAULT_PORTS;
 
-    async function resolvePair(characterId, worldId) {
+    async function resolvePair(characterId, worldId, saveId) {
         const { characters, worlds } = await deps.catalog();
-        const character = characters.find(item => item.id === characterId);
+        let character = characters.find(item => item.id === characterId);
         const world = worlds.find(item => item.id === worldId);
         if (!character) return { error: '找不到这个角色。' };
         if (!world) return { error: '找不到这个世界。' };
         if (!character.available) return { error: `${character.name} 的角色包还不能运行。` };
         if (character.editable && world.kind !== 'desktop') return { error: '自建角色目前可以进入桌面闲聊。' };
         if (!worldAllows(world, character.id)) return { error: `${character.name} 不能进入「${world.name}」。` };
-        return { character, world };
+        const entry = namedJingjingEntry(characterId, worldId, saveId);
+        if (saveId != null && ((world.kind !== 'desktop' && !entry) || !character.saves?.some(save => save.id === saveId))) {
+            return { error: '找不到这个角色在所选世界的指定人生存档。' };
+        }
+        if (character.id === 'jingjing' && (world.kind === 'desktop' || entry)) {
+            character = { ...character, ...await deps.desktopJingjing() };
+        }
+        return { character, world, entry };
     }
 
-    function matchesBinding(running, characterId, version) {
+    function matchesBinding(running, characterId, version, saveId, worldId) {
         if (!running || running.cl === false) return false;
-        if (running.binding) return running.binding.characterId === characterId && running.binding.version === version;
+        if (running.binding) return running.binding.characterId === characterId && running.binding.version === version
+            && (running.binding.saveId ?? null) === (saveId ?? null)
+            && (running.binding.entry ?? null) === (namedJingjingEntry(characterId, worldId, saveId) ?? null);
         // Relays from before the character library always ran Jingjing.
-        return characterId === 'jingjing' && (!running.templateId || running.templateId === 'jingjing');
+        return characterId === 'jingjing' && version === undefined && saveId == null && (!running.templateId || running.templateId === 'jingjing');
     }
 
     async function status() {
         const state = await readState(deps.statePath);
         const running = await deps.running(currentPorts(state));
         // A companion started outside the launcher has no known world.
-        const active = state.active && matchesBinding(running, state.active.characterId, state.active.characterVersion) ? state.active : null;
+        const active = state.active && matchesBinding(running, state.active.characterId, state.active.characterVersion, state.active.saveId, state.active.worldId) ? state.active : null;
         return { last: state.last, active, running: Boolean(running), ports: running ? currentPorts(state) : null, settings: state.settings };
     }
 
     /** Save one world setting; it applies the next time that world is entered. */
-    async function setSetting(worldId, settingId, value) {
-        const { worlds } = await deps.catalog();
+    async function setSetting(worldId, settingId, value, saveId = null) {
+        const { worlds, characters } = await deps.catalog();
         const world = worlds.find(item => item.id === worldId);
         const setting = world?.settings?.find(item => item.id === settingId);
         if (!setting) return { ok: false, message: '找不到这个设置。' };
         if (typeof value !== 'boolean') return { ok: false, message: '设置值无效。' };
         const state = await readState(deps.statePath);
-        const values = { ...settingValues(world, state.settings[worldId]), [settingId]: value };
-        await writeState(deps.statePath, { ...state, settings: { ...state.settings, [worldId]: values } });
+        const liveTrade = worldId === 'probably-stolen' && settingId === 'game-actions';
+        if (saveId && (!liveTrade || !characters.find(c => c.id === 'jingjing')?.saves?.some(s => s.id === saveId))) {
+            return { ok: false, message: '找不到可授权的人生。' };
+        }
+        const key = saveId ? worldId + '/' + saveId : worldId;
+        const values = { ...settingValues(world, state.settings[key]), [settingId]: value };
+        const active = liveTrade && state.active?.worldId === worldId && (state.active.saveId ?? null) === saveId
+            ? { ...state.active, settings: values } : state.active;
+        await writeState(deps.statePath, { ...state, active, settings: { ...state.settings, [key]: values } });
+        if (liveTrade) return { ok: true, message: value ? '已允许该存档自动交易。' : '该存档的自动交易已关闭。' };
         const running = state.active?.worldId === worldId && await deps.running(currentPorts(state));
         return { ok: true, message: running ? `已保存。「${world.name}」正在运行，点「回到」或「进入世界」会重启浮窗让设置生效。` : '已保存，下次进入这个世界时生效。' };
     }
 
-    async function enter(characterId, worldId) {
-        const pair = await resolvePair(characterId, worldId);
+    async function enter(characterId, worldId, saveId) {
+        const pair = await resolvePair(characterId, worldId, saveId);
         if (pair.error) return { ok: false, message: pair.error };
         const { checks, canEnter } = await checkWorld(pair.world, deps.checkContext);
         if (!canEnter) return { ok: false, message: '还有必需项没准备好。', checks };
         const state = await readState(deps.statePath);
         const running = await deps.running(currentPorts(state));
-        const values = settingValues(pair.world, state.settings[worldId]);
-        const version = pair.character.editable ? pair.character.version : undefined;
-        const sameKernel = matchesBinding(running, characterId, version)
+        const values = settingValues(pair.world, state.settings[pair.entry === 'probably-stolen' ? worldId + '/' + saveId : worldId]);
+        const version = pair.character.packDir ? pair.character.version : undefined;
+        const sameKernel = matchesBinding(running, characterId, version, saveId, worldId)
             && (!running.binding || running.binding.templateId === pair.character.kernelCharacterId);
         const sameWorld = sameKernel && state.active?.characterId === characterId && state.active?.worldId === worldId
-            && state.active.characterVersion === version;
+            && state.active.characterVersion === version && (state.active.saveId ?? null) === (saveId ?? null);
         // Re-entering the running world with changed settings restarts the window and relay to apply them.
         const sameSettings = JSON.stringify(state.active?.settings ?? settingValues(pair.world)) === JSON.stringify(values);
         if (sameWorld && sameSettings) return { ok: true, message: `已经在「${pair.world.name}」里了。`, alreadyRunning: true };
@@ -111,9 +132,10 @@ export function createSession(deps) {
             ports = await deps.pickPorts();
             if (!ports) return { ok: false, message: '找不到空闲端口（8787–8890 都被占用），请先关掉一些本机服务。' };
         }
-        const env = { ...expandEnv(pair.world.env, { installDir: deps.installDir }), ...settingsEnv(pair.world, values) };
-        const started = await deps.start(env, ports, pair.character);
-        const pairRef = { characterId, worldId };
+        const env = expandEnv(pair.world.env, { installDir: deps.installDir });
+        if (pair.entry !== 'probably-stolen') Object.assign(env, settingsEnv(pair.world, values));
+        const started = await deps.start(env, ports, pair.character, saveId, pair.entry);
+        const pairRef = { characterId, worldId, ...(saveId && { saveId }) };
         // Remember the choice even on failure, so "continue" retries the same pair.
         await writeState(deps.statePath, { ...state, last: pairRef, active: started.ok ? { ...pairRef, ...(version === undefined ? {} : { characterVersion: version }), since: now(), settings: values } : null,
             ports: started.ok ? ports : state.ports });

@@ -1,12 +1,16 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
-import { extname, join, relative, sep, isAbsolute } from 'node:path';
+import { dirname, extname, join, relative, sep, isAbsolute } from 'node:path';
 import { loadDesktopCharacter } from './desktop-character.mjs';
 import { ConversationStore } from './history-store.mjs';
 import { getModelStatus } from './model-status.mjs';
+import { createTradeRuntime, receiptAction, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs';
 
 async function packPortrait(pack) {
+    if (pack.manifest.id === 'jingjing') {
+        return { mime: 'image/png', bytes: await readFile(new URL('./assets/jingjing/neutral_closed.png', import.meta.url)) };
+    }
     if (!pack.files.portrait) return null;
     const root = await realpath(pack.dir);
     const file = await realpath(pack.files.portrait);
@@ -25,7 +29,7 @@ function send(res, code, payload, type = 'application/json; charset=utf-8') {
     res.end(typeof payload === 'string' || Buffer.isBuffer(payload) ? payload : JSON.stringify(payload));
 }
 
-async function readMessage(req) {
+async function readBody(req) {
     const chunks = [];
     let bytes = 0;
     for await (const chunk of req) {
@@ -35,36 +39,72 @@ async function readMessage(req) {
     }
     let body;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new Error('请求格式不正确。'); }
-    const text = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!text || text.length > 4000) throw new Error('请输入 1 到 4000 字的消息。');
-    return text;
+    if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('请求格式不正确。');
+    return body;
 }
 
 export async function startDesktopRelay() {
-    const { pack, binding, bindingKey, dataDir, relayToken } = await loadDesktopCharacter();
+    const { pack, binding, bindingKey, dataDir, home, relayToken, readerToken } = await loadDesktopCharacter();
     const model = getModelStatus();
-    const store = new ConversationStore(model.mode === 'demo' ? ':memory:' : join(dataDir, 'conversations.sqlite'));
+    const shop = binding.entry === 'probably-stolen';
+    const store = new ConversationStore(model.mode === 'demo' ? ':memory:' : join(dataDir, shop ? 'shop-conversations.sqlite' : 'conversations.sqlite'));
+    let game;
+    if (shop) {
+        if (!readerToken) throw new Error('Missing named game reader binding.');
+        const { createNamedLifeGame } = await import('./named-life-game.mjs');
+        game = await createNamedLifeGame({ home, saveId: binding.saveId,
+            statePath: process.env.JINGJING_GAME_STATE_PATH });
+    }
     const portrait = await packPortrait(pack);
     const replacements = {
         __CHARACTER_NAME__: pack.template.profile.name.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
         __BINDING__: bindingKey,
+        __ENTRY__: binding.entry ?? '',
+        __ENTRY_NAME__: shop ? '深空当铺' : '桌面闲聊',
         __PORTRAIT__: portrait ? '<img class="portrait" src="/portrait" alt="">' : '',
     };
     const page = (await readFile(new URL('./desktop-overlay.html', import.meta.url), 'utf8'))
-        .replace(/__(?:CHARACTER_NAME|BINDING|PORTRAIT)__/g, token => replacements[token]);
+        .replace(/__(?:CHARACTER_NAME|BINDING|PORTRAIT|ENTRY|ENTRY_NAME)__/g, token => replacements[token]);
     const upstream = new URL(process.env.CL_URL ?? 'http://127.0.0.1:8787');
     const port = Number(process.env.PORT ?? 8790);
     let instance = null;
+    const journal = game ? new TradeJournal(join(dataDir, 'trade-actions.sqlite')) : null;
+    async function tradeAccess() {
+        const { scene, state, receipts } = await game.observe();
+        const realModel = model.mode === 'model';
+        let principal = null;
+        if (scene.bound && realModel) {
+            const identity = await request('/v1/identity/me');
+            if (identity.entry === binding.entry && identity.saveId === binding.saveId && identity.templateId === binding.templateId) {
+                principal = identity.tradePrincipal;
+            }
+        }
+        if (principal) {
+            for (const receipt of receipts) {
+                if (receipt.commandId) receiptAction(receipt, journal, principal);
+            }
+        }
+        const enabled = tradePermission(binding.saveId);
+        const mode = tradingMode({ enabled, connected: scene.ready, bound: scene.bound, model: realModel, supported: tradeSupported(state) });
+        return { scene, state, receipts, mode: enabled && scene.bound && realModel && !principal ? 'off' : mode,
+            model: realModel, principal, allowed: Boolean(principal && enabled && scene.bound && realModel) };
+    }
+    const trader = game && createTradeRuntime({
+        directory: dirname(process.env.JINGJING_GAME_STATE_PATH ?? join(home, 'probably-stolen', 'state.json')),
+        journal, access: tradeAccess, mayPublish: () => tradePermission(binding.saveId),
+        model: { model: model.model, apiKey: process.env.DEEPSEEK_API_KEY,
+            baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com' },
+    });
 
-    async function request(path, body, requestId) {
-        const headers = { Authorization: 'Bearer ' + relayToken, 'Content-Type': 'application/json' };
+    async function request(path, body, requestId, token = relayToken) {
+        const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
         if (requestId) headers['X-Request-ID'] = requestId;
         const response = await fetch(new URL(path, upstream), {
             method: body === undefined ? 'GET' : 'POST', headers,
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
             signal: AbortSignal.timeout(path === '/v1/messages' ? 150000 : 5000),
         });
-        if (!response.ok) throw new Error(`CL HTTP ${response.status}`);
+        if (!response.ok) throw Object.assign(new Error(`CL HTTP ${response.status}`), { status: response.status });
         return await response.json();
     }
 
@@ -72,13 +112,13 @@ export async function startDesktopRelay() {
         try {
             instance ??= (async () => {
                 const me = await request('/v1/identity/me');
-                return me.instanceId ?? (await request('/v1/sessions', {})).instanceId;
+                return { id: me.instanceId ?? (await request('/v1/sessions', {})).instanceId, entry: me.entry };
             })();
-            const instanceId = await instance;
+            const { id: instanceId, entry } = await instance;
             const state = await request('/v1/characters/' + encodeURIComponent(instanceId) + '/state');
             if (state.character.id !== binding.templateId) throw new Error('Kernel character changed.');
             return { connected: true, character: state.character,
-                ...(showMemory ? { instanceId, memories: state.memories } : {}) };
+                ...(showMemory ? { instanceId, memories: state.memories, namedLife: Boolean(binding.entry && entry === binding.entry) } : {}) };
         } catch {
             instance = null;
             return { connected: false };
@@ -87,20 +127,51 @@ export async function startDesktopRelay() {
 
     async function chat(req, res) {
         if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: '需要 JSON 消息。' });
-        let text;
-        try { text = await readMessage(req); } catch (error) { return send(res, 400, { error: error.message }); }
+        let body;
+        try { body = await readBody(req); } catch (error) { return send(res, 400, { error: error.message }); }
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text || text.length > 4000) return send(res, 400, { error: '请输入 1 到 4000 字的消息。' });
+        const shareAs = body.shareAs;
+        if (shareAs !== undefined && (!binding.entry || shareAs !== (shop ? 'promise' : 'marker') || !(await status(true)).namedLife)) {
+            return send(res, 400, { error: '当前入口无法登记这种跨入口记录。' });
+        }
         const id = randomUUID();
         const record = { id, userText: text, assistantText: '', status: 'pending', createdAt: Date.now(), source: 'relay' };
         store.save(record);
         try {
-            const result = await request('/v1/messages', { text }, id);
+            if (game) {
+                const { scene, mode, receipts } = await tradeAccess();
+                const projection = scene.ready && scene.bound && scene.runId
+                    ? { runId: scene.runId, capturedAt: scene.capturedAt, cash: scene.cash, mode, receipts: receipts.slice(-12) }
+                    : { runId: null, capturedAt: null, cash: null, mode };
+                await request('/v1/companion/scene', projection, undefined, readerToken);
+            }
+            const result = await request('/v1/messages', { text, ...(shareAs && { shareAs }) }, id);
             if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Missing reply.');
             store.save({ ...record, assistantText: result.reply, status: 'complete' });
-            return send(res, 200, { reply: result.reply, state: result.state });
+            return send(res, 200, { reply: result.reply, state: result.state, replySource: result.replySource,
+                ...(binding.entry && { sources: result.sources, sharedItem: result.sharedItem }) });
         } catch {
             store.save({ ...record, status: 'error' });
             return send(res, 502, { error: '这条消息没有收到回复。请检查模型连接后重试。' });
         }
+    }
+
+    async function lifeAction(path, req, res) {
+        if (path === '/api/life' && req.method === 'GET') {
+            const { items } = await request('/v1/companion/items');
+            return send(res, 200, { items, ...(game && { game: await game.inspect() }) });
+        }
+        if (!game || req.method !== 'POST' || !['/api/life/bind', '/api/life/receipt'].includes(path)) return send(res, 404, { error: '没有此接口。' });
+        if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: '需要 JSON 消息。' });
+        let body;
+        try { body = await readBody(req); } catch (error) { return send(res, 400, { error: error.message }); }
+        if (path === '/api/life/bind') return send(res, 200, { game: await game.bind(body.runId) });
+        if (typeof body.eventId !== 'string' || !body.eventId || body.eventId.length > 160) return send(res, 400, { error: '请选择游戏确认的成交。' });
+        const receipt = await game.receipt(body.eventId);
+        const { item } = await request('/v1/companion/receipt', receipt, undefined, readerToken);
+        const shared = await request('/v1/companion/share', { id: item.id });
+        return send(res, 200, { item: shared.item });
     }
 
     const server = createServer(async (req, res) => {
@@ -110,9 +181,11 @@ export async function startDesktopRelay() {
         const url = new URL(req.url, 'http://' + host);
         const supplied = req.headers['x-companion-binding'];
         const bound = supplied === bindingKey;
-        const needsBinding = url.pathname === '/history' || url.pathname === '/api/chat';
+        const lifeRoute = url.pathname === '/api/life' || url.pathname.startsWith('/api/life/');
+        const needsBinding = url.pathname === '/history' || url.pathname === '/api/chat' || lifeRoute;
         if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { error: '当前角色已切换，请重新打开浮窗。' });
         try {
+            if (lifeRoute && binding.entry && (await status(true)).namedLife) return await lifeAction(url.pathname, req, res);
             if (req.method === 'GET') {
                 if (url.pathname === '/overlay' || url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
                 if (url.pathname === '/portrait' && portrait) return send(res, 200, portrait.bytes, portrait.mime);
@@ -124,10 +197,15 @@ export async function startDesktopRelay() {
             }
             if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
             return send(res, 404, { error: '没有此接口。' });
-        } catch {
+        } catch (error) {
+            if (lifeRoute && [400, 403, 404, 409, 422].includes(error.status)) {
+                return send(res, error.status, { error: error.message.startsWith('CL HTTP') ? '当前人生不能使用这条记录。' : error.message });
+            }
             return send(res, 500, { error: '本地服务暂时不可用。' });
         }
     });
     server.listen(port, '127.0.0.1', () => console.log(`Desktop overlay ready at http://127.0.0.1:${port}/overlay`));
-    server.on('close', () => store.close());
+    const poll = trader && setInterval(() => { void trader.poll().catch(error => console.error('Trade poll:', error.message)); }, 2000);
+    poll?.unref?.();
+    server.on('close', () => { clearInterval(poll); journal?.close(); store.close(); });
 }

@@ -1,7 +1,10 @@
 import { createHmac } from 'node:crypto';
-import { mkdir, realpath } from 'node:fs/promises';
-import { basename, join, relative, resolve } from 'node:path';
-import { loadCharacterCore } from './launcher/character-core.mjs';
+import { realpath } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
+import { loadSave } from './launcher/instance-saves.mjs';
+import { seedDescription } from './launcher/personality-points.mjs';
+import { inspectNamedLifeOwner } from './named-life-owner.mjs';
 
 export async function loadDesktopCharacter() {
     const id = process.env.CL_COMPANION_CHARACTER_ID;
@@ -12,28 +15,39 @@ export async function loadDesktopCharacter() {
     }
     const core = await loadCharacterCore();
     const pack = core.loadCharacterPack(packDir);
-    if (pack.manifest.id !== id || basename(pack.dir) !== id || id === 'jingjing'
-        || pack.template.id !== process.env.CL_COMPANION_TEMPLATE_ID) {
+    if (pack.manifest.id !== id || basename(pack.dir) !== id || pack.template.id !== process.env.CL_COMPANION_TEMPLATE_ID
+        || (id === 'jingjing' && await realpath(pack.dir) !== await realpath(jingjingPackDirectory()))) {
         throw new Error('The selected character does not match its pack.');
     }
     const home = resolve(process.env.CHARACTER_COMPANION_HOME
         || join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'CharacterCompanion'));
-    const dataDir = join(home, 'data', 'characters', id);
-    await mkdir(dataDir, { recursive: true });
-    if (relative(await realpath(home), await realpath(dataDir)) !== join('data', 'characters', id)) {
-        throw new Error('The character data directory points outside its assigned location.');
+    const { dir: dataDir, save } = await loadSave(home, id, process.env.CL_COMPANION_SAVE_ID);
+    const entry = process.env.CL_COMPANION_ENTRY;
+    if (entry && (!['desktop', 'probably-stolen'].includes(entry) || id !== 'jingjing' || !save)) {
+        throw new Error('这个入口需要内置鲸鲸的命名人生。');
     }
-    const binding = { characterId: id, templateId: pack.template.id, version: pack.template.version };
-    const bindingKey = [id, pack.template.id, pack.template.version, pack.template.contentHash].join('/');
+    const binding = { characterId: id, templateId: pack.template.id, version: pack.template.version, ...(save && { saveId: save.id }), ...(entry && { entry }) };
+    const bindingKey = [id, pack.template.id, pack.template.version, pack.template.contentHash, ...(save ? [save.id] : []), ...(entry ? [entry] : [])].join('/');
     // A relay left on an old port can never send one character's words into another character's kernel.
     const relayToken = createHmac('sha256', token).update('desktop-relay/' + bindingKey).digest('hex');
-    return { core, pack, binding, bindingKey, dataDir, relayToken };
+    const readerToken = entry === 'probably-stolen' ? createHmac('sha256', token).update('shop-reader/' + bindingKey).digest('hex') : null;
+    return { core, pack, binding, bindingKey, home, dataDir, relayToken, readerToken, seed: save?.seed };
 }
 
-function prepareDatabase(core, dbPath, template) {
+function prepareDatabase(core, dbPath, template, binding) {
     const database = new core.CharacterDatabase(dbPath);
     try {
         const persistence = new core.CharacterPersistence(database);
+        if (binding?.characterId === 'jingjing' && binding.saveId) {
+            const owners = persistence.listInstances();
+            if (binding.entry === 'probably-stolen' && (owners.length > 1 || owners.some(row => row.playerId !== 'sillytavern:desktop-player/' + binding.saveId || row.worldId !== 'desktop'))) {
+                throw new Error('人生的旧档归属与所选人生不符。');
+            }
+            if (!binding.entry && owners.some(row => {
+                const level = persistence.latestSnapshot(row.id)?.state ?? persistence.loadState(row.id);
+                return level?.runtime?.extensions?.['companion.named-life.v1'];
+            })) throw new Error('此人生已启用两个入口，请从启动菜单选择人生和世界。');
+        }
         const invalid = persistence.listInstances().some(instance => instance.templateId !== template.id
             || instance.templateVersion > template.version
             || (instance.templateVersion === template.version && instance.templateHash !== template.contentHash));
@@ -48,7 +62,7 @@ function prepareDatabase(core, dbPath, template) {
 }
 
 function demoProvider(pack, model) {
-    const reply = pack.manifest.voice.proactive.idle_check_in[0];
+    const reply = pack.manifest.voice.proactive.idle_check_in[0] ?? '已收到。';
     return {
         name: 'demo',
         model,
@@ -60,10 +74,14 @@ function demoProvider(pack, model) {
 }
 
 export async function startDesktopKernel(modelStatus) {
-    const { core, pack, dataDir, relayToken } = await loadDesktopCharacter();
+    const { core, pack, dataDir, relayToken, readerToken, seed, binding } = await loadDesktopCharacter();
     const demo = modelStatus.mode === 'demo';
+    const guard = binding.characterId === 'jingjing' && binding.saveId ? inspectNamedLifeOwner(dataDir, binding) : null;
+    if (guard?.enrolled && (demo || !binding.entry)) {
+        throw new Error('此人生已有权威存档，请从正常启动菜单进入持久模式。');
+    }
     const dbPath = demo ? ':memory:' : join(dataDir, 'characterlife.db');
-    if (!demo) prepareDatabase(core, dbPath, pack.template);
+    if (!demo) prepareDatabase(core, dbPath, pack.template, binding);
     const provider = demo ? demoProvider(pack, modelStatus.model) : new core.DeepSeekProvider({
         apiKey: process.env.DEEPSEEK_API_KEY,
         baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || undefined,
@@ -71,12 +89,33 @@ export async function startDesktopKernel(modelStatus) {
     });
     const runtime = core.assembleRuntime({
         dbPath, template: pack.template, worldId: 'desktop', provider,
+        ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
         modelSettingsPath: null, thinkProvider: null, webSearch: null, social: false, conduct: false,
     });
-    const platformUserId = 'desktop-player';
-    const api = core.createApiServer({
+    const platformUserId = binding.saveId ? 'desktop-player/' + binding.saveId : 'desktop-player';
+    let api;
+    const owners = binding.characterId === 'jingjing' && binding.saveId ? runtime.persistence.listInstances() : [];
+    const enrolled = owners.some(row => {
+        const level = runtime.persistence.latestSnapshot(row.id)?.state ?? runtime.persistence.loadState(row.id);
+        return level?.runtime?.extensions?.['companion.named-life.v1'];
+    });
+    if (enrolled && !binding.entry) {
+        await runtime.close();
+        throw new Error('请从启动菜单选择此人生的世界。');
+    }
+    // Legacy named desktop lives retain their original service until the player chooses the shop.
+    if (binding.entry && (binding.entry === 'probably-stolen' || guard?.enrolled || enrolled || !owners.length)) {
+        try {
+            const { createNamedLifeHost } = await import('./named-life-host.mjs');
+            api = createNamedLifeHost({ core, runtime, pack, binding, relayToken, readerToken, guard: demo ? null : guard, seedText: seed ? seedDescription(seed) : '',
+                port: Number(process.env.CHARACTERLIFE_PORT ?? 8787) });
+        } catch (error) {
+            await runtime.close();
+            throw error;
+        }
+    } else api = core.createApiServer({
         runtime, host: '127.0.0.1', port: Number(process.env.CHARACTERLIFE_PORT ?? 8787),
         credentials: [{ token: relayToken, platformUserId }, { token: process.env.CHARACTERLIFE_API_TOKEN, platformUserId }],
         modelId: core.packModelId(pack.manifest),
