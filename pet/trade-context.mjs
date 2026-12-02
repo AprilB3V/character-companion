@@ -165,14 +165,19 @@ export class TradeJournal {
 }
 
 export function createTradeRuntime({ directory, journal, access, model, log, decide, decisionMode, settleMs, mayPublish }) {
-    const channel = new GameCommandChannel({ dir: directory, mayPublish });
     const owners = new Map();
     let decidingOwner = null;
-    const check = async command => {
-        const live = await access();
-        return live.allowed && live.principal && live.principal === decidingOwner
+    const check = async (command, publishing = false) => {
+        const live = await access({ publishing });
+        const reservation = owners.get(command.commandId);
+        return live.allowed && live.principal && live.principal === (reservation?.principal ?? decidingOwner)
+            && (reservation?.sessionId ?? command.sessionId) === (live.state?.sessionId ?? null)
             && command.runId === live.state?.saveSlot + ':' + live.state?.runId;
     };
+    const channel = new GameCommandChannel({ dir: directory, mayPublish: async command => {
+        try { return await check(command, true) && (mayPublish?.() ?? true); }
+        catch { return false; }
+    } });
     const trader = new AutoTrader({
         channel: { async send(command) {
             if (!await check(command)) return { id: command.commandId, ok: false, reason: 'permission_changed' };
@@ -183,11 +188,11 @@ export function createTradeRuntime({ directory, journal, access, model, log, dec
             if (entry.status === 'pending' && !entry.reason) {
                 if (!await check(entry)) throw new Error('Trade permission changed');
                 journal.save(decidingOwner, entry);
-                owners.set(entry.commandId, decidingOwner);
+                owners.set(entry.commandId, { principal: decidingOwner, sessionId: entry.sessionId });
             } else {
                 const owner = owners.get(entry.commandId);
                 if (owner) {
-                    journal.save(owner, entry);
+                    journal.save(owner.principal, entry);
                     owners.delete(entry.commandId);
                 }
             }

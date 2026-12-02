@@ -18,6 +18,38 @@ function useRegistry(path, operation) {
     }
 }
 
+function openRegistry(path) {
+    useRegistry(path, db => db.exec(`CREATE TABLE IF NOT EXISTS runs (
+        runId TEXT PRIMARY KEY, saveId TEXT NOT NULL UNIQUE, readerSession TEXT NOT NULL,
+        readerSeq INTEGER NOT NULL, boundAt INTEGER NOT NULL
+    )`));
+    return path;
+}
+
+function verifiedRun(state, now) {
+    return state?.ready && Number.isSafeInteger(state.saveSlot) && state.saveSlot >= 0
+        && typeof state.runId === 'string' && READER_ID.test(state.runId) && state.runId !== 'slot-' + state.saveSlot
+        && typeof state.readerSession === 'string' && READER_ID.test(state.readerSession) && state.capturedAt <= now;
+}
+
+export async function originalGameAccess(home, state, principal, mayClaim) {
+    if (!principal || !verifiedRun(state, Date.now())) return { readable: false, bound: false };
+    const { dir } = await loadSave(home, 'jingjing', null);
+    const registry = openRegistry(join(dir, 'named-game.sqlite'));
+    const runId = state.saveSlot + ':' + state.runId;
+    // Original lives can visit multiple runs. Named save IDs cannot contain a colon.
+    const owner = 'original:' + principal + ':' + runId;
+    return useRegistry(registry, db => {
+        if (mayClaim()) {
+            db.prepare('INSERT OR IGNORE INTO runs VALUES (?, ?, ?, ?, ?)').run(runId, owner,
+                state.readerSession, state.readerSeq, Date.now());
+        }
+        const row = db.prepare('SELECT saveId FROM runs WHERE runId = ?').get(runId);
+        const bound = row?.saveId === owner;
+        return { bound, readable: !row || bound };
+    });
+}
+
 function findTrades(state, owner) {
     const trades = new Map();
     for (const entry of state.events) {
@@ -43,17 +75,12 @@ export async function createNamedLifeGame({ home, saveId, statePath = process.en
     ?? join(home, 'probably-stolen', 'state.json'), now = Date.now }) {
     if (!saveId) throw conflict('请先选择鲸鲸的一段命名人生。');
     const { dir } = await loadSave(home, 'jingjing', saveId);
-    const registry = resolve(dir, '..', '..', 'named-game.sqlite');
-    useRegistry(registry, db => db.exec(`CREATE TABLE IF NOT EXISTS runs (
-        runId TEXT PRIMARY KEY, saveId TEXT NOT NULL UNIQUE, readerSession TEXT NOT NULL,
-        readerSeq INTEGER NOT NULL, boundAt INTEGER NOT NULL
-    )`));
+    const registry = openRegistry(resolve(dir, '..', '..', 'named-game.sqlite'));
 
     async function current() {
         try {
             const state = await readGameSnapshot(statePath, now());
-            if (!state.ready || !READER_ID.test(state.runId) || !state.readerSession || !READER_ID.test(state.readerSession)
-                || state.saveSlot < 0 || state.runId === 'slot-' + state.saveSlot || state.capturedAt > now()) return null;
+            if (!verifiedRun(state, now())) return null;
             return { state, runId: state.saveSlot + ':' + state.runId };
         } catch {
             return null;

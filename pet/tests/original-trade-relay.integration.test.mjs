@@ -8,11 +8,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { loadCharacterCore } from '../launcher/character-core.mjs';
 
 const QUESTION = '刚才是谁买了台灯？';
 const FALSE_REPLY = '是我买的台灯，因为看到了底牌。';
 const CHECKED = '其他操作者买入了台灯，成交价 120。';
-const OWNER = { platform: 'sillytavern', platformUserId: 'shopkeeper', instanceId: 'inst-shop', boundAt: '2026-01-01' };
+const OWNER = { platform: 'sillytavern', platformUserId: 'jingjing-video', instanceId: 'inst-shop', boundAt: '2026-01-01' };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('original relay checks all public chat formats and both overlay reply paths before publishing attribution', { timeout: 25000 }, async () => {
@@ -21,6 +22,8 @@ test('original relay checks all public chat formats and both overlay reply paths
     const database = new DatabaseSync(dbPath);
     database.exec('CREATE TABLE platform_identities(platform TEXT,platform_user_id TEXT,instance_id TEXT,created_at TEXT)');
     database.prepare('INSERT INTO platform_identities VALUES (?,?,?,?)').run(OWNER.platform, OWNER.platformUserId, OWNER.instanceId, OWNER.boundAt);
+    const { inspectSaveFileId } = await loadCharacterCore();
+    const authority = { fileId: inspectSaveFileId(dbPath), worldId: 'world_jingjing_video', templateId: 'jingjing' };
     const statePath = join(directory, 'state.json');
     const state = { schemaVersion: 1, source: 'probably-stolen', ready: true, tradeProtocol: 2, sessionId: 'reader',
         saveSlot: 1, runId: 'run-A', cash: 380, eventSequence: 1, items: [], events: [
@@ -39,7 +42,10 @@ test('original relay checks all public chat formats and both overlay reply paths
             res.writeHead(status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(body));
         };
-        if (req.url === '/v1/identity/me') return json(200, OWNER);
+        if (req.url === '/v1/identity/me') {
+            const row = database.prepare('SELECT instance_id FROM platform_identities').get();
+            return json(200, { ...OWNER, saveAuthority: row.instance_id === OWNER.instanceId ? authority : null });
+        }
         if (req.url === '/v1/world/events') {
             projections.push(...input.events.filter(event => event.eventId.startsWith('ps-trader:')));
             return json(200, { accepted: input.events.map(event => event.eventId) });
@@ -105,7 +111,7 @@ test('original relay checks all public chat formats and both overlay reply paths
     const relay = spawn(process.execPath, ['--import', pathToFileURL(hookPath).href, fileURLToPath(new URL('../jingjing-relay.mjs', import.meta.url))], {
         windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, PORT: String(port), CL_URL: 'http://127.0.0.1:' + upstream.address().port, CHARACTERLIFE_API_TOKEN: 'owner',
-            JINGJING_GAME_STATE_PATH: statePath, JINGJING_DATA_DIR: directory, FRONTEND_HISTORY_DIR: join(directory, 'empty'),
+            CHARACTER_COMPANION_HOME: directory, JINGJING_GAME_STATE_PATH: statePath, JINGJING_DATA_DIR: directory, FRONTEND_HISTORY_DIR: join(directory, 'empty'),
             JINGJING_PROACTIVE: '0', JINGJING_WORLD_TOKEN: 'world', CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_THINKING: '1',
             CL_TRADE_SETTINGS_PATH: settingsPath, JINGJING_ALLOW_MOCK: '0', DEEPSEEK_API_KEY: 'isolated-test',
             DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + upstream.address().port, JINGJING_GAME_ACTIONS: '0' },

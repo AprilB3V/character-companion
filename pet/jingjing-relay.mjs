@@ -10,10 +10,12 @@ import { existsSync, writeFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { DatabaseSync } from 'node:sqlite'
+import { loadCharacterCore } from './launcher/character-core.mjs'
+import { jingjingTemplate } from '../vendor/CharacterLife-VideoCohost/examples/characters/jingjing.ts'
+import { originalGameAccess } from './named-life-game.mjs'
 import { ConversationStore } from './history-store.mjs'
 import { randomUUID } from 'node:crypto'
-import { GameWorldBridge, DEFAULT_GAME_STATE_PATH, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
+import { GameWorldBridge, readGameSnapshot, DEFAULT_GAME_STATE_PATH, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
 import { ACTIONS as GAME_ACTION_NAMES, REASON_LABELS } from './game-actions.mjs'
 import { actionSentence, capabilityText, createTradeRuntime, ownerKey, receiptAction, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs'
 import { checkedTradeReply, checkedCapability, isCapabilityQuestion, isTradeHistory, selectActions } from './trade-reply.mjs'
@@ -28,6 +30,9 @@ import { AsrCorrector, DEFAULT_GLOSSARY, glossaryHints, knowledgeHints, loadCorp
 import { getModelStatus } from './model-status.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const { saveFileIdFromStat } = await loadCharacterCore()
+const companionHome = resolve(process.env.CHARACTER_COMPANION_HOME
+    || join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'CharacterCompanion'))
 const PORT = Number(process.env.PORT ?? 8790)
 const UPSTREAM = new URL(process.env.CL_URL ?? 'http://127.0.0.1:8787')
 const agent = UPSTREAM.protocol === 'https:' ? https : http
@@ -65,12 +70,18 @@ const gameBridge = new GameWorldBridge({
     statePath: process.env.JINGJING_GAME_STATE_PATH ?? DEFAULT_GAME_STATE_PATHS,
     send: async events => {
         if (!WORLD_TOKEN) throw new Error('Missing world credential')
-        const identity = await clIdentity()
-        if (!identity.instanceId) throw new Error('Missing CL identity')
+        const identity = await originalIdentity()
+        const state = gameBridge.snapshot()
+        if (!state && events.some(event => !event.facts.some(fact => fact.key === 'ready' && fact.value === false))) {
+            throw new Error('Reader expired')
+        }
+        if (!identity || (state && !(await originalGameAccess(companionHome, state, identity.principal, () => false)).readable)) {
+            throw new Error('Unverified game owner')
+        }
         for (let offset = 0; offset < events.length; offset += 10) {
             const batch = events.slice(offset, offset + 10)
             const result = await clRequest('/v1/world/events', {
-                method: 'POST', headers: { Authorization: `Bearer ${WORLD_TOKEN}` },
+                method: 'POST', headers: { Authorization: `Bearer ${WORLD_TOKEN}`, 'x-characterlife-save-file-id': identity.fileId },
                 body: JSON.stringify({ worldId: 'world_jingjing_video',
                     events: batch.map(event => ({ ...event, instanceId: identity.instanceId })) }),
                 signal: AbortSignal.timeout(5000),
@@ -124,36 +135,41 @@ function refreshGame() {
     readingGame ??= gameBridge.poll().finally(() => { readingGame = null })
     return readingGame
 }
-async function tradeAccess() {
-    let principal = null
-    let instanceId = null
-    let identity = null
+async function originalIdentity() {
+    const me = await clRequest('/v1/identity/me')
+    if (me.platform !== 'sillytavern' || me.platformUserId !== 'jingjing-video' || !me.instanceId || !me.boundAt
+        || me.saveAuthority?.worldId !== 'world_jingjing_video' || me.saveAuthority.templateId !== jingjingTemplate.id) return null
+    const db = resolve(process.env.CHARACTERLIFE_VIDEO_DB)
+    const info = statSync(db, { bigint: true })
+    const fileId = saveFileIdFromStat(info)
+    if (!fileId || me.saveAuthority.fileId !== fileId) return null
+    const principal = ownerKey('original', db, String(info.dev), String(info.ino), String(info.birthtimeNs),
+        me.platform, me.platformUserId, me.boundAt, me.instanceId)
+    return { principal, fileId, instanceId: me.instanceId, identity: me.platformUserId }
+}
+
+async function tradeAccess({ publishing = false, observeOnly = false } = {}) {
+    let owner = null
+    let bound = false
+    let state = gameBridge.snapshot()
     try {
-        const me = await clIdentity()
-        identity = me.platformUserId
-        instanceId = me.instanceId
-        const db = resolve(process.env.CHARACTERLIFE_VIDEO_DB)
-        const info = statSync(db, { bigint: true })
-        let verified = false
-        let ownerDb
-        try {
-            ownerDb = new DatabaseSync(db, { readOnly: true })
-            const bound = ownerDb.prepare('SELECT instance_id, created_at FROM platform_identities WHERE platform=? AND platform_user_id=?')
-                .get(me.platform, me.platformUserId)
-            verified = bound && bound.instance_id === instanceId && bound.created_at === me.boundAt
-        } catch (error) {
-            // The live kernel holds an EXCLUSIVE lock. Its authenticated binding and the configured file's identity still scope the ledger.
-            if ([5, 6].includes(error.errcode & 255)) verified = true
-        } finally { ownerDb?.close() }
-        if (verified) principal = ownerKey('original', db, String(info.dev), String(info.ino), String(info.birthtimeNs),
-            me.platform, me.platformUserId, me.boundAt, instanceId)
+        const identity = await originalIdentity()
+        if (identity && readerConnected(state)) {
+            const latest = await readGameSnapshot(gameBridge.statePath, Date.now())
+            if (!latest.ready || latest.saveSlot !== state.saveSlot || latest.runId !== state.runId
+                || latest.sessionId !== state.sessionId) throw new Error('Reader changed')
+            state = latest
+            const game = await originalGameAccess(companionHome, state, identity.principal,
+                () => !observeOnly && !publishing && tradePermission())
+            if (game.readable) owner = identity
+            bound = game.bound
+        }
     } catch { /* Without the verified identity this relay cannot issue an attributable command. */ }
-    const state = gameBridge.snapshot()
     const enabled = tradePermission()
     const connected = readerConnected(state)
     const realModel = modelStatus.mode === 'model'
-    return { state, principal, instanceId, identity, enabled, connected, allowed: Boolean(enabled && connected && principal), model: realModel,
-        mode: tradingMode({ enabled, bound: Boolean(principal), connected, model: realModel, supported: tradeSupported(state) }) }
+    return { state, ...owner, enabled, connected, allowed: Boolean(enabled && connected && bound), model: realModel,
+        mode: tradingMode({ enabled, bound: Boolean(owner), connected, model: realModel, supported: tradeSupported(state) }) }
 }
 function readerConnected(state) {
     return Boolean(state && gameBridge.connected && dirname(resolve(gameBridge.statePath)) === resolve(commandDir))
@@ -183,7 +199,8 @@ async function syncTradeContext(access, rows) {
     const event = { instanceId, eventId: 'ps-trader:' + randomUUID(), kind: 'observation', actionId: null, result: null,
         atWorldTimeMs: now, summary: capabilityText(mode), code: null, facts: [{ key: 'source', value: 'probably-stolen' },
             { key: 'runId', value: runId || 'unknown' }, ...lines.map((value, i) => ({ key: 'trade.' + i, value: value.slice(0, 200) }))] }
-    const result = await clRequest('/v1/world/events', { method: 'POST', headers: { Authorization: 'Bearer ' + WORLD_TOKEN },
+    const result = await clRequest('/v1/world/events', { method: 'POST', headers: { Authorization: 'Bearer ' + WORLD_TOKEN,
+        'x-characterlife-save-file-id': access.fileId },
         body: JSON.stringify({ worldId: 'world_jingjing_video', events: [event] }), signal: AbortSignal.timeout(5000) })
     if (result.accepted?.length) { lastTradeProjection = projection; lastTradeSync = now }
 }
@@ -280,8 +297,9 @@ async function handleLocalApi(req, res, path) {
         return sendJson(res, 200, normalizeMicSettings(settings))
     }
     if (req.method === 'GET' && path === '/api/game/state') {
-        const state = gameBridge.snapshot()
-        return sendJson(res, state ? 200 : 503, { ...gameBridge.status(), state })
+        const access = await tradeAccess({ observeOnly: true })
+        const state = access.principal ? access.state : null
+        return sendJson(res, state ? 200 : 503, { ...gameBridge.status(), ready: Boolean(state), state })
     }
     if (req.method === 'GET' && path === '/api/status') {
         const [clResult, asrResult] = await Promise.allSettled([

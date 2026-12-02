@@ -162,6 +162,17 @@ async function flaky(run) {
     try { await run(step, control); } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+test('losing the reader discards unacknowledged facts from the previous run', () => flaky(async (step, control) => {
+    await step(0, { health: { wound: 0, stable: true } });
+    control.fail = true;
+    await step(2000, { health: { wound: 3, stable: true } });
+    assert.ok(tags(control.attempts.at(-1)).includes('health:minor'));
+    control.fail = false;
+    await step(4000, { ready: false });
+    assert.deepEqual(tags(control.attempts.at(-1)), []);
+    assert.equal(fact(control.attempts.at(-1), 'ready'), false);
+}));
+
 test('a change event lost in transit is retried with the same ID even after the snapshot moves on', () => flaky(async (step, control) => {
     await step(0, { health: { wound: 0, stable: true } });
     control.fail = true;

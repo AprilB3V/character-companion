@@ -70,7 +70,7 @@ export class GameCommandChannel {
         try {
             const temp = `${commandPath}.${id}.tmp`;
             await writeFile(temp, JSON.stringify({ id, action, itemId, visitKey, quoteId, requireSingle, runId, issuedAt: this.now() }), 'utf8');
-            if (!this.mayPublish()) {
+            if (!await this.mayPublish({ commandId: id, runId })) {
                 await rm(temp, { force: true });
                 return { id, action, ok: false, reason: 'permission_changed' };
             }

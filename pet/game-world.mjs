@@ -631,7 +631,10 @@ export class GameWorldBridge {
 
     /** Queue this poll's scene, health and difficulty changes. Another save or reader session drops what is still queued. */
     observeWorld(state) {
-        if (!state.ready) return;
+        if (!state.ready) {
+            this.queue = [];
+            return;
+        }
         const run = runKey(state);
         this.queue = this.queue.filter(entry => entry.run === run);
         const enqueue = events => this.queue.push(...events.map(event => ({ run, event })));
