@@ -307,7 +307,7 @@ async function api(path, body) {
 const portraitUrl = id => `/portrait/${encodeURIComponent(id)}?t=${PAGE_SESSION}`;
 const character = id => state.catalog?.characters.find(item => item.id === id);
 const world = id => state.catalog?.worlds.find(item => item.id === id);
-const allows = (w, cid) => (!character(cid)?.editable || w.kind === 'desktop') && (w.characters.includes('*') || w.characters.includes(cid));
+const allows = (w, cid) => w.entryIssues?.[cid] === null;
 
 function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
@@ -435,7 +435,7 @@ function renderWorlds() {
             onclick: () => { if (!state.browseOnly) { state.worldId = w.id; updateWorldSelection(); } },
             ondblclick: () => { if (!state.browseOnly && w.canEnter) { state.worldId = w.id; enter(); } },
         }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : '桌面'),
-            el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.summary),
+            el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.entryIssues[c?.id] ?? w.summary),
             el('ul', { class: 'checks' }, w.checks.map(checkItem)));
     }));
     updateWorldSelection();

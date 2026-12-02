@@ -3,7 +3,7 @@
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
-import { expandEnv, settingsEnv, settingValues, worldAllows } from './catalog.mjs';
+import { expandEnv, settingsEnv, settingValues, worldEntryIssue } from './catalog.mjs';
 import { checkWorld } from './checks.mjs';
 import { DEFAULT_PORTS, validPorts } from './ports.mjs';
 
@@ -55,8 +55,8 @@ export function createSession(deps) {
         if (!character) return { error: '找不到这个角色。' };
         if (!world) return { error: '找不到这个世界。' };
         if (!character.available) return { error: `${character.name} 的角色包还不能运行。` };
-        if (character.editable && world.kind !== 'desktop') return { error: '自建角色目前可以进入桌面闲聊。' };
-        if (!worldAllows(world, character.id)) return { error: `${character.name} 不能进入「${world.name}」。` };
+        const issue = worldEntryIssue(world, character);
+        if (issue) return { error: issue };
         const entry = namedJingjingEntry(characterId, worldId, saveId);
         if (saveId != null && ((world.kind !== 'desktop' && !entry) || !character.saves?.some(save => save.id === saveId))) {
             return { error: '找不到这个角色在所选世界的指定人生存档。' };

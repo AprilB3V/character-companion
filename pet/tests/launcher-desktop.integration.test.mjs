@@ -131,7 +131,13 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
         assert.notEqual(saves[0].id, saves[1].id);
         const generated = await app.api('characters/draft', { kind: 'description', description: '一位习惯在海边灯塔记事的记录员。' });
         assert.equal(generated.manifest.name, 'Desk Author');
-        assert.equal((await app.api('catalog')).draftModel, 'desktop-fixture');
+        const catalog = await app.api('catalog');
+        assert.equal(catalog.draftModel, 'desktop-fixture');
+        assert.equal(catalog.worlds.find(w => w.id === 'desktop').entryIssues[first.id], null);
+        const denial = catalog.worlds.find(w => w.id === 'probably-stolen').entryIssues[first.id];
+        assert.match(denial, /桌面闲聊/u);
+        await assert.rejects(app.api('enter', { characterId: first.id, worldId: 'probably-stolen', saveId: saves[0].id }),
+            error => error.message.includes(denial));
 
         async function enter(id, saveId) {
             await app.api('enter', { characterId: id, worldId: 'desktop', ...(saveId && { saveId }) });

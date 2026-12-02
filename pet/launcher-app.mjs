@@ -18,7 +18,7 @@ import { getModelStatus } from './model-status.mjs';
 import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
 import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
-import { loadCatalog, settingValues, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
+import { loadCatalog, settingValues, worldEntryIssue, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
 import { checkWorld, READER_URL } from './launcher/checks.mjs';
 import { createSession } from './launcher/session.mjs';
 import { runPowerShell } from './launcher/run-script.mjs';
@@ -173,7 +173,8 @@ async function catalogView() {
         const runningValues = active?.worldId === world.id && !namedShop ? active.settings ?? settingValues(world) : null;
         const settings = world.settings.map(({ env, ...setting }) => ({ ...setting, value: values[setting.id],
             pending: runningValues ? runningValues[setting.id] !== values[setting.id] : false }));
-        worldViews.push({ id: world.id, name: world.name, kind: world.kind, summary: world.summary, characters: world.characters, checks, canEnter, settings });
+        const entryIssues = Object.fromEntries(characters.map(character => [character.id, worldEntryIssue(world, character)]));
+        worldViews.push({ id: world.id, name: world.name, kind: world.kind, summary: world.summary, characters: world.characters, entryIssues, checks, canEnter, settings });
     }
     return {
         characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves }) =>

@@ -117,6 +117,12 @@ export function worldAllows(world, characterId) {
     return world.characters.includes('*') || world.characters.includes(characterId);
 }
 
+export function worldEntryIssue(world, character) {
+    if (character.editable && world.kind !== 'desktop') return '自建角色目前可以进入桌面闲聊。';
+    if (!worldAllows(world, character.id)) return `${character.name} 不能进入「${world.name}」。请从菜单选择支持该角色的世界。`;
+    return null;
+}
+
 /** Expand ${installDir} in manifest env values; other placeholders are rejected. */
 export function expandEnv(env, { installDir }) {
     const result = {};
