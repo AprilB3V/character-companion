@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
@@ -40,10 +41,27 @@ export async function loadDesktopCharacter() {
     return { core, pack, binding, bindingKey, home, dataDir, relayToken, readerToken, seed: save?.seed };
 }
 
-function prepareDatabase(core, dbPath, template, binding, guard) {
-    const database = new core.CharacterDatabase(dbPath);
-    try {
+export function desktopSavePreparation(core, dbPath, template, binding, guard) {
+    const generic = binding.saveId && binding.characterId !== 'jingjing';
+    const subject = desktopOwnerSubject(binding.saveId);
+    let expectedFileId;
+    let existingOwner = null;
+    if (generic) {
+        const file = lstatSync(dbPath, { bigint: true, throwIfNoEntry: false });
+        expectedFileId = file ? core.saveFileIdFromStat(file) : null;
+        if (file && (!expectedFileId || file.size === 0n)) throw new Error('此人生数据库无法确认归属，请恢复原存档。');
+        if (file) {
+            const { instanceId, marker } = core.inspectSaveOwner(dbPath, subject);
+            if (!instanceId || marker !== null) throw new Error('此人生缺少可确认的原实例，请恢复原存档。');
+            existingOwner = instanceId;
+        }
+    }
+    function prepareDatabase(database, identity) {
         const persistence = new core.CharacterPersistence(database);
+        if (generic) {
+            const { instanceId, marker } = core.inspectSaveOwner(database, subject);
+            if (instanceId !== existingOwner || marker !== null) throw new Error('所选人生与活动存档不符，请恢复原存档。');
+        }
         if (guard) {
             verifyNamedLifeDatabase(guard, database);
             const owners = persistence.listInstances();
@@ -54,15 +72,16 @@ function prepareDatabase(core, dbPath, template, binding, guard) {
         }
         const invalid = persistence.listInstances().some(instance => instance.templateId !== template.id
             || instance.templateVersion > template.version
+            || (generic && persistence.getTemplate(instance.templateId, instance.templateVersion)?.contentHash !== instance.templateHash)
             || (instance.templateVersion === template.version && instance.templateHash !== template.contentHash));
         const existing = persistence.getTemplate(template.id, template.version);
         if (invalid || (existing && existing.contentHash !== template.contentHash)) {
             throw new Error('The saved character and the selected pack are incompatible. Restore the pack or raise its version.');
         }
         core.upgradeInstancesToTemplate(persistence, template, new core.SystemClock());
-    } finally {
-        database.close();
+        if (generic && !existingOwner) identity.resolveOrCreate(subject.platform, subject.platformUserId);
     }
+    return { expectedFileId, prepareDatabase };
 }
 
 function demoProvider(pack, model) {
@@ -86,7 +105,6 @@ export async function startDesktopKernel(modelStatus) {
         throw new Error('此人生已有权威存档，请从正常启动菜单进入持久模式。');
     }
     const dbPath = demo ? ':memory:' : join(dataDir, 'characterlife.db');
-    if (!demo) prepareDatabase(core, dbPath, pack.template, binding, guard);
     const provider = demo ? demoProvider(pack, modelStatus.model) : new core.DeepSeekProvider({
         apiKey: process.env.DEEPSEEK_API_KEY,
         baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || undefined,
@@ -94,6 +112,7 @@ export async function startDesktopKernel(modelStatus) {
     });
     const runtime = core.assembleRuntime({
         dbPath, template: pack.template, worldId: subject.worldId, provider,
+        ...(!demo && desktopSavePreparation(core, dbPath, pack.template, binding, guard)),
         ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
