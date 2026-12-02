@@ -28,8 +28,8 @@ export async function writeState(statePath, state) {
     }
 }
 
-function namedJingjingEntry(characterId, worldId, saveId) {
-    if (characterId === 'jingjing' && saveId && (worldId === 'desktop' || worldId === 'probably-stolen')) return worldId;
+function namedEntry(characterId, worldId, saveId) {
+    if (saveId && (worldId === 'desktop' || (worldId === 'probably-stolen' && characterId === 'jingjing'))) return worldId;
 }
 
 /**
@@ -57,7 +57,7 @@ export function createSession(deps) {
         if (!character.available) return { error: `${character.name} 的角色包还不能运行。` };
         const issue = worldEntryIssue(world, character);
         if (issue) return { error: issue };
-        const entry = namedJingjingEntry(characterId, worldId, saveId);
+        const entry = namedEntry(characterId, worldId, saveId);
         if (saveId != null && ((world.kind !== 'desktop' && !entry) || !character.saves?.some(save => save.id === saveId))) {
             return { error: '找不到这个角色在所选世界的指定人生存档。' };
         }
@@ -71,7 +71,7 @@ export function createSession(deps) {
         if (!running || running.cl === false) return false;
         if (running.binding) return running.binding.characterId === characterId && running.binding.version === version
             && (running.binding.saveId ?? null) === (saveId ?? null)
-            && (running.binding.entry ?? null) === (namedJingjingEntry(characterId, worldId, saveId) ?? null);
+            && (running.binding.entry ?? null) === (namedEntry(characterId, worldId, saveId) ?? null);
         // Relays from before the character library always ran Jingjing.
         return characterId === 'jingjing' && version === undefined && saveId == null && (!running.templateId || running.templateId === 'jingjing');
     }

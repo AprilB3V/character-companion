@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
+import { loadCharacterCore } from '../launcher/character-core.mjs';
+import { sendFromDshWeb, shareFromDesktop } from './fixtures/dsh-web.mjs';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -15,6 +19,9 @@ const LAUNCHER = fileURLToPath(new URL('../launcher-app.mjs', import.meta.url));
 const PLANS = ['周三用蓝铃水壶浇花', '周五到铜叶书店还书'];
 const BOUNDARIES = ['采样时请先别打扰我。', '听回声时请先别打扰我。'];
 const NEW_STYLE = '用成对的回声交流';
+const MARKER = '雾灯刻度校到了七格';
+const RETURN = '回声针已放回木格';
+const WEB_REPLY = '收到木格记录。';
 const MODEL_REQUESTS = [];
 const closeServer = server => new Promise(done => server.close(done));
 
@@ -35,7 +42,7 @@ async function modelFixture(req, res) {
     const content = messages[0].content.includes('JSON character sheet')
         ? { name: 'Desk Author', occupation: '记录员', speechStyle: '简明。' }
         : {
-            reply: (context.includes(NEW_STYLE) ? '值班记事。' : '') + (plans.join('，') || '我还没有约定。'),
+            reply: messages.at(-1).content.split('【用户这条消息】').at(-1).trimStart().startsWith(RETURN) ? WEB_REPLY : (context.includes(NEW_STYLE) ? '值班记事。' : '') + (plans.join('，') || '我还没有约定。'),
             proposals: [],
             memoryWrites: said ? [{ kind: 'episodic', status: 'fact', title: '和玩家的约定', content: said, salience: 0.8, tags: ['约定'] }] : [],
         };
@@ -154,9 +161,9 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
             assert.ok(binding);
             return { base, headers: { 'X-Companion-Binding': binding[1] } };
         }
-        async function chat(overlay, text) {
+        async function chat(overlay, text, shareAs) {
             const response = await fetch(overlay.base + '/api/chat', {
-                method: 'POST', headers: { ...overlay.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
+                method: 'POST', headers: { ...overlay.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ text, shareAs }),
             });
             const data = await response.json();
             assert.equal(response.status, 200, JSON.stringify(data));
@@ -200,6 +207,103 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
 
         const again = await enter(first.id, saves[0].id);
         assert.equal(await chat(again, '之前的约定是什么？'), PLANS[0]);
+        const core = await loadCharacterCore();
+        const coreRoot = dirname(createRequire(new URL('../../vendor/CharacterLife-VideoCohost/package.json', import.meta.url)).resolve('characterlife/package.json'));
+        const slot = id => join(home, 'data', 'characters', first.id, 'instances', id);
+        const ticketPath = id => join(slot(id), 'dsh-binding.json');
+        const [aId, bId] = saves.map(s => s.id);
+        const aTicket = JSON.parse(await readFile(ticketPath(aId)));
+        const bTicket = JSON.parse(await readFile(ticketPath(bId)));
+        const templateId = core.packTemplateId(draft.manifest);
+        assert.equal(aTicket.instanceId, bTicket.instanceId);
+        assert.notEqual(aTicket.fileId, bTicket.fileId);
+        const attach = async (id, selected = id, template = templateId) => {
+            const { stdout } = await promisify(execFile)(process.execPath, ['--run', 'dsh:bound', '--', slot(id), selected, template, '--check'], { cwd: coreRoot, windowsHide: true });
+            return JSON.parse(stdout);
+        };
+        const selected = { ...await attach(aId), token: aTicket.token };
+        assert.equal(selected.modelId, core.packModelId(draft.manifest));
+        await assert.rejects(attach(aId, bId));
+        await assert.rejects(attach(aId, aId, templateId + '-wrong'));
+        assert.throws(() => new core.CharacterDatabase(join(slot(aId), 'characterlife.db')).close(), { code: 'CL_SAVE_IN_USE' });
+        const bDb = join(slot(bId), 'characterlife.db');
+        await rename(bDb, bDb + '.offline');
+        try { await assert.rejects(attach(bId), /ENOENT/); } finally { await rename(bDb + '.offline', bDb); }
+        // Keep the B file and instance ID but direct the ticket to the actual active A process.
+        await writeFile(ticketPath(bId), JSON.stringify({ ...bTicket, port: selected.port, token: selected.token }));
+        try { await assert.rejects(attach(bId), /Active owner mismatch/); } finally { await writeFile(ticketPath(bId), JSON.stringify(bTicket)); }
+        const auth = { Authorization: 'Bearer ' + selected.token, 'Content-Type': 'application/json' };
+        const bridgeUrl = 'http://127.0.0.1:' + selected.port;
+        assert.equal((await fetch(bridgeUrl + '/v1/companion/items', { headers: auth })).status, 403);
+        const answer = body => fetch(bridgeUrl + '/v1/chat/completions', { method: 'POST', headers: auth, body: JSON.stringify(body) });
+        assert.equal((await answer({ model: 'wrong', messages: [] })).status, 409);
+        if (process.env.CL_TEST_DSH_HOME) await shareFromDesktop(again.base, MARKER);
+        else await chat(again, MARKER, 'marker');
+        const shared = (await (await fetch(again.base + '/api/life', { headers: again.headers })).json()).items;
+        const marker = shared.find(item => item.shared && item.text === MARKER);
+        assert.ok(marker?.sourceRef);
+        const before = await readFile(join(home, 'characters', first.id, 'character.json'));
+        const utterance = '带回桌面：' + RETURN;
+        if (process.env.CL_TEST_DSH_HOME) {
+            const free = createServer();
+            const port = await listen(free);
+            await closeServer(free);
+            await sendFromDshWeb({ coreRoot, slot: slot(aId), saveId: aId, templateId,
+                port, text: utterance, reply: WEB_REPLY });
+        } else {
+            const response = await answer({ model: selected.modelId, messages: [{ role: 'user', content: utterance }], stream: true });
+            assert.equal(response.status, 200);
+            assert.ok((await response.text()).includes('[DONE]'));
+        }
+        const request = MODEL_REQUESTS.at(-1);
+        for (const value of [MARKER, marker.sourceRef, RETURN, '核对依据 12/12', '只借回声交流']) assert.ok(request.includes(value), value);
+        for (const value of [...PLANS, ...BOUNDARIES, '新线索的好奇 12/12']) assert.ok(!request.includes(value), value);
+        await app.api('leave', {});
+        await closeLauncher(app);
+        app = await launch(env);
+        const recovered = await enter(first.id, aId);
+        const returned = (await (await fetch(recovered.base + '/api/life', { headers: recovered.headers })).json()).items;
+        const carried = returned.find(item => item.sourceWorld === 'dsh-cl' && item.text === RETURN && item.shared);
+        assert.ok(carried?.sourceRef);
+        assert.ok(returned.some(item => item.sourceRef === marker.sourceRef));
+        await chat(recovered, '读一遍获准带回的记录。');
+        assert.ok(MODEL_REQUESTS.at(-1).includes(carried.sourceRef));
+        const resumed = JSON.parse(await readFile(ticketPath(aId)));
+        assert.equal(resumed.instanceId, aTicket.instanceId);
+        assert.equal(resumed.fileId, aTicket.fileId);
+        assert.notEqual(resumed.token, selected.token);
+        assert.equal((await fetch('http://127.0.0.1:' + resumed.port + '/v1/identity/me', { headers: auth })).status, 401);
+        const isolated = await enter(first.id, bId);
+        const bItems = (await (await fetch(isolated.base + '/api/life', { headers: isolated.headers })).json()).items;
+        assert.ok(bItems.some(item => item.text.includes(PLANS[1])));
+        assert.ok(!JSON.stringify(bItems).includes(MARKER) && !JSON.stringify(bItems).includes(RETURN));
+        assert.deepEqual(await readFile(join(home, 'characters', first.id, 'character.json')), before);
+        assert.deepEqual((await readdir(dirname(slot(aId)), { withFileTypes: true })).filter(row => row.isDirectory()).map(row => row.name).sort(), [aId, bId].sort());
+        if (process.env.CL_TEST_DSH_HOME) {
+            const free = createServer();
+            const port = await listen(free);
+            await closeServer(free);
+            await sendFromDshWeb({ coreRoot, slot: slot(bId), saveId: bId, templateId, port,
+                text: '我的新线索在哪里？', reply: '我还没有约定。' });
+            const bRequest = MODEL_REQUESTS.at(-1);
+            assert.ok(bRequest.includes('新线索的好奇 12/12'));
+            for (const text of [MARKER, RETURN, ...PLANS, ...BOUNDARIES]) assert.ok(!bRequest.includes(text));
+            for (const id of [aId, bId]) assert.ok((await readdir(join(slot(id), 'dsh-sessions'))).length > 0);
+        }
+        if (process.env.CL_M1_EVIDENCE) {
+            const packDir = join(dirname(process.env.CL_M1_EVIDENCE), 'template', first.id);
+            await mkdir(packDir, { recursive: true });
+            await writeFile(join(packDir, 'character.json'), before);
+            assert.equal(core.loadCharacterPack(packDir).template.contentHash, aTicket.templateHash);
+            const identity = ({ characterId, templateId, templateVersion, templateHash, fileId, instanceId, saveId, platformUserId, worldId }) =>
+                ({ characterId, templateId, templateVersion, templateHash, fileId, instanceId, saveId, platformUserId, worldId });
+            await writeFile(process.env.CL_M1_EVIDENCE, JSON.stringify({ coreRoot, web: Boolean(process.env.CL_TEST_DSH_HOME),
+                seeds, a: identity(aTicket), b: identity(bTicket), resumed: identity(resumed), desktopMarker: marker, bridgeReturn: carried,
+                bItems, promptExcerpts: request.split('\n').filter(line => [marker.sourceRef, '只借回声交流', '核对依据 12/12', RETURN].some(value => line.includes(value))), checkedModelInput: { required: [MARKER, marker.sourceRef, RETURN, '核对依据 12/12', '只借回声交流'], excluded: [...PLANS, ...BOUNDARIES] },
+                slots: 2, privateState: saves.map((save, i) => ({ saveId: save.id, promise: PLANS[i], boundary: BOUNDARIES[i] })),
+                refusals: ['mismatched save ID', 'mismatched template', 'missing DB (ENOENT)', 'same instance ID on wrong active service',
+                    'second writer (CL_SAVE_IN_USE)', 'DSH item endpoint (403)', 'wrong model (409)', 'pre-restart credential (401)'] }, null, 4));
+        }
         const edit = await app.api('characters/open', { id: first.id });
         edit.manifest.profile.speechStyle = NEW_STYLE;
         const saved = await app.api('characters/save', { manifest: edit.manifest, create: false, revision: edit.revision });

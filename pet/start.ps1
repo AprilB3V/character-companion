@@ -27,7 +27,7 @@ $expectedId = 'jingjing'
 $expectedTemplate = 'jingjing'
 $custom = $env:CL_COMPANION_PACK -or $env:CL_COMPANION_CHARACTER_ID -or $env:CL_COMPANION_TEMPLATE_ID
 $entry = $env:CL_COMPANION_ENTRY
-if ($entry -and (!$custom -or $env:CL_COMPANION_CHARACTER_ID -cne 'jingjing' -or !$env:CL_COMPANION_SAVE_ID -or
+if ($entry -and (!$custom -or ($entry -ceq 'probably-stolen' -and $env:CL_COMPANION_CHARACTER_ID -cne 'jingjing') -or !$env:CL_COMPANION_SAVE_ID -or
         $entry -cnotin @('desktop', 'probably-stolen'))) { throw 'Invalid named character entry.' }
 if ($custom -and !$Installed) { throw 'A desktop character pack requires -Installed.' }
 if ($Installed) {

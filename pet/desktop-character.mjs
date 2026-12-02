@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
+import { lstatSync, writeFileSync, renameSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
@@ -30,8 +30,8 @@ export async function loadDesktopCharacter() {
         || join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'CharacterCompanion'));
     const { dir: dataDir, save } = await loadSave(home, id, process.env.CL_COMPANION_SAVE_ID);
     const entry = process.env.CL_COMPANION_ENTRY;
-    if (entry && (!['desktop', 'probably-stolen'].includes(entry) || id !== 'jingjing' || !save)) {
-        throw new Error('这个入口需要内置鲸鲸的命名人生。');
+    if (entry && (!['desktop', 'probably-stolen'].includes(entry) || (entry === 'probably-stolen' && id !== 'jingjing') || !save)) {
+        throw new Error('所选人生与入口不匹配。');
     }
     const binding = { characterId: id, templateId: pack.template.id, version: pack.template.version, ...(save && { saveId: save.id }), ...(entry && { entry }) };
     const bindingKey = [id, pack.template.id, pack.template.version, pack.template.contentHash, ...(save ? [save.id] : []), ...(entry ? [entry] : [])].join('/');
@@ -50,7 +50,7 @@ export function desktopSavePreparation(core, dbPath, template, binding, guard) {
         const file = lstatSync(dbPath, { bigint: true, throwIfNoEntry: false });
         expectedFileId = file ? core.saveFileIdFromStat(file) : null;
         if (file && (!expectedFileId || file.size === 0n)) throw new Error('此人生数据库无法确认归属，请恢复原存档。');
-        if (file) {
+        if (file && !guard) {
             const { instanceId, marker } = core.inspectSaveOwner(dbPath, subject);
             if (!instanceId || marker !== null) throw new Error('此人生缺少可确认的原实例，请恢复原存档。');
             existingOwner = instanceId;
@@ -58,7 +58,7 @@ export function desktopSavePreparation(core, dbPath, template, binding, guard) {
     }
     function prepareDatabase(database, identity) {
         const persistence = new core.CharacterPersistence(database);
-        if (generic) {
+        if (generic && !guard) {
             const { instanceId, marker } = core.inspectSaveOwner(database, subject);
             if (instanceId !== existingOwner || marker !== null) throw new Error('所选人生与活动存档不符，请恢复原存档。');
         }
@@ -79,7 +79,7 @@ export function desktopSavePreparation(core, dbPath, template, binding, guard) {
             throw new Error('The saved character and the selected pack are incompatible. Restore the pack or raise its version.');
         }
         core.upgradeInstancesToTemplate(persistence, template, new core.SystemClock());
-        if (generic && !existingOwner) identity.resolveOrCreate(subject.platform, subject.platformUserId);
+        if (generic && !existingOwner && !guard) identity.resolveOrCreate(subject.platform, subject.platformUserId);
     }
     return { expectedFileId, prepareDatabase };
 }
@@ -100,7 +100,7 @@ export async function startDesktopKernel(modelStatus) {
     const { core, pack, dataDir, relayToken, readerToken, seed, binding } = await loadDesktopCharacter();
     const demo = modelStatus.mode === 'demo';
     const subject = desktopOwnerSubject(binding.saveId);
-    const guard = binding.characterId === 'jingjing' && binding.saveId ? inspectNamedLifeOwner(dataDir, binding, core, subject) : null;
+    const guard = binding.saveId ? inspectNamedLifeOwner(dataDir, binding, core, subject) : null;
     if (guard?.enrolled && (demo || !binding.entry)) {
         throw new Error('此人生已有权威存档，请从正常启动菜单进入持久模式。');
     }
@@ -120,7 +120,8 @@ export async function startDesktopKernel(modelStatus) {
     });
     const { platformUserId } = subject;
     let api;
-    const owners = binding.characterId === 'jingjing' && binding.saveId ? runtime.persistence.listInstances() : [];
+    const bridgeToken = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing' ? randomBytes(32).toString('hex') : null;
+    const owners = binding.saveId ? runtime.persistence.listInstances() : [];
     const enrolled = owners.some(row => {
         const level = runtime.persistence.latestSnapshot(row.id)?.state ?? runtime.persistence.loadState(row.id);
         return level?.runtime?.extensions?.['companion.named-life.v1'];
@@ -129,11 +130,11 @@ export async function startDesktopKernel(modelStatus) {
         await runtime.close();
         throw new Error('请从启动菜单选择此人生的世界。');
     }
-    // Legacy named desktop lives retain their original service until the player chooses the shop.
+    // Previously created, unenrolled desktop lives keep their original service.
     if (binding.entry && (binding.entry === 'probably-stolen' || guard?.enrolled || enrolled || !owners.length)) {
         try {
             const { createNamedLifeHost } = await import('./named-life-host.mjs');
-            api = createNamedLifeHost({ core, runtime, pack, binding, relayToken, readerToken, guard: demo ? null : guard, seedText: seed ? seedDescription(seed) : '',
+            api = createNamedLifeHost({ core, runtime, pack, binding, relayToken, readerToken, bridgeToken, guard: demo ? null : guard, seedText: seed ? seedDescription(seed) : '',
                 port: Number(process.env.CHARACTERLIFE_PORT ?? 8787) });
         } catch (error) {
             await runtime.close();
@@ -146,6 +147,12 @@ export async function startDesktopKernel(modelStatus) {
     });
     try {
         const address = await api.listen();
+        if (bridgeToken && api.bridgeIdentity) {
+            const file = join(dataDir, 'dsh-binding.json');
+            const temp = file + '.' + bridgeToken.slice(0, 12) + '.tmp';
+            writeFileSync(temp, JSON.stringify({ ...api.bridgeIdentity, port: Number(new URL(address.url).port), token: bridgeToken }), { mode: 0o600, flag: 'wx' });
+            renameSync(temp, file);
+        }
         console.log(`Desktop character ${pack.manifest.id}@${pack.template.version} ready at ${address.url}.`);
     } catch (error) {
         runtime.close();

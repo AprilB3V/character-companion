@@ -27,13 +27,13 @@ const DIRECT_REQUEST = /请(?:你)?|帮我|替我|给我|直接|现在|能否|�
 const UNSUPPORTED_REPLY = '我没法确认这笔操作是我完成的。';
 const ABOUT_A_TRANSACTION = /(?:举例|引用|怎么说|解释|翻译|这句话|怎么[买卖]|怎么操作|说说|谈谈|看看|看一下|查一下|上回|上次|以前|昨天|回忆|划算|值不值|值多少|多少钱|报价如何|价格如何|合适吗|合算|建议|估价|该不该)/u;
 
-async function readBody(req) {
+async function readBody(req, limit = MAX_BODY_BYTES) {
     let length = 0;
     const parts = [];
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) fail(415, '需要 JSON。');
     for await (const part of req) {
         length += part.length;
-        if (length > MAX_BODY_BYTES) fail(413, '内容过长。');
+        if (length > limit) fail(413, '内容过长。');
         parts.push(part);
     }
     let value;
@@ -80,9 +80,9 @@ function initialState(workspace) {
     return { items, turns: { desktop: [], [SHOP]: [] }, runId: null };
 }
 
-export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, readerToken, port, guard, seedText = '' }) {
+export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, readerToken, bridgeToken, port, guard, seedText = '' }) {
     const entry = binding.entry;
-    if (!['desktop', SHOP].includes(entry) || binding.characterId !== 'jingjing' || !binding.saveId ||
+    if (!['desktop', SHOP].includes(entry) || (entry === SHOP && binding.characterId !== 'jingjing') || !binding.saveId ||
         !relayToken || (entry === SHOP && (!readerToken || readerToken === relayToken))) throw new Error('命名人生入口配置不完整。');
     if (runtime.db.filePath !== ':memory:' && !guard) fail(409, '请先验证此人生的权威存档登记。');
     if (guard && guard.saveId !== binding.saveId) fail(409, '人生登记与所选人生不符。');
@@ -91,11 +91,18 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     const { life, nonce } = guard ? claimNamedLifeOwner(guard, runtime, () => resolveOwner(runtime, subject)) : resolveOwner(runtime, subject);
     const { workspace, instanceId } = life;
     const principal = ownerKey(binding.saveId, nonce, instanceId);
-    const journal = guard && new TradeJournal(join(dirname(guard.dbPath), 'trade-actions.sqlite'));
+    const generic = binding.characterId !== 'jingjing';
+    const bridgeIdentity = generic && guard && bridgeToken && entry === 'desktop' ? {
+        characterId: binding.characterId, saveId: binding.saveId, instanceId, templateId: pack.template.id,
+        templateVersion: pack.template.version, templateHash: pack.template.contentHash, fileId: runtime.db.fileId,
+        platform: subject.platform, platformUserId: subject.platformUserId, worldId: subject.worldId,
+        modelId: core.packModelId(pack.manifest), entry: 'dsh-cl',
+    } : null;
+    const journal = guard && !generic ? new TradeJournal(join(dirname(guard.dbPath), 'trade-actions.sqlite')) : null;
     let liveTrade = null;
     const manager = runtime.runtimeManager;
     const thread = 'companion/' + entry + '/' + binding.saveId;
-    const sessionId = manager.ensureSession(life, thread);
+    const desktopSessionId = manager.ensureSession(life, thread);
     let state = workspace.extensionState(STATE_KEY);
     if (!state) {
         state = initialState(workspace);
@@ -136,16 +143,16 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             shared: row.shared, text: action ? actionSentence(action) : promise?.text ?? memory.content, ...(promise && { status: promise.status }),
             ...(action && { runId: row.receipt.runId, action }) };
     }
-    const visible = () => state.items.filter(row => row.shared || row.sourceWorld === entry).map(view).filter(Boolean);
+    const visible = (channel = entry) => state.items.filter(row => row.shared || row.sourceWorld === channel).map(view).filter(Boolean);
     const status = () => ({ character: { id: pack.template.id, name: pack.template.profile.name },
         memories: visible().filter(item => workspace.memory.get(item.id)?.deletedAtSim === null).length, instanceId });
-    function storeItem({ kind, text, sourceRef, shared = false, receipt, promiseId, input }) {
+    function storeItem({ kind, text, sourceRef, shared = false, receipt, promiseId, input, channel = entry }) {
         const title = { receipt: '游戏成交', promise: '玩家约定', marker: '玩家留下的标记', memory: '聊天记录' }[kind];
         const memory = workspace.writeMemory(input ?? { title, content: text, kind: 'episodic', status: 'fact',
             origin: receipt ? 'runtime_event' : 'user_message', salience: 0.8, tags: receipt ? ['world'] : [] },
             receipt || !input ? core.RUNTIME_ACTOR : core.CONVERSATION_ACTOR, sourceRef);
         if (!memory.written || !memory.entryId) return null;
-        const row = { id: memory.entryId, sourceWorld: entry, sourceRef, kind, shared, ...(receipt && { receipt }), ...(promiseId && { promiseId }) };
+        const row = { id: memory.entryId, sourceWorld: channel, sourceRef, kind, shared, ...(receipt && { receipt }), ...(promiseId && { promiseId }) };
         state.items.push(row);
         return row;
     }
@@ -205,8 +212,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (!row.shared) commit(() => { row.shared = true; });
         return { item: view(row) };
     }
-    function dialoguePlan(text, items, signals, mode, lines, capabilityOnly) {
-        const capabilities = entry === SHOP
+    function dialoguePlan(text, items, signals, mode, lines, capabilityOnly, channel) {
+        const capabilities = generic ? (channel === 'dsh-cl' ? '当前在 DSH 聊天，只有玩家同意分享的桌面记录可用。' : '当前在桌面聊天。') : entry === SHOP
             ? '当铺当前能力：' + capabilityText(mode) + ' 当前数字只看本轮现场。'
             : '你在桌面闲聊，只能聊天与回忆获准带回的资料。无法转单、买卖、控制游戏或查看实时库存与余额。';
         const behavior = workspace.behaviorContext();
@@ -214,8 +221,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const decision = core.decideForMessage(signals, { ...behavior, dynamic: { ...behavior.dynamic,
             activity: { ...behavior.dynamic.activity, busyUntilSim: null, label: '' } } });
         let system = core.buildSystemPrompt({ profile: pack.template.profile, decision,
-            capabilityNote: core.CAPABILITY_NOTE + '\n' + capabilities + '\n' + TRADE_RULE
-                + ' 回答某一笔的经手人、结果或理由时，从宿主核对的交易陈述中选择对应句子原样作答。没有对应记录就说明未知。', memoryCapture: 'relaxed' });
+            capabilityNote: core.CAPABILITY_NOTE + '\n' + capabilities + (generic ? '' : '\n' + TRADE_RULE
+                + ' 回答某一笔的经手人、结果或理由时，从宿主核对的交易陈述中选择对应句子原样作答。没有对应记录就说明未知。'), memoryCapture: 'relaxed' });
         if (capabilityOnly) {
             system += '\n本轮只问当前交易能力。JSON 的 reply 填写本轮能力说明，不举历史交易、余额或旧聊天为例。';
         } else if (isTradeHistory(text) && lines.length) {
@@ -227,7 +234,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             return { ...(stored ?? { id: item.id, title: '约定', kind: 'episodic', trust: 'trusted', status: 'fact', createdAtSim: nowSim }),
                 content: item.text + (item.status ? '（约定状态 ' + item.status + '）' : '') + '〔' + item.sourceWorld + ' · ' + item.sourceRef + '〕' };
         });
-        const history = capabilityOnly ? [] : state.turns[entry].flatMap(turn => [{ role: 'user', content: turn.text }, { role: 'assistant', content: turn.reply }]);
+        const history = capabilityOnly ? [] : (state.turns[channel] ?? []).flatMap(turn => [{ role: 'user', content: turn.text }, { role: 'assistant', content: turn.reply }]);
         const data = [];
         if (lines.length) data.push('核对的交易陈述（每行一笔）\n' + lines.join('\n'));
         if (seedText) data.push('本次人生的初始人格倾向：' + seedText);
@@ -248,30 +255,31 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (!plan.fits) fail(422, '当前资料超出回复预算，请缩短消息。');
         return plan;
     }
-    async function chat(body, requestId) {
+    async function chat(body, requestId, channel = entry) {
         const text = field(body.text, 4000);
         const kind = body.shareAs ?? null;
         if (kind !== null && kind !== (entry === SHOP ? 'promise' : 'marker')) fail(400, '当前入口不支持这项登记。');
         const id = field(requestId ?? randomUUID(), 128);
         const fingerprint = createHash('sha256').update(JSON.stringify([text, kind])).digest('hex');
-        const sourceRef = 'chat:' + entry + ':' + id;
-        const seen = state.turns[entry].find(turn => turn.id === id);
+        const sourceRef = 'chat:' + channel + ':' + id;
+        const seen = (state.turns[channel] ?? []).find(turn => turn.id === id);
         if (seen && seen.fingerprint !== fingerprint) fail(409, '同一消息编号的内容有冲突。');
         if (seen) return { reply: seen.reply, replySource: seen.replySource, sessionId: seen.sessionId, instanceId, sources: seen.sources, state: status(),
             ...(seen.sharedId && { sharedItem: view(state.items.find(row => row.id === seen.sharedId)) }) };
         const existing = state.items.find(row => row.sourceRef === sourceRef);
         if (existing) fail(409, '这条消息已经登记，早期回合已归档。');
-        const items = visible();
+        const items = visible(channel);
+        const sessionId = channel === entry ? desktopSessionId : manager.ensureSession(life, 'companion/' + channel + '/' + binding.saveId);
         const signals = core.analyzeMessage(text, pack.template.profile);
         let reply;
         let replySource = 'host';
         let writes = [];
         let proposals = [];
-        const historical = isTradeHistory(text);
-        const capabilityOnly = isCapabilityQuestion(text) && !historical;
-        const asksToAct = (DIRECT_REQUEST.test(text) && TRANSACTION_VERB.test(text) && !ABOUT_A_TRANSACTION.test(text)
+        const historical = !generic && isTradeHistory(text);
+        const capabilityOnly = !generic && isCapabilityQuestion(text) && !historical;
+        const asksToAct = !generic && ((DIRECT_REQUEST.test(text) && TRANSACTION_VERB.test(text) && !ABOUT_A_TRANSACTION.test(text)
             && !historical && !capabilityOnly) ||
-            /^(?:转单|转个单|替我成交)[吧。！! ]*$/u.test(text);
+            /^(?:转单|转个单|替我成交)[吧。！! ]*$/u.test(text));
         let blocked = signals.contentBoundaryRisk !== 'none' || asksToAct;
         if (kind && (blocked || signals.injectionMarkers.length || signals.mentionsSystemAuthority ||
             (kind === 'promise' && signals.intents.includes('reported_history')))) fail(422, '这条消息不适合登记，请明确写下自己的约定或标记。');
@@ -285,7 +293,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             const relevant = selectActions(records, text);
             const lines = [...new Set(relevant.map(actionSentence))];
             const mode = currentMode();
-            const plan = dialoguePlan(text, capabilityOnly ? [] : items, signals, mode, capabilityOnly ? [] : lines, capabilityOnly);
+            const plan = dialoguePlan(text, capabilityOnly ? [] : items, signals, mode, capabilityOnly ? [] : lines, capabilityOnly, channel);
             const request = { system: plan.system, messages: plan.messages, temperature: historical || capabilityOnly ? 0 : 0.7, maxTokens: 0, jsonMode: true };
             let output = await runtime.provider.complete(request);
             if (!output.text?.trim()) {
@@ -297,7 +305,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             if (!reply && capabilityOnly) { reply = capabilityText(mode); replySource = 'host'; }
             if (!reply) fail(502, '模型未返回可用回复。');
             const displayMode = mode === 'auto' && process.env.CL_TRADE_SETTINGS_PATH && !tradePermission(binding.saveId) ? 'off' : mode;
-            const verified = capabilityOnly ? checkedCapability(reply, displayMode) : checkedTradeReply(reply, text, relevant, UNSUPPORTED_REPLY);
+            const verified = generic ? reply : capabilityOnly ? checkedCapability(reply, displayMode) : checkedTradeReply(reply, text, relevant, UNSUPPORTED_REPLY);
             if (verified !== reply) {
                 blocked = true;
                 reply = verified;
@@ -311,7 +319,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         }
         return commit(() => {
             let sharedItem;
-            workspace.observation.append({ source: 'user', from: entry, text, ref: sourceRef, atSim: runtime.clock.nowSim(),
+            workspace.observation.append({ source: 'user', from: channel, text, ref: sourceRef, atSim: runtime.clock.nowSim(),
                 events: signals.intents.map(intent => 'intent:' + intent), facts: [] });
             if (!blocked) {
                 const before = new Set(workspace.memory.list({ limit: ALL }).map(item => item.id));
@@ -324,7 +332,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 for (const memory of workspace.memory.list({ limit: ALL })) {
                     if (before.has(memory.id)) continue;
                     const isPromise = promise && memory.sourceRef === sourceRef && memory.tags.includes('promise') && memory.content === promise.text;
-                    const row = { id: memory.id, kind: isPromise ? 'promise' : 'memory', sourceWorld: entry, sourceRef,
+                    const row = { id: memory.id, kind: isPromise ? 'promise' : 'memory', sourceWorld: channel, sourceRef,
                         shared: !!isPromise && kind === 'promise', ...(isPromise && { promiseId: promise.id }) };
                     state.items.push(row);
                     if (row.shared) sharedItem = view(row);
@@ -332,23 +340,23 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 if (kind === 'promise' && !sharedItem) fail(409, '这项约定未能登记。');
             }
             if (kind === 'marker') {
-                const row = storeItem({ kind, text, sourceRef, shared: true });
+                const row = storeItem({ kind, text, sourceRef, shared: true, channel });
                 if (!row) fail(409, '标记未能登记。');
                 sharedItem = view(row);
             }
             if (!blocked && !sharedItem && !signals.promiseText) {
                 for (const write of writes.slice(0, 3)) {
                     if (write.title.length > 160 || write.content.length > 1200) continue;
-                    storeItem({ kind: 'memory', text: write.content, sourceRef, input: { ...write,
+                    storeItem({ kind: 'memory', text: write.content, sourceRef, channel, input: { ...write,
                         origin: write.kind === 'user' ? 'user_message' : 'character_message' } });
                 }
             }
-            const turns = state.turns[entry];
+            const turns = state.turns[channel] ??= [];
             turns.push({ id, text, fingerprint, reply, replySource, sessionId, sources, sharedId: sharedItem?.id });
             if (turns.length > MAX_HISTORY) turns.shift();
             runtime.persistence.countTurns(sessionId);
             workspace.audit.append('turn', 'conversation', blocked ? '入口能力或内容边界已拦截' : '命名人生完成对话',
-                { sourceRef, entry, sessionId, sources: sources.map(item => item.id) });
+                { sourceRef, entry: channel, sessionId, sources: sources.map(item => item.id) });
             return { reply, replySource, sessionId, instanceId, sources, state: status(), ...(sharedItem && { sharedItem }) };
         });
     }
@@ -360,6 +368,24 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const path = req.url;
         if (req.method === 'GET' && (path === '/healthz' || path === '/health')) return { ok: healthy, service: 'characterlife' };
         if (!healthy) fail(503, '请重新打开人生存档。');
+        if (bridgeIdentity && req.headers.authorization === 'Bearer ' + bridgeToken) {
+            if (core.inspectSaveFileId(guard.dbPath) !== bridgeIdentity.fileId) fail(409, '活动服务不再持有所选存档。');
+            if (req.method === 'GET' && path === '/v1/identity/me') return bridgeIdentity;
+            if (req.method === 'GET' && path === '/v1/models') return core.buildModelsResponse({ models: [{ id: bridgeIdentity.modelId }] });
+            if (req.method !== 'POST' || path !== '/v1/chat/completions') fail(403, '聊天桥只可使用选定人生的聊天接口。');
+            const body = await readBody(req, 256 * 1024);
+            if (body.model !== bridgeIdentity.modelId) fail(409, '模型与绑定的角色模板不符。');
+            const { userText } = core.extractFromChatRequest(body);
+            const prefix = '带回桌面：';
+            const share = userText.startsWith(prefix);
+            const result = await manager.withLock(instanceId, () => {
+                if (!healthy) fail(503, '请重新打开人生存档。');
+                return chat({ text: share ? userText.slice(prefix.length) : userText, ...(share && { shareAs: 'marker' }) }, req.headers['x-request-id'], 'dsh-cl');
+            });
+            const completion = { model: bridgeIdentity.modelId, reply: result.reply };
+            if (body.stream === true) return { chunks: core.buildSSEChunks(completion) };
+            return core.buildChatCompletionResponse({ ...completion, promptTokens: 0, completionTokens: 0 });
+        }
         const readerPath = ['/v1/companion/receipt', '/v1/companion/scene'].includes(path);
         if (readerPath && entry !== SHOP) fail(404, '当前入口没有此功能。');
         const credential = readerPath ? readerToken : relayToken;
@@ -391,10 +417,15 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             code = error.status ?? 500;
             payload = { error: error.status ? error.message : '人生服务暂时不可用。' };
         }
+        if (payload.chunks) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' });
+            return res.end(payload.chunks.join(''));
+        }
         res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(payload));
     });
     return {
+        bridgeIdentity,
         listen: () => new Promise((resolve, reject) => {
             server.once('error', reject);
             server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve({ url: 'http://127.0.0.1:' + server.address().port }); });

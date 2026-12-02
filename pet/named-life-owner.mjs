@@ -47,7 +47,7 @@ function checkMarker(record, marker) {
 /** Run before any writable SQLite open; the verified save directory comes from loadSave. */
 export function inspectNamedLifeOwner(dataDir, binding, core, expected) {
     validateSaveId(binding.saveId);
-    if (binding.characterId !== 'jingjing' || basename(dataDir) !== binding.saveId) refuse('所选人生与实际目录不符。');
+    if (basename(dataDir) !== binding.saveId) refuse('所选人生与实际目录不符。');
     const guard = { dbPath: join(dataDir, 'characterlife.db'), saveId: binding.saveId, core, expected,
         registry: join(dirname(dataDir), '.' + binding.saveId + '.owner.json') };
     const record = readRegistration(guard);
