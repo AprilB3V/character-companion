@@ -82,5 +82,9 @@ test('a result left by the mod recovers only its original pending order with mat
     assert.deepEqual(journal.recent(OWNER, INTENT.runId).map(row => [row.commandId, row.status, row.eventId]),
         [[INTENT.commandId, 'succeeded', RESULT.eventId]]);
     assert.equal(receiptAction(callback, journal, OWNER).actor, 'self');
+    const replay = { ...INTENT, status: 'succeeded', ok: true, cashBefore: 500, cashAfter: 380, eventId: RESULT.eventId };
+    journal.save(OWNER, replay);
+    assert.throws(() => journal.save(OWNER, { ...replay, eventId: 'reader:6' }), /Missing pending command/);
+    assert.equal(journal.history(OWNER, INTENT.runId).length, 1);
     assert.equal(receiptAction(callback, journal, 'verified-owner-B').actor, 'unknown');
 });

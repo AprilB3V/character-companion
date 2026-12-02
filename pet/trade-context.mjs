@@ -104,7 +104,14 @@ export class TradeJournal {
             const updated = this.db.prepare(`UPDATE trade_commands SET record = ?
                 WHERE id = ? AND principal = ? AND runId = ? AND json_extract(record, '$.status') = 'pending'`)
                 .run(data, entry.commandId, principal, entry.runId);
-            if (!updated.changes) throw new Error('Missing pending command');
+            if (!updated.changes) {
+                const row = this.db.prepare('SELECT record FROM trade_commands WHERE id = ? AND principal = ? AND runId = ?')
+                    .get(entry.commandId, principal, entry.runId);
+                const prior = row && JSON.parse(row.record);
+                const sameResult = prior?.status === 'succeeded' && entry.status === 'succeeded' &&
+                    ['eventId', 'sessionId', 'action', 'itemId', 'price', 'cashBefore', 'cashAfter'].every(key => prior[key] === entry[key]);
+                if (!sameResult) throw new Error('Missing pending command');
+            }
         }
     }
 
