@@ -17,7 +17,7 @@ import { ConversationStore } from './history-store.mjs'
 import { randomUUID } from 'node:crypto'
 import { GameWorldBridge, readGameSnapshot, DEFAULT_GAME_STATE_PATH, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
 import { ACTIONS as GAME_ACTION_NAMES, REASON_LABELS } from './game-actions.mjs'
-import { actionSentence, capabilityText, createTradeRuntime, ownerKey, receiptAction, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs'
+import { actionSentence, capabilityText, createTradeRuntime, ownerKey, receiptAction, tradeGrant, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs'
 import { checkedTradeReply, checkedCapability, isCapabilityQuestion, isTradeHistory, selectActions } from './trade-reply.mjs'
 import { readNativeReply } from './native-stream.mjs'
 import { normalizeMicSettings } from './voice-input.mjs'
@@ -75,7 +75,7 @@ const gameBridge = new GameWorldBridge({
         if (!state && events.some(event => !event.facts.some(fact => fact.key === 'ready' && fact.value === false))) {
             throw new Error('Reader expired')
         }
-        if (!identity || (state && !(await originalGameAccess(companionHome, state, identity.principal, () => false)).readable)) {
+        if (!identity || (state && !(await originalGameAccess(companionHome, state, identity.principal)).readable)) {
             throw new Error('Unverified game owner')
         }
         for (let offset = 0; offset < events.length; offset += 10) {
@@ -129,7 +129,7 @@ function sendJson(res, status, payload) {
 // The mod always writes next to %LOCALAPPDATA%\CharacterCompanion\probably-stolen\state.json.
 const tradeModel = { baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com', apiKey: process.env.DEEPSEEK_API_KEY ?? '', model: modelStatus.model ?? '' }
 const commandDir = dirname(process.env.JINGJING_GAME_STATE_PATH ?? DEFAULT_GAME_STATE_PATH)
-const tradeJournal = new TradeJournal(join(dataDir, 'trade-actions.sqlite'))
+const tradeJournal = new TradeJournal(join(dataDir, 'trade-actions.sqlite'), { sharedGameQuotes: true })
 let readingGame = null
 function refreshGame() {
     readingGame ??= gameBridge.poll().finally(() => { readingGame = null })
@@ -143,14 +143,18 @@ async function originalIdentity() {
     const info = statSync(db, { bigint: true })
     const fileId = saveFileIdFromStat(info)
     if (!fileId || me.saveAuthority.fileId !== fileId) return null
-    const principal = ownerKey('original', db, String(info.dev), String(info.ino), String(info.birthtimeNs),
-        me.platform, me.platformUserId, me.boundAt, me.instanceId)
+    // Legacy rows could be attributed by a busy error. They reserve their physical quotes but cannot establish an actor.
+    const principal = ownerKey('original-verified-writer', fileId, me.platform, me.platformUserId, me.boundAt, me.instanceId)
     return { principal, fileId, instanceId: me.instanceId, identity: me.platformUserId }
 }
 
-async function tradeAccess({ publishing = false, observeOnly = false } = {}) {
+let currentBindingOffer = null
+async function tradeAccess({ confirmation } = {}) {
+    const grant = tradeGrant()
     let owner = null
     let bound = false
+    let confirmed = false
+    let bindingKey = null
     let state = gameBridge.snapshot()
     try {
         const identity = await originalIdentity()
@@ -159,32 +163,44 @@ async function tradeAccess({ publishing = false, observeOnly = false } = {}) {
             if (!latest.ready || latest.saveSlot !== state.saveSlot || latest.runId !== state.runId
                 || latest.sessionId !== state.sessionId) throw new Error('Reader changed')
             state = latest
-            const game = await originalGameAccess(companionHome, state, identity.principal,
-                () => !observeOnly && !publishing && tradePermission())
-            if (game.readable) owner = identity
+            const runId = state.saveSlot + ':' + state.runId
+            const key = ownerKey('original-game-binding', identity.principal, runId, state.readerSession, grant)
+            const confirm = confirmation && (() => {
+                confirmed = Boolean(key && currentBindingOffer?.key === key && currentBindingOffer.token === confirmation.token
+                    && confirmation.runId === runId && tradeGrant() === grant)
+                return confirmed
+            })
+            const game = await originalGameAccess(companionHome, state, identity.principal, confirm)
+            if (game.readable) {
+                owner = identity
+                bindingKey = key
+            }
             bound = game.bound
         }
     } catch { /* Without the verified identity this relay cannot issue an attributable command. */ }
-    const enabled = tradePermission()
+    const enabled = Boolean(grant && tradeGrant() === grant)
     const connected = readerConnected(state)
     const realModel = modelStatus.mode === 'model'
-    return { state, ...owner, enabled, connected, allowed: Boolean(enabled && connected && bound), model: realModel,
-        mode: tradingMode({ enabled, bound: Boolean(owner), connected, model: realModel, supported: tradeSupported(state) }) }
+    if (!enabled || !connected) bindingKey = null
+    if (currentBindingOffer && currentBindingOffer.key !== bindingKey) currentBindingOffer = null
+    return { state, ...owner, grant, enabled, connected, bound, confirmed, bindingKey,
+        allowed: Boolean(enabled && connected && bound), model: realModel,
+        mode: tradingMode({ enabled, bound: bound || (!enabled && Boolean(owner)), connected, model: realModel, supported: tradeSupported(state) }) }
 }
 function readerConnected(state) {
     return Boolean(state && gameBridge.connected && dirname(resolve(gameBridge.statePath)) === resolve(commandDir))
 }
 const autoTrader = createTradeRuntime({ directory: commandDir, access: tradeAccess, model: tradeModel, journal: tradeJournal,
-    mayPublish: () => tradePermission(), log: entry => logEvent(entry) })
+    mayPublish: grant => grant && tradeGrant() === grant, log: entry => logEvent(entry) })
 
 let lastTradeProjection = ''
 let lastTradeSync = 0
-function tradeRecords({ state, principal, connected }) {
+function tradeRecords({ state, principal, connected, bound }) {
     if (!principal || !connected) return []
     const runId = state ? state.saveSlot + ':' + state.runId : ''
     const actions = (state?.events ?? []).filter(e => e.runId === runId && ['item_bought', 'item_sold'].includes(e.type))
-        .map(e => receiptAction({ ...e, eventId: 'ps-event:' + e.id, readerSession: state.readerSession, operator: e.actor }, tradeJournal, principal))
-    const outstanding = tradeJournal.recent(principal, runId).filter(e => e.source === 'auto' && ['pending', 'failed'].includes(e.status))
+        .map(e => receiptAction({ ...e, eventId: 'ps-event:' + e.id, readerSession: state.readerSession, operator: e.actor }, bound ? tradeJournal : null, principal))
+    const outstanding = bound ? tradeJournal.recent(principal, runId).filter(e => e.source === 'auto' && ['pending', 'failed'].includes(e.status)) : []
     return [...actions, ...outstanding.reverse()]
 }
 
@@ -212,18 +228,19 @@ async function replyContext(question, request, assertedIdentity) {
     const access = await tradeAccess()
     if (request && [request.headers['x-characterlife-identity'], assertedIdentity].some(id => id !== undefined && id !== access.identity)) return empty
     const recent = tradeRecords(access)
-    const previous = access.connected && access.principal
+    const previous = access.connected && access.bound
         ? tradeJournal.history(access.principal, access.state.saveSlot + ':' + access.state.runId, question) : []
     const rows = selectActions([...previous, ...recent], question)
     await syncTradeContext(access, rows).catch(() => {})
-    return { rows, mode: access.mode, bound: Boolean(access.principal), local: true }
+    return { rows, mode: access.mode, bound: access.bound, readable: Boolean(access.principal), local: true }
 }
 
 function checkReply(text, question, context) {
     if (isCapabilityQuestion(question) && !isTradeHistory(question)) {
         const state = context.local ? gameBridge.snapshot() : null
-        const mode = context.local ? tradingMode({ enabled: tradePermission(), connected: readerConnected(state),
-            bound: context.bound, model: modelStatus.mode === 'model', supported: tradeSupported(state) }) : context.mode
+        const enabled = tradePermission()
+        const mode = context.local ? tradingMode({ enabled, connected: readerConnected(state),
+            bound: context.bound || (!enabled && context.readable), model: modelStatus.mode === 'model', supported: tradeSupported(state) }) : context.mode
         return checkedCapability(text, mode)
     }
     return checkedTradeReply(text, question, selectActions(context.rows, question), '我没法确认这笔操作是我完成的。')
@@ -265,12 +282,25 @@ function replyStream(context, question, emit) {
     }
 }
 
-async function handleGameAction(req, res) {
-    if (!tradePermission()) return sendJson(res, 403, { error: '当前存档未开启实验性买卖。' })
+async function handleTradeRequest(req, res, path) {
+    if (!tradePermission()) {
+        currentBindingOffer = null
+        return sendJson(res, 403, { error: '当前存档未开启实验性买卖。' })
+    }
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return sendJson(res, 415, { error: '需要 JSON。' })
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const input = (() => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return null } })()
+    if (path === '/api/game/bind') {
+        if (typeof input?.runId !== 'string' || typeof input?.token !== 'string' || !/^[a-f0-9]{64}$/.test(input.token)) {
+            return sendJson(res, 400, { error: '请选择要绑定的当前游戏局。' })
+        }
+        await refreshGame()
+        const access = await tradeAccess({ confirmation: input })
+        if (!access.enabled) return sendJson(res, 403, { error: '当前存档未开启实验性买卖。' })
+        if (!access.confirmed || !access.bound) return sendJson(res, 409, { error: '游戏局或人生已改变，请重新查看。' })
+        return sendJson(res, 200, { ok: true, bound: true, runId: input.runId })
+    }
     const action = input?.action
     if (!GAME_ACTION_NAMES.includes(action)) return sendJson(res, 400, { error: `action 只能是 ${GAME_ACTION_NAMES.join(' / ')}。` })
     const itemId = input.itemId ?? null
@@ -284,20 +314,29 @@ async function handleLocalApi(req, res, path) {
         return sendJson(res, 403, { error: '请从本机浮窗使用此接口。' })
     }
     if (req.method === 'GET' && path === '/api/game/trades') {
-        if (!tradePermission()) return sendJson(res, 200, { enabled: false, recent: [] })
+        if (!tradePermission()) {
+            currentBindingOffer = null
+            return sendJson(res, 200, { enabled: false, bound: false, recent: [] })
+        }
         await refreshGame()
-        const { principal, state, connected, enabled } = await tradeAccess()
-        if (!enabled) return sendJson(res, 200, { enabled: false, recent: [] })
-        const recent = principal && state && connected ? tradeJournal.recent(principal, state.saveSlot + ':' + state.runId, 20) : []
-        return sendJson(res, 200, { ...autoTrader.status(), recent, auto: modelStatus.mode === 'model' })
+        const { principal, state, bound, bindingKey, enabled } = await tradeAccess()
+        if (!enabled) return sendJson(res, 200, { enabled: false, bound: false, recent: [] })
+        const runId = state && state.saveSlot + ':' + state.runId
+        let bindingOffer
+        if (bindingKey && !bound) {
+            currentBindingOffer ??= { key: bindingKey, token: ownerKey(bindingKey, randomUUID()) }
+            bindingOffer = { runId, token: currentBindingOffer.token }
+        }
+        const recent = principal && bound ? tradeJournal.recent(principal, runId, 20) : []
+        return sendJson(res, 200, { ...autoTrader.status(), bound, bindingOffer, recent, auto: modelStatus.mode === 'model' })
     }
-    if (req.method === 'POST' && path === '/api/game/action') return handleGameAction(req, res)
+    if (req.method === 'POST' && (path === '/api/game/action' || path === '/api/game/bind')) return handleTradeRequest(req, res, path)
     if (req.method === 'GET' && path === '/api/microphone/settings') {
         const settings = await readFile(MIC_SETTINGS_PATH, 'utf8').then(JSON.parse).catch(() => ({}))
         return sendJson(res, 200, normalizeMicSettings(settings))
     }
     if (req.method === 'GET' && path === '/api/game/state') {
-        const access = await tradeAccess({ observeOnly: true })
+        const access = await tradeAccess()
         const state = access.principal ? access.state : null
         return sendJson(res, state ? 200 : 503, { ...gameBridge.status(), ready: Boolean(state), state })
     }

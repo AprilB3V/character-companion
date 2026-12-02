@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,15 +12,25 @@ export function ownerKey(...parts) {
     return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-export function tradePermission(saveId = null, env = process.env) {
-    if (!env.CL_TRADE_SETTINGS_PATH) return !saveId && env.JINGJING_GAME_ACTIONS === '1';
+export function tradeGrant(saveId = null, env = process.env) {
+    if (!env.CL_TRADE_SETTINGS_PATH) return !saveId && env.JINGJING_GAME_ACTIONS === '1' ? 'process' : null;
+    let file;
     try {
-        const state = JSON.parse(readFileSync(env.CL_TRADE_SETTINGS_PATH, 'utf8'));
+        // The launcher replaces this file atomically. A grant observed before a switch cannot authorize a later decision.
+        file = openSync(env.CL_TRADE_SETTINGS_PATH, 'r');
+        const info = fstatSync(file, { bigint: true });
+        const state = JSON.parse(readFileSync(file, 'utf8'));
         const active = state.active;
-        return active?.worldId === 'probably-stolen' && active.characterId === 'jingjing'
+        const allowed = active?.worldId === 'probably-stolen' && active.characterId === 'jingjing'
             && (active.saveId ?? null) === saveId && state.ports?.relay === Number(env.PORT)
             && state.settings?.[saveId ? 'probably-stolen/' + saveId : 'probably-stolen']?.['game-actions'] === true;
-    } catch { return false; }
+        return allowed ? [info.dev, info.ino, info.ctimeNs, info.mtimeNs].join('/') : null;
+    } catch { return null; }
+    finally { if (file !== undefined) closeSync(file); }
+}
+
+export function tradePermission(saveId = null, env = process.env) {
+    return tradeGrant(saveId, env) !== null;
 }
 
 export function tradingMode({ desktop, enabled, connected, bound = true, model, supported }) {
@@ -74,7 +84,8 @@ export function receiptAction(receipt, journal, principal) {
 
 // Rows live beside this life's data. The principal also identifies the verified database owner.
 export class TradeJournal {
-    constructor(path) {
+    constructor(path, { sharedGameQuotes = false } = {}) {
+        this.sharedGameQuotes = sharedGameQuotes;
         this.db = new DatabaseSync(path);
         this.db.exec(`PRAGMA busy_timeout = 3000;
             CREATE TABLE IF NOT EXISTS trade_commands (
@@ -91,12 +102,12 @@ export class TradeJournal {
         if (entry.status === 'pending' && !entry.reason) {
             // Reserve the physical offer before publishing. One SQLite statement also serializes competing relays.
             const inserted = this.db.prepare(`INSERT INTO trade_commands SELECT ?, ?, ?, ?
-                WHERE NOT EXISTS (SELECT 1 FROM trade_commands WHERE principal = ? AND runId = ?
+                WHERE NOT EXISTS (SELECT 1 FROM trade_commands WHERE (principal = ? OR ? = 1) AND runId = ?
                     AND json_extract(record, '$.sessionId') = ? AND json_extract(record, '$.action') = ?
                     AND ((json_extract(record, '$.visitKey') = ? AND json_extract(record, '$.quoteId') IS ?)
                       OR (? IS NOT NULL AND json_extract(record, '$.visitKey') IS NULL
                           AND json_extract(record, '$.itemId') IS ? AND json_extract(record, '$.price') IS ?)))`)
-                .run(entry.commandId, principal, entry.runId, data, principal, entry.runId, entry.sessionId ?? null,
+                .run(entry.commandId, principal, entry.runId, data, principal, Number(this.sharedGameQuotes), entry.runId, entry.sessionId ?? null,
                     entry.action, entry.visitKey ?? null, entry.quoteId ?? null, entry.visitKey ?? null,
                     entry.itemId ?? null, entry.price ?? null);
             if (!inserted.changes) throw Object.assign(new Error('Quote already submitted'), { code: 'CL_QUOTE_RESERVED' });
@@ -166,16 +177,16 @@ export class TradeJournal {
 
 export function createTradeRuntime({ directory, journal, access, model, log, decide, decisionMode, settleMs, mayPublish }) {
     const owners = new Map();
-    let decidingOwner = null;
-    const check = async (command, publishing = false) => {
-        const live = await access({ publishing });
-        const reservation = owners.get(command.commandId);
-        return live.allowed && live.principal && live.principal === (reservation?.principal ?? decidingOwner)
-            && (reservation?.sessionId ?? command.sessionId) === (live.state?.sessionId ?? null)
+    let deciding = null;
+    const check = async command => {
+        const live = await access();
+        const owner = owners.get(command.commandId) ?? deciding;
+        return live.allowed && live.principal && live.principal === owner?.principal && live.grant === owner.grant
+            && (owner.sessionId ?? command.sessionId) === (live.state?.sessionId ?? null)
             && command.runId === live.state?.saveSlot + ':' + live.state?.runId;
     };
     const channel = new GameCommandChannel({ dir: directory, mayPublish: async command => {
-        try { return await check(command, true) && (mayPublish?.() ?? true); }
+        try { return await check(command) && (mayPublish?.(owners.get(command.commandId)?.grant) ?? true); }
         catch { return false; }
     } });
     const trader = new AutoTrader({
@@ -187,8 +198,8 @@ export function createTradeRuntime({ directory, journal, access, model, log, dec
         async onAction(entry) {
             if (entry.status === 'pending' && !entry.reason) {
                 if (!await check(entry)) throw new Error('Trade permission changed');
-                journal.save(decidingOwner, entry);
-                owners.set(entry.commandId, { principal: decidingOwner, sessionId: entry.sessionId });
+                journal.save(deciding.principal, entry);
+                owners.set(entry.commandId, { principal: deciding.principal, grant: deciding.grant, sessionId: entry.sessionId });
             } else {
                 const owner = owners.get(entry.commandId);
                 if (owner) {
@@ -209,14 +220,14 @@ export function createTradeRuntime({ directory, journal, access, model, log, dec
         async poll() {
             const live = await access();
             await recoverOutstanding(live);
-            if (!trader.inFlight) decidingOwner = live.principal;
-            return trader.observe(live.allowed && live.model && decidingOwner === live.principal ? live.state : null);
+            if (!trader.inFlight) deciding = live;
+            return trader.observe(live.allowed && live.model && deciding?.principal === live.principal && deciding.grant === live.grant ? live.state : null);
         },
         async manual(action, itemId) {
             const live = await access();
             await recoverOutstanding(live);
             if (!live.allowed || !live.principal || trader.inFlight) return { ok: false, reason: 'permission_changed' };
-            decidingOwner = live.principal;
+            deciding = live;
             return trader.manual(action, itemId, live.state);
         },
     };

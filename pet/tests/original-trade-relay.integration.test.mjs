@@ -156,6 +156,9 @@ test('original relay checks all public chat formats and both overlay reply paths
         const capability = { text: '你现在有交易权限吗？' };
         assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
         await setSettings(true);
+        const { bindingOffer } = await (await fetch(base + '/api/game/trades')).json();
+        assert.equal(bindingOffer.runId, '1:run-A');
+        assert.equal((await post('/api/game/bind', bindingOffer)).status, 200);
         revokeDuringCompletion = true;
         assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
         assert.ok(projections.some(event => /自动交易已开启/u.test(event.summary)), 'the model started while permission was on');

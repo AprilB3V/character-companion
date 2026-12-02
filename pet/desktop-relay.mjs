@@ -5,7 +5,7 @@ import { dirname, extname, join, relative, sep, isAbsolute } from 'node:path';
 import { loadDesktopCharacter } from './desktop-character.mjs';
 import { ConversationStore } from './history-store.mjs';
 import { getModelStatus } from './model-status.mjs';
-import { createTradeRuntime, receiptAction, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs';
+import { createTradeRuntime, receiptAction, tradeGrant, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs';
 
 async function packPortrait(pack) {
     if (pack.manifest.id === 'jingjing') {
@@ -84,14 +84,15 @@ export async function startDesktopRelay() {
                 if (receipt.commandId) receiptAction(receipt, journal, principal);
             }
         }
-        const enabled = tradePermission(binding.saveId);
+        const grant = tradeGrant(binding.saveId);
+        const enabled = Boolean(grant);
         const mode = tradingMode({ enabled, connected: scene.ready, bound: scene.bound, model: realModel, supported: tradeSupported(state) });
         return { scene, state, receipts, mode: enabled && scene.bound && realModel && !principal ? 'off' : mode,
-            model: realModel, principal, allowed: Boolean(principal && enabled && scene.bound && realModel) };
+            model: realModel, principal, grant, allowed: Boolean(principal && enabled && scene.bound && realModel) };
     }
     const trader = game && createTradeRuntime({
         directory: dirname(process.env.JINGJING_GAME_STATE_PATH ?? join(home, 'probably-stolen', 'state.json')),
-        journal, access: tradeAccess, mayPublish: () => tradePermission(binding.saveId),
+        journal, access: tradeAccess, mayPublish: grant => grant && tradeGrant(binding.saveId) === grant,
         model: { model: model.model, apiKey: process.env.DEEPSEEK_API_KEY,
             baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com' },
     });

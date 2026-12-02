@@ -17,6 +17,22 @@ const INTENT = { source: 'auto', decision: 'accept', decisionMode: 'model', acti
 const RESULT = { ok: true, id: INTENT.commandId, action: 'buy', itemId: ITEM.id, price: ITEM.offer,
     cashBefore: 500, cashAfter: 380, runId: INTENT.runId, eventId: 'reader:5' };
 
+test('an original pre-attestation row blocks resubmission but cannot attribute a receipt to the verified life', () => {
+    const journal = new TradeJournal(':memory:', { sharedGameQuotes: true });
+    try {
+        journal.save('legacy-owner', INTENT);
+        journal.recover('legacy-owner', INTENT.runId, RESULT);
+        const callback = { type: 'item_bought', amount: ITEM.offer, itemName: ITEM.name, itemId: ITEM.id,
+            commandId: INTENT.commandId, readerSession: STATE.sessionId, runId: INTENT.runId, eventId: 'ps-event:reader:5' };
+        assert.equal(receiptAction(callback, journal, OWNER).actor, 'unknown');
+        assert.deepEqual(journal.recent(OWNER, INTENT.runId), []);
+        assert.throws(() => journal.save(OWNER, { ...INTENT, commandId: 'b'.repeat(32) }), { code: 'CL_QUOTE_RESERVED' });
+        assert.equal(journal.recent('legacy-owner', INTENT.runId)[0].eventId, RESULT.eventId);
+    } finally {
+        journal.close();
+    }
+});
+
 async function reopenAfterIntent(t) {
     const directory = await mkdtemp(join(tmpdir(), 'cl-trade-restart-'));
     const path = join(directory, 'trade-actions.sqlite');

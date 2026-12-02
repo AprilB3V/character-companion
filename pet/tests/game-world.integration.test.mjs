@@ -11,12 +11,13 @@ import { assembleRuntime } from '../../vendor/CharacterLife-VideoCohost/vendor/c
 import { createApiServer } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/api/server.ts';
 import { MockProvider } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/conversation/providers/mock.ts';
 import { SpyProvider } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/tests/helpers.ts';
+import { jingjingTemplate } from '../../vendor/CharacterLife-VideoCohost/examples/characters/jingjing.ts';
 
 test('game file -> relay -> real CL world route -> model context, without fabricated chat history', { timeout: 15000 }, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'jingjing-world-e2e-'));
     const provider = new SpyProvider(new MockProvider({ mode: 'in-character' }));
     const dbPath = join(directory, 'kernel.sqlite');
-    const runtime = assembleRuntime({ dbPath, worldId: 'world_jingjing_video', provider,
+    const runtime = assembleRuntime({ dbPath, worldId: 'world_jingjing_video', template: jingjingTemplate, provider,
         world: { enabled: true, worldIds: ['world_jingjing_video'], acceptObservations: true,
             allowedVerbs: [], allowedTargets: [] } });
     runtime.db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
@@ -42,7 +43,7 @@ test('game file -> relay -> real CL world route -> model context, without fabric
         relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
             env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
                 JINGJING_WORLD_TOKEN: 'test-world-token-123456', JINGJING_GAME_STATE_PATH: statePath,
-                CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_DATA_DIR: directory,
+                CHARACTER_COMPANION_HOME: directory, CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_DATA_DIR: directory,
                 HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
             stdio: ['ignore', 'pipe', 'pipe'],
         });

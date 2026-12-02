@@ -484,8 +484,15 @@ function settingRow(w, setting) {
 }
 
 function renderWorldSettings() {
+    const offer = state.catalog.bindingOffer;
     const panels = state.catalog.worlds.filter(w => w.settings?.length && (state.browseOnly || !state.saveId || w.id === state.worldId)).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
-        el('h3', {}, `「${w.name}」设置`), w.settings.map(setting => settingRow(w, setting))));
+        el('h3', {}, `「${w.name}」设置`), w.settings.map(setting => settingRow(w, setting)),
+        offer && (state.browseOnly || !state.saveId) && w.id === 'probably-stolen' ? el('button', { type: 'button', onclick: async event => {
+            event.currentTarget.disabled = true;
+            const result = await api('/api/bind-original-game', offer);
+            await refresh();
+            notice($('worldNotice'), result.ok ? 'ok' : 'bad', result.message);
+        } }, '允许原始当铺在游戏局 ' + offer.runId + ' 交易') : null));
     $('worldSettings').replaceChildren(...panels);
 }
 

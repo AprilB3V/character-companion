@@ -160,9 +160,18 @@ const session = createSession({
     stop: ({ includeKernel }) => runPowerShell(join(HERE, 'stop.ps1'), ['-Installed', ...(includeKernel ? ['-IncludeCl'] : [])], { cwd: ROOT, timeoutMs: 60_000 }),
 });
 
+function originalShopUrl(view) {
+    const { active, ports } = view;
+    return active?.worldId === 'probably-stolen' && active.characterId === 'jingjing' && !active.saveId && ports
+        ? 'http://127.0.0.1:' + ports.relay : null;
+}
+
 async function catalogView() {
     const { characters, worlds, problems } = await combinedCatalog();
     const { settings: savedSettings, ...sessionView } = await session.status();
+    const shop = originalShopUrl(sessionView);
+    const bindingOffer = shop ? await fetch(shop + '/api/game/trades', { signal: AbortSignal.timeout(2500) })
+        .then(async response => response.ok ? (await response.json()).bindingOffer ?? null : null).catch(() => null) : null;
     const worldViews = [];
     for (const world of worlds) {
         const { checks, canEnter } = await checkWorld(world, checkContext);
@@ -181,6 +190,7 @@ async function catalogView() {
             ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves })),
         draftModel: (await draftModelConfig())?.model ?? null,
         worlds: worldViews,
+        bindingOffer,
         namedTradeSettings: Object.fromEntries((characters.find(c => c.id === 'jingjing')?.saves ?? []).map(save =>
             [save.id, savedSettings['probably-stolen/' + save.id]?.['game-actions'] === true])),
         problems: problems.length,
@@ -269,6 +279,13 @@ const routes = {
     },
     'POST /api/enter': async body => session.enter(String(body.characterId ?? ''), String(body.worldId ?? ''), body.saveId),
     'POST /api/leave': async () => session.leave(),
+    'POST /api/bind-original-game': async ({ runId, token }) => {
+        const shop = originalShopUrl(await session.status());
+        if (!shop) return { ok: false, message: '请先进入原始当铺。' };
+        const response = await fetch(shop + '/api/game/bind', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ runId, token }), signal: AbortSignal.timeout(6000) });
+        return { ok: response.ok, message: response.ok ? '已关联游戏局 ' + runId : '游戏局或交易授权已改变，请刷新后再确认。' };
+    },
     'POST /api/world-setting': async body => session.setSetting(String(body.worldId ?? ''), String(body.settingId ?? ''), body.value, body.saveId ?? null),
     'POST /api/open-settings': async () => { detached(process.execPath, [join(HERE, 'config-app.mjs')]); return { ok: true }; },
     'POST /api/open-reader': async () => { detached('rundll32.exe', ['url.dll,FileProtocolHandler', READER_URL]); return { ok: true }; },

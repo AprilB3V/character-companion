@@ -141,7 +141,9 @@ if (process.argv[2] === '--life-service') {
         await writeJson(statePath, scene);
     }
 
-    const trades = async () => (await json(relayUrl + '/api/game/trades')).data.recent;
+    const tradeStatus = async () => (await json(relayUrl + '/api/game/trades')).data;
+    const trades = async () => (await tradeStatus()).recent;
+    const bind = offer => json(relayUrl + '/api/game/bind', { body: offer });
     const buy = () => json(relayUrl + '/api/game/action', { body: { action: 'buy', itemId: 'lamp' } });
 
     async function connect(life, dbPath = life.dbPath, token = TOKEN) {
@@ -223,8 +225,47 @@ if (process.argv[2] === '--life-service') {
         await snapshot('run-a', 'quote-a');
         let commandA;
         let commandB;
+        await t.test('unclaimed games require explicit confirmation; changes to run, reader, permission and relay expire offers', async () => {
+            await connect(a);
+            const first = (await tradeStatus()).bindingOffer;
+            assert.equal(first.runId, '1:run-a');
+            await denied();
+            await snapshot('preview', 'preview-quote');
+            assert.equal((await bind(first)).status, 409);
+            const preview = (await tradeStatus()).bindingOffer;
+            assert.equal(preview.runId, '1:preview');
+            scene = { ...scene, sessionId: 'reader-restarted', capturedAt: Date.now() };
+            await writeJson(statePath, scene);
+            assert.equal((await bind(preview)).status, 409);
+            const revoked = (await tradeStatus()).bindingOffer;
+            await settings(false);
+            assert.equal((await bind(revoked)).status, 403);
+            assert.equal((await json(relayUrl + '/api/game/state')).data.state.runId, 'preview');
+            await settings(true);
+            assert.equal((await bind(revoked)).status, 409);
+            const unseenRevocation = (await tradeStatus()).bindingOffer;
+            await settings(false);
+            await settings(true);
+            assert.equal((await bind(unseenRevocation)).status, 409);
+            const previous = (await tradeStatus()).bindingOffer;
+            await connect(a);
+            assert.equal((await bind(previous)).status, 409);
+            await connect(b);
+            assert.equal((await bind(previous)).status, 409);
+            await denied();
+            assert.equal((await named.inspect()).canBind, true);
+            await snapshot('run-a', 'quote-a');
+        });
         await t.test('correct live service A accepts a command; named entry cannot bind or read its receipt', async () => {
             await connect(a);
+            const offer = (await tradeStatus()).bindingOffer;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const reply = await bind(offer);
+                assert.deepEqual(reply, { status: 200, data: { ok: true, bound: true, runId: '1:run-a' } });
+            }
+            const status = await tradeStatus();
+            assert.equal(status.bound, true);
+            assert.equal(status.bindingOffer, undefined);
             commandA = await accepted();
             await assert.rejects(named.bind('1:run-a'), { status: 409 });
             await assert.rejects(named.receipt('ps-event:' + READER + ':1'), { status: 409 });
@@ -232,6 +273,7 @@ if (process.argv[2] === '--life-service') {
         await t.test('wrong occupied, closed and missing database paths refuse commands', async () => {
             await connect(a, b.dbPath);
             await denied();
+            assert.equal((await tradeStatus()).bindingOffer, undefined);
             assert.deepEqual(await trades(), []);
             const closed = join(home, 'closed.sqlite');
             new core.CharacterDatabase(closed).close();
@@ -248,8 +290,12 @@ if (process.argv[2] === '--life-service') {
             await connect(b);
             await denied();
             assert.deepEqual(await trades(), []);
+            assert.equal((await tradeStatus()).bindingOffer, undefined);
             await snapshot('run-b', 'quote-b');
-            await trades();
+            const { bindingOffer } = await tradeStatus();
+            assert.equal(bindingOffer.runId, '1:run-b');
+            await denied();
+            assert.equal((await bind(bindingOffer)).status, 200);
             commandB = await accepted();
             assert.notEqual(commandB, commandA);
             assert.deepEqual((await trades()).map(row => row.commandId), [commandB]);

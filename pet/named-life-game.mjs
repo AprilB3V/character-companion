@@ -32,7 +32,7 @@ function verifiedRun(state, now) {
         && typeof state.readerSession === 'string' && READER_ID.test(state.readerSession) && state.capturedAt <= now;
 }
 
-export async function originalGameAccess(home, state, principal, mayClaim) {
+export async function originalGameAccess(home, state, principal, confirmBinding) {
     if (!principal || !verifiedRun(state, Date.now())) return { readable: false, bound: false };
     const { dir } = await loadSave(home, 'jingjing', null);
     const registry = openRegistry(join(dir, 'named-game.sqlite'));
@@ -40,7 +40,7 @@ export async function originalGameAccess(home, state, principal, mayClaim) {
     // Original lives can visit multiple runs. Named save IDs cannot contain a colon.
     const owner = 'original:' + principal + ':' + runId;
     return useRegistry(registry, db => {
-        if (mayClaim()) {
+        if (confirmBinding?.()) {
             db.prepare('INSERT OR IGNORE INTO runs VALUES (?, ?, ?, ?, ?)').run(runId, owner,
                 state.readerSession, state.readerSeq, Date.now());
         }

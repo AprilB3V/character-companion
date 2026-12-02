@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,4 +83,34 @@ test('the normal menu keeps the selected life on enter, double-click and continu
     await page.reload();
     await expectEnter(() => page.locator('#continueBtn').click(), named);
     assert.equal(submitted.length, 4);
+
+    let offer = { runId: '1:menu-run', token: 'fixture-offer' };
+    const confirmed = [];
+    const relay = createServer(async (request, response) => {
+        response.setHeader('Content-Type', 'application/json');
+        if (request.url === '/api/status') return response.end(JSON.stringify({ relayPid: process.pid, cl: { connected: true, character: { id: 'jingjing' } } }));
+        if (request.url === '/api/game/trades') return response.end(JSON.stringify({ bindingOffer: offer }));
+        if (request.url === '/api/game/bind' && request.method === 'POST') {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            confirmed.push(JSON.parse(Buffer.concat(chunks).toString()));
+            offer = null;
+            return response.end(JSON.stringify({ ok: true }));
+        }
+        response.writeHead(404).end();
+    });
+    await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
+    try {
+        const port = relay.address().port;
+        await writeFile(join(home, 'running-processes.json'), JSON.stringify({ installed: true, relay: process.pid, relayPort: port }));
+        await writeState(join(home, 'launcher', 'state.json'), { active: pair, last: pair, ports: { relay: port, cl: 8787, console: 8788 } });
+        await page.reload();
+        await page.locator('#worldsBtn').click();
+        assert.deepEqual(confirmed, []);
+        await page.getByRole('button', { name: '允许原始当铺在游戏局 1:menu-run 交易' }).click();
+        await page.getByText('已关联游戏局 1:menu-run', { exact: true }).waitFor();
+        assert.deepEqual(confirmed, [{ runId: '1:menu-run', token: 'fixture-offer' }]);
+    } finally {
+        await new Promise(resolve => relay.close(resolve));
+    }
 });
