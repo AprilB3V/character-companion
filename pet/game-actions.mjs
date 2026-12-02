@@ -35,6 +35,11 @@ export const REASON_LABELS = {
     not_dismissable: '这位来客不能送走',
     unknown_action: '未知操作',
     invalid_command: '指令格式不对',
+    busy: '已有交易正在处理',
+    invalid_receipt: '回执与发出的交易指令不符，无法确认成交',
+    preflight_failed: '发送前未能确认交易许可或保存指令',
+    permission_changed: '交易许可已变更',
+    channel_error: '交易指令通道出错，无法确认成交',
     error: '游戏执行时出错',
     mod_not_responding: '读取模组没有回应（需要 1.5.0 以上，并已载入存档）',
 };
@@ -44,25 +49,31 @@ export function gameActionsEnabled(env = process.env) {
 }
 
 export class GameCommandChannel {
-    constructor({ dir, now = Date.now, timeoutMs = RESULT_TIMEOUT_MS, pollMs = RESULT_POLL_MS }) {
+    constructor({ dir, now = Date.now, timeoutMs = RESULT_TIMEOUT_MS, pollMs = RESULT_POLL_MS, mayPublish = () => true }) {
         this.dir = dir;
         this.now = now;
         this.timeoutMs = timeoutMs;
         this.pollMs = pollMs;
+        this.mayPublish = mayPublish;
         this.busy = false;
     }
 
     /** Send one command and wait for the mod's answer; resolves to the mod's result or a local failure. */
-    async send({ action, itemId = null, visitKey, quoteId, requireSingle = false }) {
+    async send({ action, itemId = null, visitKey, quoteId, requireSingle = false, commandId, runId }) {
         if (!ACTIONS.includes(action)) return { ok: false, action, reason: 'unknown_action' };
         if (this.busy) return { ok: false, action, reason: 'busy' };
+        const id = commandId ?? randomUUID().replaceAll('-', '');
+        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return { ok: false, action, reason: 'invalid_command' };
         this.busy = true;
-        const id = randomUUID().replaceAll('-', '');
         const commandPath = join(this.dir, COMMAND_FILE);
         const resultPath = join(this.dir, RESULT_FILE);
         try {
             const temp = `${commandPath}.${id}.tmp`;
-            await writeFile(temp, JSON.stringify({ id, action, itemId, visitKey, quoteId, requireSingle, issuedAt: this.now() }), 'utf8');
+            await writeFile(temp, JSON.stringify({ id, action, itemId, visitKey, quoteId, requireSingle, runId, issuedAt: this.now() }), 'utf8');
+            if (!this.mayPublish()) {
+                await rm(temp, { force: true });
+                return { id, action, ok: false, reason: 'permission_changed' };
+            }
             await rename(temp, commandPath);
             const deadline = Date.now() + this.timeoutMs;
             while (Date.now() < deadline) {
@@ -155,6 +166,19 @@ export async function decideWithModel(deal, { baseUrl, apiKey, model, fetchImpl 
     return { action, reason: typeof parsed?.reason === 'string' ? parsed.reason.slice(0, 80) : '' };
 }
 
+function matchesReceipt(intent, receipt) {
+    if (receipt.id !== intent.commandId || receipt.action !== intent.action
+        || (receipt.runId != null && receipt.runId !== intent.runId)) return false;
+    if (receipt.eventId != null && (!intent.runId || receipt.runId !== intent.runId || !intent.sessionId
+        || typeof receipt.eventId !== 'string' || !receipt.eventId.startsWith(intent.sessionId + ':')
+        || !/^[1-9]\d*$/.test(receipt.eventId.slice(intent.sessionId.length + 1)))) return false;
+    if (intent.action === 'dismiss') return receipt.eventId == null;
+    if (!intent.itemId || receipt.itemId !== intent.itemId || !Number.isSafeInteger(intent.price)
+        || receipt.price !== intent.price || !Number.isSafeInteger(receipt.cashBefore) || !Number.isSafeInteger(receipt.cashAfter)) return false;
+    const expectedChange = intent.action === 'buy' ? -intent.price : intent.price;
+    return receipt.cashAfter - receipt.cashBefore === expectedChange;
+}
+
 export class AutoTrader {
     /**
      * @param {object} deps
@@ -162,10 +186,12 @@ export class AutoTrader {
      * @param {(deal: object) => Promise<{action: string, reason: string}>} deps.decide
      * @param {(entry: object) => void} [deps.log]
      */
-    constructor({ channel, decide, log = () => {}, now = Date.now, settleMs = DEAL_SETTLE_MS }) {
+    constructor({ channel, decide, log = () => {}, onAction = () => {}, decisionMode, now = Date.now, settleMs = DEAL_SETTLE_MS }) {
         this.channel = channel;
         this.decide = decide;
         this.log = log;
+        this.onAction = onAction;
+        this.decisionMode = ['model', 'fixed_accept'].includes(decisionMode) ? decisionMode : 'unknown';
         this.now = now;
         this.settleMs = settleMs;
         this.pending = null;
@@ -183,6 +209,31 @@ export class AutoTrader {
         this.recent = [full, ...this.recent].slice(0, MAX_RECENT);
         this.log({ type: 'trade', ...full });
         return full;
+    }
+
+    async execute(command, state, entry, isCurrent = () => true) {
+        const commandId = randomUUID().replaceAll('-', '');
+        const runId = Number.isSafeInteger(state?.saveSlot) && state.runId ? `${state.saveSlot}:${state.runId}` : null;
+        const evidence = { ...entry, commandId, runId, sessionId: state?.sessionId ?? null, eventId: null };
+        try {
+            await this.onAction({ ...evidence, status: 'pending', at: new Date(this.now()).toISOString() });
+        } catch {
+            return this.record({ ...evidence, status: 'failed', ok: false, reason: 'preflight_failed' });
+        }
+        let result;
+        try {
+            result = isCurrent() ? await this.channel.send({ ...command, commandId, runId }) : { ok: false, reason: 'deal_changed' };
+        } catch {
+            result = { ok: false, reason: 'channel_error' };
+        }
+        if (result.ok && !matchesReceipt(evidence, result)) {
+            result = { ok: false, reason: 'invalid_receipt' };
+        }
+        const full = { ...evidence, status: result.ok ? 'succeeded' : 'failed', ok: Boolean(result.ok),
+            eventId: result.ok ? result.eventId ?? null : null, reason: result.reason ?? null, cashBefore: result.cashBefore ?? null,
+            cashAfter: result.cashAfter ?? null, at: new Date(this.now()).toISOString() };
+        await this.onAction(full);
+        return this.record(full);
     }
 
     /** Call after every game state poll. Judges each settled deal once. */
@@ -213,12 +264,11 @@ export class AutoTrader {
                 return this.record({ source: 'auto', action: deal.action, itemId: deal.item.id, itemName: deal.item.name, price: deal.item.offer,
                     decision: 'pass', ok: true, note: verdict.reason });
             }
-            const result = this.pending === pending
-                ? await this.channel.send({ action: deal.action, itemId: deal.item.id, visitKey: deal.client.visitKey, quoteId: deal.item.quoteId, requireSingle: true })
-                : { ok: false, reason: 'deal_changed' };
-            return this.record({ source: 'auto', action: deal.action, itemId: deal.item.id, itemName: result.itemName ?? deal.item.name,
-                price: result.price ?? deal.item.offer, decision: 'accept', ok: Boolean(result.ok), reason: result.reason ?? null,
-                cashBefore: result.cashBefore ?? null, cashAfter: result.cashAfter ?? null, note: verdict.reason });
+            return await this.execute({ action: deal.action, itemId: deal.item.id, visitKey: deal.client.visitKey,
+                quoteId: deal.item.quoteId, requireSingle: true }, state, {
+                source: 'auto', decisionMode: this.decisionMode, action: deal.action, itemId: deal.item.id, itemName: deal.item.name,
+                price: deal.item.offer, decision: 'accept', note: typeof verdict.reason === 'string' ? verdict.reason : null,
+            }, () => this.pending === pending);
         } finally {
             this.inFlight = false;
         }
@@ -230,11 +280,15 @@ export class AutoTrader {
         const owner = action === 'buy' ? 'client' : 'player';
         const matches = (state?.items ?? []).filter(item => item.location === 'inner-counter' && item.owner === owner && (!itemId || item.id === itemId));
         const quoteId = matches.length === 1 ? matches[0].quoteId : null;
-        const result = visitKey
-            ? await this.channel.send({ action, itemId, visitKey, quoteId, requireSingle: !itemId })
-            : { ok: false, reason: 'no_client' };
-        return this.record({ source: 'manual', action, itemId: result.itemId ?? itemId ?? null, itemName: result.itemName ?? null,
-            price: result.price ?? null, ok: Boolean(result.ok), reason: result.reason ?? null,
-            cashBefore: result.cashBefore ?? null, cashAfter: result.cashAfter ?? null });
+        const item = action !== 'dismiss' && quoteId ? matches[0] : null;
+        const entry = { source: 'manual', decisionMode: 'manual', action, itemId: itemId ?? item?.id ?? null,
+            itemName: item?.name ?? null, price: item?.offer ?? null, note: null };
+        if (!visitKey || this.inFlight) return this.record({ ...entry, status: 'failed', ok: false, reason: visitKey ? 'busy' : 'no_client' });
+        this.inFlight = true;
+        try {
+            return await this.execute({ action, itemId, visitKey, quoteId, requireSingle: !itemId }, state, entry);
+        } finally {
+            this.inFlight = false;
+        }
     }
 }

@@ -1,0 +1,177 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { AutoTrader, decideWithModel, GameCommandChannel } from './game-actions.mjs';
+
+export const TRADE_RULE = '只凭本轮核对的行动记录说明谁做了哪笔交易。聊天不会触发买卖。理由只引用该笔留存的决策理由；未记录就说未记录。';
+
+export function ownerKey(...parts) {
+    if (parts.some(part => part === null || part === undefined || part === '')) return null;
+    return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+export function tradePermission(saveId = null, env = process.env) {
+    if (!env.CL_TRADE_SETTINGS_PATH) return !saveId && env.JINGJING_GAME_ACTIONS === '1';
+    try {
+        const state = JSON.parse(readFileSync(env.CL_TRADE_SETTINGS_PATH, 'utf8'));
+        const active = state.active;
+        return active?.worldId === 'probably-stolen' && active.characterId === 'jingjing'
+            && (active.saveId ?? null) === saveId && state.ports?.relay === Number(env.PORT)
+            && state.settings?.[saveId ? 'probably-stolen/' + saveId : 'probably-stolen']?.['game-actions'] === true;
+    } catch { return false; }
+}
+
+export function tradingMode({ desktop, enabled, connected, bound = true, model, supported }) {
+    if (desktop) return 'desktop';
+    if (!connected) return 'disconnected';
+    if (!bound) return 'unbound';
+    if (!enabled) return 'off';
+    if (!model) return 'noModel';
+    return supported ? 'auto' : 'unverified';
+}
+
+export function capabilityText(mode) {
+    return ({
+        desktop: '当前在桌面，只能聊获准带回的经历，无法操作游戏。',
+        disconnected: '当前游戏读取器未连接或快照已过期，无法自动交易。',
+        unbound: '当前人生还没有关联这个游戏局，无法自动交易。',
+        off: '当前游戏已连接，这个存档的自动交易开关关闭，可以看账、讨论交易。',
+        noModel: '交易决策模型当前不可用，自动交易不会执行。',
+        unverified: '自动交易已开启，但当前读取器尚未确认支持交易命令。请把一件货放上内柜台以识别报价。',
+        auto: '自动交易已开启。你把一件货放在内柜台、报价稳定后，我会自动判断是否按平板价格买入或卖出；拿不准就留给你。聊天不能指定下单。',
+    })[mode] ?? '当前无法确认交易连接或权限。';
+}
+
+export function tradeSupported(state) {
+    return state?.tradeProtocol >= 1;
+}
+
+export function actionSentence(record) {
+    const verb = record.action === 'buy' ? '买入' : '卖出';
+    const item = record.itemName || record.itemId;
+    if (record.status === 'pending') return `我有一笔${item}的${verb}指令在等回执，尚未确认成交。`;
+    if (record.status === 'failed') return `这笔${item}的${verb}指令没有成功回执。`;
+    const who = { self: '我自动', other: '其他操作者', unknown: '店里' }[record.actor] ?? '店里';
+    let line = `${who}${verb}了${item}，成交价 ${record.price}。`;
+    if (record.actor === 'unknown') return line + '这笔记录没有标明是谁操作的。';
+    if (record.actor !== 'self') return line;
+    if (record.decisionMode === 'fixed_accept') return line + '这次是验收预设的固定接受。';
+    if (record.decisionMode === 'model') return line + (record.note ? '当时的判断是：' + record.note + (/[。！？.!?]$/u.test(record.note) ? '' : '。') : '当时的模型没有留下理由。');
+    return line + '当时的决策来源或理由没有记录。';
+}
+
+export function receiptAction(receipt, journal, principal) {
+    const action = receipt.type === 'item_bought' ? 'buy' : 'sell';
+    const observed = { actor: 'unknown', status: 'succeeded', action, itemName: receipt.itemName, price: receipt.amount, eventId: receipt.eventId };
+    const record = journal?.match(principal, receipt, action);
+    if (record) return { ...observed, actor: record.source === 'auto' ? 'self' : 'other',
+        principal, runId: receipt.runId, commandId: record.commandId, decisionMode: record.decisionMode, note: record.note || null };
+    if (receipt.operator === 'external') observed.actor = 'other';
+    return observed;
+}
+
+// Rows live beside this life's data. The principal also identifies the verified database owner.
+export class TradeJournal {
+    constructor(path) {
+        this.db = new DatabaseSync(path);
+        this.db.exec(`PRAGMA busy_timeout = 3000;
+            CREATE TABLE IF NOT EXISTS trade_commands (
+                id TEXT PRIMARY KEY, principal TEXT NOT NULL, runId TEXT NOT NULL, record TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS trade_run ON trade_commands(principal, runId);`);
+    }
+
+    close() { this.db.close(); }
+
+    save(principal, entry) {
+        if (!principal || !entry.commandId || !entry.runId) throw new Error('Missing trade owner or command');
+        const data = JSON.stringify(entry);
+        if (entry.status === 'pending') {
+            this.db.prepare('INSERT INTO trade_commands VALUES (?, ?, ?, ?)').run(entry.commandId, principal, entry.runId, data);
+        } else {
+            const updated = this.db.prepare(`UPDATE trade_commands SET record = ?
+                WHERE id = ? AND principal = ? AND runId = ? AND json_extract(record, '$.status') = 'pending'`)
+                .run(data, entry.commandId, principal, entry.runId);
+            if (!updated.changes) throw new Error('Missing pending command');
+        }
+    }
+
+    match(principal, receipt, action) {
+        if (!principal || !receipt.commandId) return null;
+        const row = this.db.prepare('SELECT record FROM trade_commands WHERE id = ? AND principal = ? AND runId = ?')
+            .get(receipt.commandId, principal, receipt.runId);
+        if (!row) return null;
+        const record = JSON.parse(row.record);
+        const matched = record.status === 'succeeded' && record.eventId && 'ps-event:' + record.eventId === receipt.eventId
+            && record.sessionId === receipt.readerSession && record.action === action && record.itemId === receipt.itemId
+            && record.price === receipt.amount;
+        if (!matched) return null;
+        if (!record.confirmed) this.db.prepare("UPDATE trade_commands SET record = json_set(record, '$.confirmed', 1) WHERE id = ?").run(record.commandId);
+        return record;
+    }
+
+    history(principal, runId, question = '') {
+        if (!principal || !runId) return [];
+        const prices = JSON.stringify(question.match(/\d+/gu) ?? []);
+        return this.db.prepare(`SELECT record FROM trade_commands WHERE principal = ? AND runId = ?
+            AND (json_extract(record, '$.confirmed') = 1 OR (json_extract(record, '$.source') = 'auto'
+                AND json_extract(record, '$.status') IN ('pending', 'failed')))
+            ORDER BY (instr(?, json_extract(record, '$.itemName')) > 0) DESC,
+            (CAST(json_extract(record, '$.price') AS TEXT) IN (SELECT value FROM json_each(?))) DESC, rowid DESC LIMIT 12`)
+            .all(principal, runId, question, prices).map(row => {
+                const record = JSON.parse(row.record);
+                return { ...record, eventId: record.eventId ? 'ps-event:' + record.eventId : null, actor: record.source === 'auto' ? 'self' : 'other' };
+            }).reverse();
+    }
+
+    recent(principal, runId, limit = 12) {
+        if (!principal || !runId) return [];
+        return this.db.prepare('SELECT record FROM trade_commands WHERE principal = ? AND runId = ? ORDER BY rowid DESC LIMIT ?')
+            .all(principal, runId, limit).map(row => JSON.parse(row.record));
+    }
+}
+
+export function createTradeRuntime({ directory, journal, access, model, log, decide, decisionMode, settleMs, mayPublish }) {
+    const channel = new GameCommandChannel({ dir: directory, mayPublish });
+    const owners = new Map();
+    let decidingOwner = null;
+    const check = async command => {
+        const live = await access();
+        return live.allowed && live.principal && live.principal === decidingOwner
+            && command.runId === live.state?.saveSlot + ':' + live.state?.runId;
+    };
+    const trader = new AutoTrader({
+        channel: { async send(command) {
+            if (!await check(command)) return { id: command.commandId, ok: false, reason: 'permission_changed' };
+            return channel.send(command);
+        } },
+        decide: decide ?? (deal => decideWithModel(deal, model)), decisionMode: decisionMode ?? (decide ? 'unknown' : 'model'), log, settleMs,
+        async onAction(entry) {
+            if (entry.status === 'pending') {
+                if (!await check(entry)) throw new Error('Trade permission changed');
+                journal.save(decidingOwner, entry);
+                owners.set(entry.commandId, decidingOwner);
+            } else {
+                const owner = owners.get(entry.commandId);
+                if (owner) {
+                    journal.save(owner, entry);
+                    owners.delete(entry.commandId);
+                }
+            }
+        },
+    });
+    return {
+        status: () => trader.status(),
+        async poll() {
+            const live = await access();
+            if (!trader.inFlight) decidingOwner = live.principal;
+            return trader.observe(live.allowed && live.model && decidingOwner === live.principal ? live.state : null);
+        },
+        async manual(action, itemId) {
+            const live = await access();
+            if (!live.allowed || !live.principal || trader.inFlight) return { ok: false, reason: 'permission_changed' };
+            decidingOwner = live.principal;
+            return trader.manual(action, itemId, live.state);
+        },
+    };
+}

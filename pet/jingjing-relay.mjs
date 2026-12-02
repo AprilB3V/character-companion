@@ -6,14 +6,17 @@
 import http from 'node:http'
 import https from 'node:https'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
+import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { ConversationStore } from './history-store.mjs'
 import { randomUUID } from 'node:crypto'
 import { GameWorldBridge, DEFAULT_GAME_STATE_PATH, DEFAULT_GAME_STATE_PATHS } from './game-world.mjs'
-import { ACTIONS as GAME_ACTION_NAMES, AutoTrader, GameCommandChannel, REASON_LABELS, decideWithModel, gameActionsEnabled } from './game-actions.mjs'
+import { ACTIONS as GAME_ACTION_NAMES, REASON_LABELS } from './game-actions.mjs'
+import { actionSentence, capabilityText, createTradeRuntime, ownerKey, receiptAction, tradePermission, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs'
+import { checkedTradeReply, checkedCapability, isCapabilityQuestion, isTradeHistory, selectActions } from './trade-reply.mjs'
 import { readNativeReply } from './native-stream.mjs'
 import { normalizeMicSettings } from './voice-input.mjs'
 import { servePresentation } from './presentation-http.mjs'
@@ -114,15 +117,139 @@ function sendJson(res, status, payload) {
 // Experimental trading (world setting "实验性功能"): commands go through the reader mod's command channel.
 // The mod always writes next to %LOCALAPPDATA%\CharacterCompanion\probably-stolen\state.json.
 const tradeModel = { baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com', apiKey: process.env.DEEPSEEK_API_KEY ?? '', model: modelStatus.model ?? '' }
-const autoTrader = gameActionsEnabled() ? new AutoTrader({
-    channel: new GameCommandChannel({ dir: dirname(process.env.JINGJING_GAME_STATE_PATH ?? DEFAULT_GAME_STATE_PATH) }),
-    // Only a real model judges deals; demo mode keeps the manual test command.
-    decide: modelStatus.mode === 'model' ? deal => decideWithModel(deal, tradeModel) : async () => ({ action: 'pass', reason: '演示模式不自动成交' }),
-    log: entry => logEvent(entry),
-}) : null
+const commandDir = dirname(process.env.JINGJING_GAME_STATE_PATH ?? DEFAULT_GAME_STATE_PATH)
+const tradeJournal = new TradeJournal(join(dataDir, 'trade-actions.sqlite'))
+let readingGame = null
+function refreshGame() {
+    readingGame ??= gameBridge.poll().finally(() => { readingGame = null })
+    return readingGame
+}
+async function tradeAccess() {
+    let principal = null
+    let instanceId = null
+    let identity = null
+    try {
+        const me = await clIdentity()
+        identity = me.platformUserId
+        instanceId = me.instanceId
+        const db = resolve(process.env.CHARACTERLIFE_VIDEO_DB)
+        const info = statSync(db, { bigint: true })
+        let verified = false
+        let ownerDb
+        try {
+            ownerDb = new DatabaseSync(db, { readOnly: true })
+            const bound = ownerDb.prepare('SELECT instance_id, created_at FROM platform_identities WHERE platform=? AND platform_user_id=?')
+                .get(me.platform, me.platformUserId)
+            verified = bound && bound.instance_id === instanceId && bound.created_at === me.boundAt
+        } catch (error) {
+            // The live kernel holds an EXCLUSIVE lock. Its authenticated binding and the configured file's identity still scope the ledger.
+            if ([5, 6].includes(error.errcode & 255)) verified = true
+        } finally { ownerDb?.close() }
+        if (verified) principal = ownerKey('original', db, String(info.dev), String(info.ino), String(info.birthtimeNs),
+            me.platform, me.platformUserId, me.boundAt, instanceId)
+    } catch { /* Without the verified identity this relay cannot issue an attributable command. */ }
+    const state = gameBridge.snapshot()
+    const enabled = tradePermission()
+    const connected = readerConnected(state)
+    const realModel = modelStatus.mode === 'model'
+    return { state, principal, instanceId, identity, enabled, connected, allowed: Boolean(enabled && connected && principal), model: realModel,
+        mode: tradingMode({ enabled, bound: Boolean(principal), connected, model: realModel, supported: tradeSupported(state) }) }
+}
+function readerConnected(state) {
+    return Boolean(state && gameBridge.connected && dirname(resolve(gameBridge.statePath)) === resolve(commandDir))
+}
+const autoTrader = createTradeRuntime({ directory: commandDir, access: tradeAccess, model: tradeModel, journal: tradeJournal,
+    mayPublish: () => tradePermission(), log: entry => logEvent(entry) })
+
+let lastTradeProjection = ''
+let lastTradeSync = 0
+function tradeRecords({ state, principal, connected }) {
+    if (!principal || !connected) return []
+    const runId = state ? state.saveSlot + ':' + state.runId : ''
+    const actions = (state?.events ?? []).filter(e => e.runId === runId && ['item_bought', 'item_sold'].includes(e.type))
+        .map(e => receiptAction({ ...e, eventId: 'ps-event:' + e.id, readerSession: state.readerSession, operator: e.actor }, tradeJournal, principal))
+    const outstanding = tradeJournal.recent(principal, runId).filter(e => e.source === 'auto' && ['pending', 'failed'].includes(e.status))
+    return [...actions, ...outstanding.reverse()]
+}
+
+async function syncTradeContext(access, rows) {
+    const { state, mode, principal, instanceId } = access
+    if (!WORLD_TOKEN || !instanceId || !principal) return
+    const runId = state ? state.saveSlot + ':' + state.runId : ''
+    const lines = rows.slice(-12).map(actionSentence)
+    const projection = JSON.stringify([principal, runId, mode, lines])
+    const now = Date.now()
+    if (projection === lastTradeProjection && now - lastTradeSync < 8000) return
+    const event = { instanceId, eventId: 'ps-trader:' + randomUUID(), kind: 'observation', actionId: null, result: null,
+        atWorldTimeMs: now, summary: capabilityText(mode), code: null, facts: [{ key: 'source', value: 'probably-stolen' },
+            { key: 'runId', value: runId || 'unknown' }, ...lines.map((value, i) => ({ key: 'trade.' + i, value: value.slice(0, 200) }))] }
+    const result = await clRequest('/v1/world/events', { method: 'POST', headers: { Authorization: 'Bearer ' + WORLD_TOKEN },
+        body: JSON.stringify({ worldId: 'world_jingjing_video', events: [event] }), signal: AbortSignal.timeout(5000) })
+    if (result.accepted?.length) { lastTradeProjection = projection; lastTradeSync = now }
+}
+
+async function replyContext(question, request, assertedIdentity) {
+    const empty = { rows: [], mode: 'disconnected', local: false }
+    if (request && (!CL_TOKEN || request.headers.authorization !== 'Bearer ' + CL_TOKEN)) return empty
+    await refreshGame()
+    const access = await tradeAccess()
+    if (request && [request.headers['x-characterlife-identity'], assertedIdentity].some(id => id !== undefined && id !== access.identity)) return empty
+    const recent = tradeRecords(access)
+    const previous = access.connected && access.principal
+        ? tradeJournal.history(access.principal, access.state.saveSlot + ':' + access.state.runId, question) : []
+    const rows = selectActions([...previous, ...recent], question)
+    await syncTradeContext(access, rows).catch(() => {})
+    return { rows, mode: access.mode, bound: Boolean(access.principal), local: true }
+}
+
+function checkReply(text, question, context) {
+    if (isCapabilityQuestion(question) && !isTradeHistory(question)) {
+        const state = context.local ? gameBridge.snapshot() : null
+        const mode = context.local ? tradingMode({ enabled: tradePermission(), connected: readerConnected(state),
+            bound: context.bound, model: modelStatus.mode === 'model', supported: tradeSupported(state) }) : context.mode
+        return checkedCapability(text, mode)
+    }
+    return checkedTradeReply(text, question, selectActions(context.rows, question), '我没法确认这笔操作是我完成的。')
+}
+
+function checkThought(thought, question, context) {
+    if (!thought) return thought
+    const checked = { ...thought }
+    if (checked.text) checked.text = checkReply(checked.text, question, context)
+    for (const key of ['innerOS', 'reason']) {
+        if (typeof checked[key] === 'string') checked[key] = checkReply(checked[key], '', context)
+    }
+    return checked
+}
+
+// Only complete harmless prefixes may appear before the full response can be checked.
+function replyStream(context, question, emit) {
+    let received = ''
+    let shown = ''
+    return {
+        delta(text) {
+            received += text
+            if (isTradeHistory(question()) || isCapabilityQuestion(question()) || /[买卖收付交操经单权转拿购账]/u.test(received)) return ''
+            if (!/[。！？!?\n]$/u.test(received) && !/^(?:你好|您好|早安|晚安)[！!。]?$/u.test(received)) return ''
+            if (checkReply(received, question(), context) !== received) return ''
+            const suffix = received.slice(shown.length)
+            shown = received
+            if (suffix) emit(suffix)
+            return suffix
+        },
+        finish(text = received) {
+            let reply = checkReply(text, question(), context)
+            if (shown && !reply.startsWith(shown)) reply = shown + ' ' + reply
+            const suffix = reply.slice(shown.length)
+            if (suffix) emit(suffix)
+            shown = reply
+            return reply
+        },
+    }
+}
 
 async function handleGameAction(req, res) {
-    if (!autoTrader) return sendJson(res, 403, { error: '实验性买卖未开启：在启动器的世界设置里打开后重新进入世界。' })
+    if (!tradePermission()) return sendJson(res, 403, { error: '当前存档未开启实验性买卖。' })
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return sendJson(res, 415, { error: '需要 JSON。' })
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
@@ -131,7 +258,7 @@ async function handleGameAction(req, res) {
     if (!GAME_ACTION_NAMES.includes(action)) return sendJson(res, 400, { error: `action 只能是 ${GAME_ACTION_NAMES.join(' / ')}。` })
     const itemId = input.itemId ?? null
     if (itemId !== null && (typeof itemId !== 'string' || !itemId.trim() || itemId.length > 80)) return sendJson(res, 400, { error: '物品编号无效。' })
-    const entry = await autoTrader.manual(action, itemId, gameBridge.snapshot())
+    const entry = await autoTrader.manual(action, itemId)
     return sendJson(res, entry.ok ? 200 : 409, { ...entry, message: entry.ok ? '已执行' : (REASON_LABELS[entry.reason] ?? entry.reason) })
 }
 
@@ -140,7 +267,12 @@ async function handleLocalApi(req, res, path) {
         return sendJson(res, 403, { error: '请从本机浮窗使用此接口。' })
     }
     if (req.method === 'GET' && path === '/api/game/trades') {
-        return sendJson(res, 200, autoTrader ? { ...autoTrader.status(), auto: modelStatus.mode === 'model' } : { enabled: false, recent: [] })
+        if (!tradePermission()) return sendJson(res, 200, { enabled: false, recent: [] })
+        await refreshGame()
+        const { principal, state, connected, enabled } = await tradeAccess()
+        if (!enabled) return sendJson(res, 200, { enabled: false, recent: [] })
+        const recent = principal && state && connected ? tradeJournal.recent(principal, state.saveSlot + ':' + state.runId, 20) : []
+        return sendJson(res, 200, { ...autoTrader.status(), recent, auto: modelStatus.mode === 'model' })
     }
     if (req.method === 'POST' && path === '/api/game/action') return handleGameAction(req, res)
     if (req.method === 'GET' && path === '/api/microphone/settings') {
@@ -168,7 +300,7 @@ async function handleLocalApi(req, res, path) {
             cl: clResult.status === 'fulfilled' ? clResult.value : { connected: false },
             asr: asrResult.status === 'fulfilled' ? asrResult.value : { ready: false },
             game: gameBridge.status(),
-            gameActions: Boolean(autoTrader),
+            gameActions: tradePermission(),
             model: modelStatus,
         })
     }
@@ -411,7 +543,16 @@ async function generateReply(flush, proactive = null) {
     if (thinkingEnabled) turnGate.markThinking()
     else turnGate.markGenerating()
     try {
-        await gameBridge.poll()
+        const generation = activeGeneration
+        let context
+        let question
+        do {
+            question = generation.shownText
+            context = await replyContext(question)
+            if (activeGeneration?.turn !== turn) return
+        } while (generation.shownText !== question)
+        generation.tradeContext = context
+        const stream = replyStream(context, () => generation.shownText, text => broadcast({ type: 'delta', turn, text }))
         if (thinkingEnabled) {
             broadcast({ type: 'thinking', turn })
             logEvent({ type: 'overlay', state: 'thinking' })
@@ -444,19 +585,18 @@ async function generateReply(flush, proactive = null) {
                 // A proactive turn without host speech needs the decision it can no longer get: stay silent.
                 if (proactive && !activeGeneration.lines.length) return endSilently(turn, null, '思考层不可用')
                 activeGeneration.phase = 'speaking'
-                return await speakDirectly(turn, controller, (proactive ? activeGeneration.lines : lines).join(''), notices)
+                return await speakDirectly(turn, controller, (proactive ? activeGeneration.lines : lines).join(''), notices, stream)
             }
             if (!response.ok) throw new Error(`CL HTTP ${response.status}`)
-            let hasDeltas = false
             let portraitEmotion
             const result = await readNativeReply(response, delta => {
                 if (activeGeneration?.turn !== turn) return
-                hasDeltas = true
-                broadcast({ type: 'delta', turn, text: delta })
+                stream.delta(delta)
             }, event => {
                 if (activeGeneration?.turn !== turn || event.type !== 'decided') return
                 portraitEmotion = (!activeGeneration.merged && event.thought.decision !== 'silent' ? proactive?.portraitEmotion : undefined) ?? event.thought.emotion
-                logEvent({ type: 'thought', result: { ...event.thought, emotion: portraitEmotion } })
+                const thought = { ...checkThought(event.thought, generation.shownText, context), emotion: portraitEmotion }
+                logEvent({ type: 'thought', result: thought })
                 if (event.thought.decision === 'silent') return
                 // A purely proactive line never starts over the host: they may have begun talking during the thought.
                 if (activeGeneration.proactive && !activeGeneration.merged && !proactiveMaySpeak()) {
@@ -476,15 +616,16 @@ async function generateReply(flush, proactive = null) {
                 broadcast({ type: 'start', turn, decision: event.thought.decision, emotion: portraitEmotion, ...(proactive ? { proactive: true } : {}) })
             })
             if (activeGeneration?.turn !== turn) return
+            result.thought = checkThought(result.thought, generation.shownText, context)
             if (result.silent) return endSilently(turn, result.thought, result.thought?.reason ?? '')
             if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Empty CL reply')
-            if (!hasDeltas) broadcast({ type: 'delta', turn, text: result.reply })
+            result.reply = stream.finish(result.reply)
             portraitEmotion ??= (!activeGeneration.merged ? proactive?.portraitEmotion : undefined) ?? result.thought?.emotion
             showReply(turn, result.reply, { ...(result.state ? { state: result.state } : {}), ...(portraitEmotion ? { emotion: portraitEmotion } : {}) })
             return { outcome: 'spoke', reply: result.reply, reason: result.thought?.reason ?? '' }
         }
         turnGate.markGenerating()
-        return await speakDirectly(turn, controller, lines.join(''), notices)
+        return await speakDirectly(turn, controller, lines.join(''), notices, stream)
     } catch {
         // A cancelled generation is answered by the merged turn instead.
         if (activeGeneration?.turn !== turn) return
@@ -512,10 +653,9 @@ function endSilently(turn, thought, reason) {
 }
 
 /** Reply without thinking (thinking disabled or not configured in CL). */
-async function speakDirectly(turn, controller, text, notices) {
+async function speakDirectly(turn, controller, text, notices, stream) {
     turnGate.markGenerating()
     broadcast({ type: 'start', turn })
-    let hasDeltas = false
     const response = await fetch(new URL('/v1/messages', UPSTREAM), {
         method: 'POST', headers: { Authorization: `Bearer ${CL_TOKEN}`, 'Content-Type': 'application/json', 'X-Request-Id': randomUUID() },
         body: JSON.stringify({ text, stream: true, ...(notices.length ? { notices } : {}) }),
@@ -524,12 +664,11 @@ async function speakDirectly(turn, controller, text, notices) {
     if (!response.ok) throw new Error(`CL HTTP ${response.status}`)
     const result = await readNativeReply(response, delta => {
         if (activeGeneration?.turn !== turn) return
-        hasDeltas = true
-        broadcast({ type: 'delta', turn, text: delta })
+        stream.delta(delta)
     })
     if (activeGeneration?.turn !== turn) return
     if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Empty CL reply')
-    if (!hasDeltas) broadcast({ type: 'delta', turn, text: result.reply })
+    result.reply = stream.finish(result.reply)
     showReply(turn, result.reply, result.state ? { state: result.state } : {})
 }
 
@@ -549,6 +688,8 @@ async function mergeIntoThinking(flush) {
     }
     let refused = false
     try {
+        const context = await replyContext(generation.shownText)
+        Object.assign(generation.tradeContext, context)
         const response = await fetch(new URL('/v1/think', UPSTREAM), {
             method: 'POST', headers: { Authorization: `Bearer ${CL_TOKEN}`, 'Content-Type': 'application/json', 'X-Request-Id': randomUUID() },
             body: JSON.stringify({ inputs: flush.utterances.map(text => ({ kind: 'speech', text })), mergeOnly: true }),
@@ -633,97 +774,154 @@ function openEvents(req, res) {
 // ---- 从 OpenAI 格式里取文字 ----
 function textOf(content) {
   if (typeof content === 'string') return content
-  if (Array.isArray(content)) return content.filter((p) => p?.type === 'text').map((p) => p.text).join('')
+  if (Array.isArray(content)) return content.filter(p => typeof p?.text === 'string').map(p => p.text).join('')
   return ''
 }
 
-function lastUserText(body) {
-  try {
-    const msgs = JSON.parse(body).messages ?? []
-    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user') return textOf(msgs[i].content)
-  } catch {}
-  return ''
+function requestQuestion(path, body) {
+    if (path === '/v1/messages') return typeof body.text === 'string' ? body.text : ''
+    if (path === '/v1/think') return Array.isArray(body.inputs) ? body.inputs.map(input => input?.text ?? '').join('\n') : ''
+    if (!Array.isArray(body.messages)) return ''
+    return textOf(body.messages.findLast(message => message?.role === 'user')?.content)
 }
 
-// ---- 转发 ----
-function proxy(req, res, body) {
-  const isChat = req.method === 'POST' && req.url.split('?')[0] === '/v1/chat/completions'
-  const turn = isChat ? ++turnSeq : 0
-  if (isChat) {
-    const said = lastUserText(body)
-    if (said) broadcast({ type: 'user', turn, text: said })
-  }
+function checkNativePayload(payload, question, context) {
+    if (typeof payload.reply === 'string' && payload.reply && !payload.silent) payload.reply = checkReply(payload.reply, question, context)
+    if (payload.thought) payload.thought = checkThought(payload.thought, question, context)
+    if (payload.thought?.text) payload.thought.text = payload.reply ?? checkReply(payload.thought.text, question, context)
+    return payload
+}
 
-  const headers = { ...req.headers, host: UPSTREAM.host }
-  delete headers['accept-encoding'] // 让上游返回明文，便于解析
-  headers['content-length'] = Buffer.byteLength(body)
-
-  const up = agent.request(
-    {
-      protocol: UPSTREAM.protocol,
-      hostname: UPSTREAM.hostname,
-      port: UPSTREAM.port,
-      method: req.method,
-      path: req.url,
-      headers,
-    },
-    (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
-      if (!isChat) return upRes.pipe(res)
-
-      const streaming = String(upRes.headers['content-type'] ?? '').includes('event-stream')
-      let full = ''
-      let buf = ''
-      let raw = ''
-      const decoder = new StringDecoder('utf8')
-      if (upRes.statusCode === 200) broadcast({ type: 'start', turn })
-
-      upRes.on('data', (chunk) => {
-        res.write(chunk)
-        if (upRes.statusCode !== 200) return
-        if (!streaming) {
-          raw += chunk
-          return
-        }
-        buf += decoder.write(chunk)
-        let nl
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, nl).trim()
-          buf = buf.slice(nl + 1)
-          if (!line.startsWith('data:')) continue
-          const data = line.slice(5).trim()
-          if (!data || data === '[DONE]') continue
-          try {
-            const piece = textOf(JSON.parse(data).choices?.[0]?.delta?.content)
-            if (piece) {
-              full += piece
-              broadcast({ type: 'delta', turn, text: piece })
+async function forwardReplies(upstream, res, path, question, context, turn) {
+    const openAI = path === '/v1/chat/completions'
+    const overlay = (type, text) => { if (turn) broadcast({ type, turn, text }) }
+    const write = data => res.write('data: ' + JSON.stringify(data) + '\n\n')
+    const headers = { ...upstream.headers }
+    delete headers['content-length']
+    res.writeHead(200, headers)
+    if (turn) {
+        broadcast({ type: 'user', turn, text: question })
+        broadcast({ type: 'start', turn })
+    }
+    if (!String(headers['content-type']).includes('event-stream')) {
+        const chunks = []
+        for await (const chunk of upstream) chunks.push(chunk)
+        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (openAI) {
+            for (const choice of payload.choices ?? []) {
+                const original = textOf(choice.message?.content)
+                const checked = original && checkReply(original, question, context)
+                if (original !== checked) choice.message.content = Array.isArray(choice.message.content)
+                    ? [{ type: 'text', text: checked }] : checked
             }
-          } catch {}
+            const full = textOf(payload.choices?.[0]?.message?.content)
+            overlay('delta', full)
+            overlay('end', full)
+        } else checkNativePayload(payload, question, context)
+        res.end(JSON.stringify(payload))
+        return
+    }
+
+    const streams = new Map()
+    let full = ''
+    function choiceStream(index, template) {
+        if (!streams.has(index)) {
+            const stream = replyStream(context, () => question, text => {
+                write({ ...template, choices: [{ index, delta: { content: text }, finish_reason: null }] })
+                if (index === 0) overlay('delta', text)
+            })
+            streams.set(index, stream)
         }
-      })
-      upRes.on('end', () => {
-        res.end()
-        if (upRes.statusCode !== 200) {
-          broadcast({ type: 'error', turn, text: `CL 返回 ${upRes.statusCode}` })
-          return
+        return streams.get(index)
+    }
+    function finishChoice(index) {
+        const stream = streams.get(index)
+        if (!stream) return
+        const reply = stream.finish()
+        if (index === 0) full = reply
+        streams.delete(index)
+    }
+    const native = replyStream(context, () => question, text => write({ type: 'delta', text }))
+    for await (const line of createInterface({ input: upstream, crlfDelay: Infinity })) {
+        if (!line.startsWith('data:')) {
+            if (line) res.write(line + '\n\n')
+            continue
         }
-        if (!streaming) {
-          try {
-            full = textOf(JSON.parse(raw).choices?.[0]?.message?.content)
-            if (full) broadcast({ type: 'delta', turn, text: full })
-          } catch {}
+        const data = line.slice(5).trim()
+        if (data === '[DONE]') {
+            for (const index of streams.keys()) finishChoice(index)
+            res.write('data: [DONE]\n\n')
+            continue
         }
-        broadcast({ type: 'end', turn, text: full })
-      })
-    },
-  )
-  up.on('error', (err) => {
-    broadcast({ type: 'error', turn, text: `连不上 CL：${err.code ?? err.message}` })
-    if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ error: { message: 'relay: upstream unreachable' } }))
-  })
-  up.end(body)
+        if (!data) continue
+        const frame = JSON.parse(data)
+        if (openAI && Array.isArray(frame.choices)) {
+            for (const choice of frame.choices) {
+                const index = choice.index ?? 0
+                if (typeof choice.delta?.content === 'string' || Array.isArray(choice.delta?.content)) {
+                    const { content, ...rest } = choice.delta
+                    if (Object.keys(rest).length) write({ ...frame, choices: [{ ...choice, delta: rest, finish_reason: null }] })
+                    choiceStream(index, frame).delta(textOf(content))
+                    choice.delta = {}
+                    if (!choice.finish_reason) continue
+                }
+                if (choice.finish_reason) finishChoice(index)
+                write({ ...frame, choices: [choice] })
+            }
+            if (!frame.choices.length) write(frame)
+        } else if (!openAI && frame.type === 'delta') native.delta(frame.text)
+        else {
+            if (frame.thought) frame.thought = checkThought(frame.thought, question, context)
+            if (frame.draft) frame.draft = checkThought(frame.draft, question, context)
+            if (!openAI && frame.type === 'end' && frame.reply && !frame.silent) {
+                frame.reply = native.finish(frame.reply)
+                if (frame.thought?.text) frame.thought.text = frame.reply
+            }
+            write(frame)
+        }
+    }
+    for (const index of streams.keys()) finishChoice(index)
+    if (openAI) overlay('end', full)
+    res.end()
+}
+
+async function proxy(req, res, body) {
+    const path = req.url.split('?')[0]
+    const chat = req.method === 'POST' && ['/v1/chat/completions', '/v1/messages', '/v1/think'].includes(path)
+    let question = ''
+    let context = null
+    if (chat) {
+        try {
+            const parsed = JSON.parse(body)
+            question = requestQuestion(path, parsed)
+            context = await replyContext(question, req, parsed.identity)
+        } catch {
+            context = { rows: [], mode: 'disconnected', local: false }
+        }
+    }
+    const turn = context?.local && question && path === '/v1/chat/completions' ? ++turnSeq : 0
+    const headers = { ...req.headers, host: UPSTREAM.host }
+    delete headers['accept-encoding']
+    delete headers['transfer-encoding']
+    headers['content-length'] = body.length
+    const up = agent.request({ protocol: UPSTREAM.protocol, hostname: UPSTREAM.hostname, port: UPSTREAM.port,
+        method: req.method, path: req.url, headers }, upstream => {
+        if (!chat || upstream.statusCode !== 200) {
+            res.writeHead(upstream.statusCode ?? 502, upstream.headers)
+            upstream.pipe(res)
+            return
+        }
+        forwardReplies(upstream, res, path, question, context, turn).catch(() => {
+            if (turn) broadcast({ type: 'error', turn, text: 'CL 回复不完整，请重试。' })
+            res.destroy()
+        })
+    })
+    up.on('error', error => {
+        if (turn) broadcast({ type: 'error', turn, text: '连不上 CL：' + (error.code ?? error.message) })
+        if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'relay: upstream unreachable' } }))
+    })
+    up.end(body)
 }
 
 // ---- 测试：不连 CL 也能看浮窗效果 ----
@@ -802,8 +1000,10 @@ server.listen(PORT, '127.0.0.1', () => {
 })
 
 const gameTimer = setInterval(() => {
-    void gameBridge.poll().catch(() => {}).then(() => autoTrader?.observe(gameBridge.snapshot())).catch(() => {})
+    void refreshGame().then(async () => {
+        await Promise.all([autoTrader.poll(), tradeAccess().then(access => syncTradeContext(access, tradeRecords(access)))])
+    }).catch(error => console.error('Trade poll:', error.message))
 }, 2000)
 gameTimer.unref()
-if (WORLD_TOKEN) void gameBridge.poll().catch(() => {})
+if (WORLD_TOKEN) void refreshGame().catch(() => {})
 proactiveRunner?.start()

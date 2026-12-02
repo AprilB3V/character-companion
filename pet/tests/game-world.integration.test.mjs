@@ -15,9 +15,11 @@ import { SpyProvider } from '../../vendor/CharacterLife-VideoCohost/vendor/chara
 test('game file -> relay -> real CL world route -> model context, without fabricated chat history', { timeout: 15000 }, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'jingjing-world-e2e-'));
     const provider = new SpyProvider(new MockProvider({ mode: 'in-character' }));
-    const runtime = assembleRuntime({ dbPath: ':memory:', worldId: 'world_jingjing_video', provider,
+    const dbPath = join(directory, 'kernel.sqlite');
+    const runtime = assembleRuntime({ dbPath, worldId: 'world_jingjing_video', provider,
         world: { enabled: true, worldIds: ['world_jingjing_video'], acceptObservations: true,
             allowedVerbs: [], allowedTargets: [] } });
+    runtime.db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
     const api = createApiServer({ runtime, port: 0, token: 'test-chat-token-123456', logger: () => {},
         stIdentityUserId: 'jingjing-video', world: { token: 'test-world-token-123456' } });
     const { url } = await api.listen();
@@ -33,11 +35,14 @@ test('game file -> relay -> real CL world route -> model context, without fabric
         const statePath = join(directory, 'state.json');
         const snapshot = { schemaVersion: 1, source: 'probably-stolen', sessionId: 'fixture-game', ready: true,
             capturedAt: Date.now(), saveSlot: 2, runId: 'run-2', cash: 8765,
-            items: [{ id: 'magnifier', name: '放大镜', location: 'store', quantity: 1 }] };
+            items: [{ id: 'magnifier', name: '放大镜', location: 'store', quantity: 1 }],
+            tradeProtocol: 2, eventSequence: 1, events: [{ id: 'fixture-game:1', runId: '2:run-2', actor: 'external',
+                type: 'item_bought', itemId: 'lamp', itemName: '台灯', amount: 120, at: Date.now() }] };
         await writeFile(statePath, JSON.stringify(snapshot));
         relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
             env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
                 JINGJING_WORLD_TOKEN: 'test-world-token-123456', JINGJING_GAME_STATE_PATH: statePath,
+                CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_DATA_DIR: directory,
                 HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -72,6 +77,12 @@ test('game file -> relay -> real CL world route -> model context, without fabric
         assert.ok(!provider.lastRequest.system.includes('8765'));
         assert.equal((await (await fetch(base + '/history')).json()).conversations.length, 1);
         assert.equal(runtime.persistence.listMemories(instanceId).length, 0);
+        const trade = await fetch(base + '/v1/messages', { method: 'POST',
+            headers: { authorization: 'Bearer test-chat-token-123456', 'content-type': 'application/json' },
+            body: JSON.stringify({ text: '刚才是谁买了台灯？' }) });
+        assert.equal(trade.status, 200);
+        assert.equal((await trade.json()).reply, '其他操作者买入了台灯，成交价 120。');
+        assert.match(provider.lastRequest.messages.map(message => message.content).join('\n'), /其他操作者买入了台灯/);
         const blocked = await fetch(base + '/api/game/state', { headers: { origin: 'https://external.example' } });
         assert.equal(blocked.status, 403);
     } finally {

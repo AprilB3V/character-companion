@@ -78,6 +78,7 @@ public class PlayerStore
     public StoreClientInstance currentClientInstance;
     public GameItem currentNegociatedItem;
     public bool visitorBudgetOk = true, dismissed;
+    public Action<GameItem, int, StoreClient> buyAccounting = ItemBoughtObserver.Postfix;
     private GameInventory Table() { return EmporiumEntry.Instance.backInvinvElement; }
     public bool CanBuyItemFromTable() { return Table().children.Count > 0 && currentNegociatedItem.negotiated <= playerCash; }
     public bool CanSellItemFromTable(bool ignoreBudget) { return Table().children.Count > 0 && (ignoreBudget || visitorBudgetOk); }
@@ -86,6 +87,7 @@ public class PlayerStore
         if (!CanBuyItemFromTable()) return;
         playerCash -= (int)currentNegociatedItem.negotiated;
         currentNegociatedItem.owned = true;
+        buyAccounting(currentNegociatedItem, (int)currentNegociatedItem.negotiated, currentClientInstance.client);
     }
     public void SellItemFromTable()
     {
@@ -93,6 +95,7 @@ public class PlayerStore
         playerCash += (int)currentNegociatedItem.negotiated;
         currentNegociatedItem.owned = false;
         Table().children.Remove(currentNegociatedItem);
+        ItemSoldObserver.Postfix(currentNegociatedItem, (int)currentNegociatedItem.negotiated, 0, currentClientInstance.client);
     }
     public bool CanDismissCurrentClient() { return currentClientInstance.GetClientBlueprint().dismissable; }
     public void TryPlayerDismissCurrentClient(bool callNextWhenPossible) { dismissed = true; }
@@ -174,8 +177,8 @@ namespace Newtonsoft.Json
 {
     public static class JsonConvert
     {
-        public static string SerializeObject(object value) { throw new NotSupportedException(); }
-        public static T DeserializeObject<T>(string value) { throw new NotSupportedException(); }
+        public static string SerializeObject(object value) { return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(value); }
+        public static T DeserializeObject<T>(string value) { return new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<T>(value); }
     }
 }
 
@@ -441,6 +444,9 @@ public static class CollectorTests
         Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "not_in_store", "No trade away from the store");
         TransitUI.IsOpen = false;
         var bought = TradeCommands.Execute(order("buy", null), clock);
+        var boughtEvent = ReaderJournal.events.Find(row => row.id == bought.eventId);
+        Check(boughtEvent != null && boughtEvent.commandId == bought.id && boughtEvent.runId == bought.runId && boughtEvent.actor == "command",
+            "The receipt identifies the exact synchronous purchase callback");
         Check(bought.ok && bought.price == 120 && bought.cashBefore == 500 && bought.cashAfter == 380 && lamp.owned && bought.itemName == "台灯"
             && NegociationUIManager.Instance.accepts == 1 && PlayerStore.instance.currentNegociatedItem == lamp, "A lone visitor item is bought through the tablet's accept path");
         var shopper = new StoreClient { identifier = "shopper", displayName = "顾客", clientIntent = StoreClient.ClientIntent.BUY };
@@ -452,6 +458,13 @@ public static class CollectorTests
         Check(TradeCommands.Execute(order("sell", "radio"), clock).reason == "visitor_refuses" && PlayerStore.instance.playerCash == 380, "A sale the visitor cannot afford opens no dialog and sells nothing");
         PlayerStore.instance.visitorBudgetOk = true;
         var soldRadio = TradeCommands.Execute(order("sell", "radio"), clock);
+        var soldEvent = ReaderJournal.events.Find(row => row.id == soldRadio.eventId);
+        Check(soldEvent != null && soldEvent.commandId == soldRadio.id && soldEvent.runId == soldRadio.runId,
+            "The sale also carries the exact receipt identity");
+        ItemSoldObserver.Postfix(radio, 300, 0, shopper);
+        var unrelated = ReaderJournal.events[ReaderJournal.events.Count - 1];
+        Check(unrelated.id != soldEvent.id && unrelated.actor == "external" && unrelated.commandId == null,
+            "A later callback for the same item and price never inherits a command");
         Check(soldRadio.ok && soldRadio.cashAfter == 680 && !radio.owned, "The player's item on the table is sold at the tablet price");
         Check(TradeCommands.Execute(order("haggle", null), clock).reason == "unknown_action", "Unknown actions are refused");
         shopper.dismissable = false;
@@ -462,6 +475,21 @@ public static class CollectorTests
         Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "business_complete", "A finished visitor takes no more trades");
         PlayerStore.instance.isClientArrived = false;
         Check(TradeCommands.Execute(order("buy", "lamp"), clock).reason == "no_client", "No visitor, no trade");
+        PlayerStore.instance.isClientArrived = true;
+        PlayerStore.instance.currentClientInstance = new StoreClientInstance { client = seller };
+        foreach (var duplicate in new bool[] { false, true })
+        {
+            lamp.owned = false;
+            PlayerStore.instance.buyAccounting = (item, amount, client) => {
+                ItemBoughtObserver.Postfix(item, duplicate ? amount : amount - 1, client);
+                if (duplicate) ItemBoughtObserver.Postfix(item, amount, client);
+            };
+            var previousSequence = ReaderJournal.lastSequence;
+            var ambiguous = TradeCommands.Execute(order("buy", "lamp"), clock);
+            Check(ambiguous.ok && ambiguous.eventId == null && ReaderJournal.lastSequence > previousSequence &&
+                !ReaderJournal.events.Exists(row => row.commandId == ambiguous.id),
+                "A split price or repeated callback must not be assigned a single event identity");
+        }
         Console.WriteLine("PASS: experimental trade commands");
         Console.WriteLine("PASS: scene, health, difficulty, visits, scavenging, night report and bargains");
         Console.WriteLine("PASS: collector ownership, nesting, quantities, cycles, pockets, readiness, and read-only behavior, dialogue journal, sales and money moves");

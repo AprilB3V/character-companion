@@ -189,9 +189,9 @@ test('sales carry price, profit and buyer; money moves name their reason; malfor
     const deliveries = [];
     const bridge = new GameWorldBridge({ statePath, now: () => now, send: async events => deliveries.push(events) });
     try {
-        await writeFile(statePath, JSON.stringify(fixture(now, { eventSequence: 5, events: [
-            { id: 'game:1', type: 'item_sold', itemId: 'watch', itemName: '手表', amount: 900, boughtFor: 300, clientId: 'fence_01', clientName: '老张', runId: '1:run-1', at: now },
-            { id: 'game:2', type: 'item_sold', itemId: 'gift', itemName: '礼物', amount: 400, boughtFor: null, runId: '1:run-1', at: now },
+        await writeFile(statePath, JSON.stringify(fixture(now, { eventSequence: 5, tradeProtocol: 2, events: [
+            { id: 'game:1', type: 'item_sold', actor: 'command', commandId: 'cmd-sale', itemId: 'watch', itemName: '手表', amount: 900, boughtFor: 300, clientId: 'fence_01', clientName: '老张', runId: '1:run-1', at: now },
+            { id: 'game:2', type: 'item_sold', actor: 'external', itemId: 'gift', itemName: '礼物', amount: 400, boughtFor: null, runId: '1:run-1', at: now },
             { id: 'game:3', type: 'item_bought', itemId: 'lamp', itemName: '台灯', amount: 120, clientName: '老张', runId: '1:run-1', at: now },
             { id: 'game:4', type: 'money:service', amount: 80, detail: 'appraisal', runId: '1:run-1', at: now },
             { id: 'game:5', type: 'item_sold', itemId: 'bad id!', amount: 10, runId: '1:run-1', at: now },
@@ -201,6 +201,9 @@ test('sales carry price, profit and buyer; money moves name their reason; malfor
         const fact = (event, key) => event.facts.find(item => item.key === key)?.value;
         assert.deepEqual(events.map(event => fact(event, 'event')), ['sale:watch', 'sale:gift', 'item_bought:lamp', 'money:service']);
         const [watch, gift, lamp, service] = events;
+        assert.equal(bridge.snapshot().tradeProtocol, 2);
+        assert.deepEqual([watch, gift, lamp].map(entry => [fact(entry, 'operator'), fact(entry, 'commandId')]),
+            [['command', 'cmd-sale'], ['external', undefined], ['unknown', undefined]]);
         assert.equal(watch.summary, '游戏成交回调：卖出 手表 给 老张，收款 900，进价 300，利润 600');
         assert.equal(fact(watch, 'price'), 900);
         assert.equal(fact(watch, 'profit'), 600);

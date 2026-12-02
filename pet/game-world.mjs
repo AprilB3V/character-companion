@@ -97,6 +97,7 @@ function normalize(raw, now) {
     }
     const base = { schemaVersion: 1, source: raw.source, sessionId: shortText(raw.sessionId, 64),
         capturedAt: raw.capturedAt, ready: raw.ready && now - raw.capturedAt <= STALE_MS };
+    if (raw.tradeProtocol === 2) base.tradeProtocol = 2;
     if (!base.ready) return { ...base, cash: null, items: [], reason: '游戏未加载或快照已过期' };
     if (!Number.isSafeInteger(raw.cash) || !Number.isSafeInteger(raw.saveSlot)
         || !Array.isArray(raw.items) || raw.items.length > MAX_ITEMS) throw new Error('Invalid game inventory');
@@ -130,11 +131,13 @@ function normalize(raw, now) {
         visit: Number.isSafeInteger(raw.client.visit) && raw.client.visit > 0 ? raw.client.visit : null,
         visitKey: optionalText(raw.client.visitKey, 200), intent: optionalText(raw.client.intent, 48),
         businessComplete: typeof raw.client.businessComplete === 'boolean' ? raw.client.businessComplete : null } : null;
+    if (!base.tradeProtocol && extra.client?.visitKey && items.some(item => item.quoteId)) extra.tradeProtocol = 1;
     extra.events = (raw.events ?? []).filter(event => /^[A-Za-z0-9_:.-]{1,90}$/.test(event.id)
         && JOURNAL_TYPES.includes(event.type)
         && Number.isSafeInteger(event.at) && event.at <= now + 5000 && Number.isSafeInteger(event.amount)).slice(-128)
         .map(event => ({ id: event.id, type: event.type, at: event.at, amount: event.amount,
             runId: shortText(event.runId, 80), itemId: event.itemId ? shortText(event.itemId, 64) : null,
+            ...tradeIdentity(event),
             itemName: event.itemName ? shortText(event.itemName, 64) : null,
             boughtFor: Number.isSafeInteger(event.boughtFor) && event.boughtFor > 0 ? event.boughtFor : null,
             clientId: optionalText(event.clientId, 64), clientName: optionalText(event.clientName, 64), detail: optionalText(event.detail, 64),
@@ -166,10 +169,25 @@ function normalize(raw, now) {
     return { ...base, saveSlot: raw.saveSlot, runId: shortText(raw.runId, 64), cash: raw.cash, items, ...extra };
 }
 
+function tradeIdentity(event) {
+    if (!['item_bought', 'item_sold'].includes(event.type)) return {};
+    if (event.actor === 'command' && typeof event.commandId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(event.commandId)) {
+        return { actor: 'command', commandId: event.commandId };
+    }
+    return { actor: event.actor === 'external' && event.commandId == null ? 'external' : 'unknown', commandId: null };
+}
+
 function normalizeScene(raw) {
     if (!raw || typeof raw.id !== 'string' || !SAFE_ID.test(raw.id)) return null;
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
     return { id: raw.id, title: optionalText(raw.title, 48), visits: count(raw.visits), lastVisitDay: count(raw.lastVisitDay) };
+}
+
+/** Read one explicitly selected reader file using the same bounds and freshness rules as the world bridge. */
+export async function readGameSnapshot(path, now = Date.now(), info) {
+    const metadata = info ?? await stat(path);
+    if (!metadata.isFile() || metadata.size > 2 * 1024 * 1024) throw new Error('Invalid snapshot file');
+    return normalize(JSON.parse(await readFile(path, 'utf8')), now);
 }
 
 function normalizeDifficulty(raw) {
@@ -347,8 +365,7 @@ export class GameWorldBridge {
             let state;
             try {
                 const info = await this.resolveStatePath();
-                if (info.size > 2 * 1024 * 1024) throw new Error('Snapshot too large');
-                state = normalize(JSON.parse(await readFile(this.statePath, 'utf8')), now);
+                state = await readGameSnapshot(this.statePath, now, info);
             } catch (error) {
                 state = { ready: false, cash: null, items: [], capturedAt: now, reason: '无法读取游戏快照' };
                 this.error = error.code === 'ENOENT' ? '等待游戏模组写入快照' : '游戏快照无效或不可读';
@@ -512,7 +529,8 @@ export class GameWorldBridge {
                 [{ key: 'amount', value: entry.amount }, { key: 'readerSession', value: entry.id.split(':').slice(0, -1).join(':') },
                     { key: 'readerSeq', value: Number(entry.id.split(':').at(-1)) },
                     ...(entry.itemName ? [{ key: 'itemName', value: entry.itemName }] : []),
-                    ...(trade ? [{ key: 'price', value: entry.amount }] : []),
+                    ...(trade ? [{ key: 'price', value: entry.amount }, { key: 'operator', value: entry.actor }] : []),
+                    ...(entry.commandId ? [{ key: 'commandId', value: entry.commandId }] : []),
                     ...(profit !== null ? [{ key: 'profit', value: profit }, { key: 'boughtFor', value: entry.boughtFor }] : []),
                     ...(trade && entry.clientName ? [{ key: 'clientName', value: entry.clientName }] : []),
                     ...(trade && entry.clientId ? [{ key: 'clientId', value: entry.clientId }] : []),

@@ -232,6 +232,7 @@ namespace JingjingWorldBridge
     public sealed class Snapshot
     {
         public int schemaVersion = 1;
+        public int tradeProtocol = 2;
         public string source = "probably-stolen";
         public string sessionId;
         public long capturedAt;
@@ -310,6 +311,7 @@ namespace JingjingWorldBridge
     public sealed class ReaderEvent
     {
         public string id, type, itemId, itemName, runId;
+        public string commandId, actor;
         public int amount;
         public long at;
         // Sales: what the item was bought for (null when the game does not know). Trades and services: who / what.
@@ -352,11 +354,19 @@ namespace JingjingWorldBridge
 
         public static void Record(string type, GameItem item, int amount, int? boughtFor, StoreClient client, string detail)
         {
-            Add(new ReaderEvent { type = type, amount = amount,
+            var entry = new ReaderEvent { type = type, amount = amount,
                 itemId = item == null ? null : item.identifier, itemName = item == null ? null : item.GetDisplayName(true),
                 boughtFor = boughtFor, clientId = client == null ? null : client.identifier,
                 clientName = client == null ? null : client.displayName, detail = detail,
-                features = item == null ? null : Appraisal.ReadOrNull(item) });
+                features = item == null ? null : Appraisal.ReadOrNull(item) };
+            Add(entry);
+            if (entry.id != null && (type == "item_bought" || type == "item_sold"))
+                TradeCommands.LinkAccounting(entry, item);
+        }
+
+        public static string RunKey(PlayerStore store)
+        {
+            return store.saveSlotId + ":" + (String.IsNullOrEmpty(store.runID) ? "slot-" + store.saveSlotId : store.runID);
         }
 
         // Stamps identity, run and time; the caller fills in what happened.
@@ -366,7 +376,7 @@ namespace JingjingWorldBridge
             var store = PlayerStore.Instance;
             Bind(store);
             entry.id = sessionId + ":" + (++sequence);
-            entry.runId = store.saveSlotId + ":" + (String.IsNullOrEmpty(store.runID) ? "slot-" + store.saveSlotId : store.runID);
+            entry.runId = RunKey(store);
             entry.at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
             events.Add(entry);
             if (events.Count > 128) events.RemoveAt(0);
@@ -844,7 +854,7 @@ namespace JingjingWorldBridge
         // "buy" (take the visitor's item at the tablet price), "sell" (hand over the player's item on the table), "dismiss".
         public string action;
         public string itemId;
-        public string visitKey, quoteId;
+        public string visitKey, quoteId, runId;
         public bool requireSingle;
         // Unix milliseconds when the companion issued it; stale commands are refused.
         public long issuedAt;
@@ -852,7 +862,7 @@ namespace JingjingWorldBridge
 
     public sealed class TradeResult
     {
-        public string id, action, itemId, itemName, reason;
+        public string id, action, itemId, itemName, reason, eventId, runId;
         public bool ok;
         public long? price;
         public int? cashBefore, cashAfter;
@@ -900,6 +910,44 @@ namespace JingjingWorldBridge
         public const long MAX_AGE_MS = 15000;
         public const long MAX_FUTURE_MS = 5000;
         private static readonly ConditionalWeakTable<GameItem, string> itemIds = new ConditionalWeakTable<GameItem, string>();
+        private sealed class AccountingScope
+        {
+            public TradeResult result;
+            public GameItem item;
+            public ReaderEvent candidate;
+            public int callbacks;
+        }
+        [ThreadStatic] private static AccountingScope active;
+
+        // Only match an accounting callback for this physical item inside the game's synchronous accept call.
+        internal static void LinkAccounting(ReaderEvent entry, GameItem item)
+        {
+            var scope = active;
+            if (scope == null) { entry.actor = "external"; return; }
+            scope.callbacks++;
+            var result = scope.result;
+            if (System.Object.ReferenceEquals(item, scope.item) && entry.runId == result.runId && entry.amount == result.price &&
+                entry.type == (result.action == "buy" ? "item_bought" : "item_sold")) scope.candidate = entry;
+        }
+
+        private static void Accept(GameItem item, TradeResult result, Action accept)
+        {
+            var previous = active;
+            var scope = new AccountingScope { item = item, result = result };
+            active = scope;
+            try
+            {
+                accept();
+                // A split or additional transaction cannot be identified by a single receipt.
+                if (scope.callbacks == 1 && scope.candidate != null)
+                {
+                    scope.candidate.actor = "command";
+                    scope.candidate.commandId = result.id;
+                    result.eventId = scope.candidate.id;
+                }
+            }
+            finally { active = previous; }
+        }
 
         public static string VisitKey(PlayerStore store, int visit)
         {
@@ -946,6 +994,8 @@ namespace JingjingWorldBridge
                     || entry.backInvinvElement == null) return Fail(result, "no_game");
                 if (WorldReader.SceneId() != WorldReader.STORE) return Fail(result, "not_in_store");
                 var store = PlayerStore.Instance;
+                result.runId = ReaderJournal.RunKey(store);
+                if (command.runId != null && command.runId != result.runId) return Fail(result, "deal_changed");
                 var client = store.isClientArrived && store.currentClientInstance != null ? store.currentClientInstance.GetClientBlueprint() : null;
                 if (client == null) return Fail(result, "no_client");
                 if (client.isBusinessComplete) return Fail(result, "business_complete");
@@ -1037,8 +1087,7 @@ namespace JingjingWorldBridge
             if (result.price.HasValue && result.price.Value > store.playerCash) { Fail(result, "not_enough_cash"); return; }
             if (!store.CanBuyItemFromTable()) { Fail(result, "cannot_buy"); return; }
             var ui = NegociationUIManager.Instance;
-            if (ui != null) ui.BuyItem();
-            else store.BuyItemFromTable();
+            Accept(item, result, () => { if (ui != null) ui.BuyItem(); else store.BuyItemFromTable(); });
             if (GeneralHelper.IsItemOwned(item)) result.ok = true;
             else Fail(result, "not_completed");
         }
@@ -1055,8 +1104,7 @@ namespace JingjingWorldBridge
             if (!store.CanSellItemFromTable(false)) { Fail(result, "visitor_refuses"); return; }
             var before = store.playerCash;
             var ui = NegociationUIManager.Instance;
-            if (ui != null) ui.TrySellItem();
-            else store.SellItemFromTable();
+            Accept(item, result, () => { if (ui != null) ui.TrySellItem(); else store.SellItemFromTable(); });
             // The game may stop to re-inspect the item first; then nothing was sold.
             if (store.playerCash != before || !GeneralHelper.IsItemOwned(item)) result.ok = true;
             else Fail(result, "not_completed");

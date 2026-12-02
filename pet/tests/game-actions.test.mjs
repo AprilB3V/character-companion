@@ -9,7 +9,7 @@ import { GameWorldBridge } from '../game-world.mjs';
 
 const lamp = { id: 'lamp', name: '台灯', location: 'inner-counter', owner: 'client', role: 'client_offer', quantity: 1, offer: 120 };
 const state = (overrides = {}) => ({
-    ready: true, runId: 'run-1', cash: 500, rent: 200, day: 3, scene: { id: 'store' },
+    ready: true, sessionId: 'session', saveSlot: 1, runId: 'run-1', cash: 500, rent: 200, day: 3, scene: { id: 'store' },
     client: { id: 'scrapper', name: '拾荒者', visit: 4, visitKey: 'session:1:run-1:4', intent: 'sell', businessComplete: false },
     events: [{ type: 'item_bought', itemId: 'lamp', amount: 90 }],
     ...overrides,
@@ -64,9 +64,17 @@ test('the trader waits for a settled deal, judges it once, and records the outco
     let clock = 0;
     const sent = [];
     const logged = [];
+    const actions = [];
     const verdicts = [{ action: 'accept', reason: '划算' }];
     const trader = new AutoTrader({
-        channel: { send: async command => { sent.push(command); return { ok: true, itemName: '台灯', price: 120, cashBefore: 500, cashAfter: 380 }; } },
+        onAction: entry => actions.push(entry),
+        decisionMode: 'model',
+        channel: { send: async command => {
+            assert.equal(actions.at(-1).status, 'pending');
+            sent.push(command);
+            return { ok: true, id: command.commandId, action: command.action, itemId: command.itemId, runId: command.runId,
+                eventId: 'session:4', itemName: '台灯', price: 120, cashBefore: 500, cashAfter: 380 };
+        } },
         decide: async () => verdicts.shift() ?? { action: 'pass', reason: '再看看' },
         log: entry => logged.push(entry),
         now: () => clock,
@@ -80,7 +88,13 @@ test('the trader waits for a settled deal, judges it once, and records the outco
     assert.equal(done.decision, 'accept');
     assert.equal(done.ok, true);
     assert.equal(done.cashAfter, 380);
-    assert.deepEqual(sent, [{ action: 'buy', itemId: 'lamp', visitKey: state().client.visitKey, quoteId: 'lamp:120:1', requireSingle: true }]);
+    assert.match(done.commandId, /^[a-f0-9]{32}$/);
+    assert.deepEqual(sent, [{ action: 'buy', itemId: 'lamp', visitKey: state().client.visitKey, quoteId: 'lamp:120:1',
+        requireSingle: true, runId: '1:run-1', commandId: done.commandId }]);
+    assert.deepEqual(actions.map(row => [row.status, row.eventId, row.commandId, row.sessionId, row.decisionMode, row.note]), [
+        ['pending', null, done.commandId, 'session', 'model', '划算'],
+        ['succeeded', 'session:4', done.commandId, 'session', 'model', '划算'],
+    ]);
     clock = 9000;
     assert.equal(await trader.observe(state()), null, 'the same deal is never judged twice');
     assert.equal(sent.length, 1);
@@ -105,6 +119,39 @@ test('a failing model never trades', async () => {
     assert.equal(sent.length, 0);
 });
 
+test('manual receipts must match the submitted action, item, quote, settlement, run and session', async () => {
+    const results = [
+        { ok: true }, { ok: true, id: 'another' }, { ok: true, runId: '9:another' },
+        { ok: true, runId: '1:run-1', eventId: 'elsewhere:3' }, { ok: true, action: 'sell' },
+        { ok: true, itemId: 'radio' }, { ok: true, price: 98 }, { ok: true, cashAfter: 390 },
+        { ok: false, reason: 'not_completed' },
+    ];
+    const rows = [];
+    const trader = new AutoTrader({ onAction: row => rows.push(row),
+        channel: { send: async command => ({ id: command.commandId, action: 'buy', itemId: 'lamp',
+            price: 120, cashBefore: 500, cashAfter: 380, ...results.shift() }) } });
+    for (const expected of ['succeeded', ...Array(results.length - 1).fill('failed')]) {
+        const row = await trader.manual('buy', 'lamp', state());
+        assert.equal(row.status, expected);
+        assert.equal(row.eventId, null);
+        assert.equal(row.decisionMode, 'manual');
+        assert.equal(row.note, null);
+        assert.equal(row.action, 'buy');
+        assert.equal(row.itemId, 'lamp');
+        assert.equal(row.price, 120);
+        assert.equal(rows.at(-2).status, 'pending');
+        assert.equal(rows.at(-2).commandId, row.commandId);
+    }
+});
+
+test('failure to record a pending command prevents submission', async () => {
+    const trader = new AutoTrader({ onAction: () => { throw new Error('permission revoked'); },
+        channel: { send: () => assert.fail('must retain pending record before sending') } });
+    const result = await trader.manual('buy', 'lamp', state());
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'preflight_failed');
+});
+
 test('the file bridge preserves the exact quote and a pending verdict cannot follow a new visitor', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'game-quote-'));
     try {
@@ -115,6 +162,7 @@ test('the file bridge preserves the exact quote and a pending verdict cannot fol
         await bridge.poll();
         const snapshot = bridge.snapshot();
         assert.equal(findDeal(snapshot).item.offer, 120);
+        assert.equal(snapshot.tradeProtocol, 1, 'legacy offers expose the original trade command protocol');
         let finish;
         const trader = new AutoTrader({ settleMs: 0, decide: () => new Promise(resolve => { finish = resolve; }),
             channel: { send: () => assert.fail('changed deal reached command.json') } });
