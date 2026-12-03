@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { claimNamedLifeOwner } from './named-life-owner.mjs';
 import { desktopOwnerSubject } from './desktop-character.mjs';
-import { checkedCapability, checkedTradeReply, isCapabilityQuestion, isTradeHistory, selectActions } from './trade-reply.mjs';
+import { checkedCapability, checkedTradeReply, isCapabilityQuestion, isTradeHistory, playerTradeMention, selectActions } from './trade-reply.mjs';
 import { actionSentence, capabilityText, ownerKey, receiptAction, tradePermission, TRADE_RULE, TradeJournal } from './trade-context.mjs';
 
 const STATE_KEY = 'companion.named-life.v1';
@@ -305,8 +305,11 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             if (!reply && capabilityOnly) { reply = capabilityText(mode); replySource = 'host'; }
             if (!reply) fail(502, '模型未返回可用回复。');
             const displayMode = mode === 'auto' && process.env.CL_TRADE_SETTINGS_PATH && !tradePermission(binding.saveId) ? 'off' : mode;
-            const verified = generic ? reply : capabilityOnly ? checkedCapability(reply, displayMode) : checkedTradeReply(reply, text, relevant, UNSUPPORTED_REPLY);
-            if (verified !== reply) {
+            const promptItems = items.filter(item => plan.promptMemoryIds.includes(item.id));
+            const playerMention = historical && !relevant.length
+                ? playerTradeMention(text, promptItems.filter(item => item.kind === 'marker').map(item => item.text)) : null;
+            const verified = playerMention ?? (generic ? reply : capabilityOnly ? checkedCapability(reply, displayMode) : checkedTradeReply(reply, text, relevant, UNSUPPORTED_REPLY));
+            if (playerMention || verified !== reply) {
                 blocked = true;
                 reply = verified;
                 replySource = 'host';
@@ -315,7 +318,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 writes = parsed.envelope?.memoryWrites ?? [];
                 proposals = parsed.envelope?.proposals ?? [];
             }
-            sources = items.filter(item => plan.promptMemoryIds.includes(item.id)).map(({ id, sourceRef, sourceWorld }) => ({ id, sourceRef, sourceWorld }));
+            sources = promptItems.map(({ id, sourceRef, sourceWorld }) => ({ id, sourceRef, sourceWorld }));
         }
         return commit(() => {
             let sharedItem;

@@ -48,6 +48,28 @@ export function selectActions(records, text) {
 
 function compact(text) { return text.replace(/[\s，,。！？!?：:「」“”"、]/gu, ''); }
 
+// Match the named object on both sides. A shared item name is evidence of a mention only.
+function tradeItemNames(text) {
+    const names = new Set();
+    for (const clause of text.split(/[。！？!?；;，,：:\n]/u)) {
+        const phrase = clause.trim().replace(/^.*(?:我说过|我说|听说|记得|提到过|提到)/u, '');
+        const fronted = phrase.match(/^(.{1,40}?)(?:到底|究竟)?是(?:谁|你|我|玩家|店主|鲸鲸).{0,16}(?:买|卖|收|售)/u);
+        const direct = phrase.match(/(?:买下|买入|买走|购入|收下|卖出|卖掉|售出|买|卖)(?:了|过)?(.{1,40}?)(?:[吗么呢吧])?$/u);
+        const name = (fronted ?? direct)?.[1].trim().replace(/^(?:这|那|一)[件个只本把张支盏]/u, '');
+        if (name && /^[\p{L}\p{N}][\p{L}\p{N} -]{0,39}$/u.test(name)
+            && !/^(?:的|来的|出去的|这笔|那笔|东西|货物|商品|什么|它)$/u.test(name)) names.add(name);
+    }
+    return names;
+}
+
+export function playerTradeMention(question, markers) {
+    const names = [...tradeItemNames(question)];
+    if (names.length === 1 && markers.some(marker => tradeItemNames(marker).has(names[0]))) {
+        return '你留下的标记里提到过这件货。我没有能确认这笔交易的经手人和结果的回执。';
+    }
+    return null;
+}
+
 // Permit common, unambiguous paraphrases as well as the full verified statements.
 // A purchase reason can enter an accepted claim only by matching the recorded decision.
 function verifiedPhrases(row, question, soleReference) {

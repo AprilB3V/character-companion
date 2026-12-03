@@ -20,7 +20,7 @@ function openRuntime(dbPath, calls) {
         name: 'offline-test', model: 'capture',
         async complete(request) {
             calls.push(request);
-            return { provider: this.name, model: this.model, text: JSON.stringify({ reply: calls.reply ?? '我听到了。', memoryWrites: [], proposals: [] }),
+            return { provider: this.name, model: this.model, text: JSON.stringify({ reply: calls.reply ?? '我听到了。', memoryWrites: calls.writes ?? [], proposals: [] }),
                 latencyMs: 1, usage: null };
         },
     };
@@ -217,6 +217,83 @@ test('command evidence survives approval and restart; a different life, amount o
     assert.equal(b.action.actor, 'unknown');
     assert.match(await ask('台灯是你收的吗？', '对，是咱收的。'), /没有标明/);
     assert.doesNotMatch(JSON.stringify(calls.at(-1)), /报价在预算内/);
+});
+
+test('only a visible player marker can attribute an unverified trade recollection', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'jingjing-player-trade-'));
+    const calls = [];
+    let host;
+    t.after(async () => { await host?.close(); await rm(dir, { recursive: true, force: true }); });
+    async function select(save, entry) {
+        await host?.close();
+        host = null;
+        const dataDir = join(dir, save);
+        await mkdir(dataDir, { recursive: true });
+        host = await openHost(join(dataDir, 'characterlife.db'), save, entry, calls);
+    }
+    async function send(text, shareAs) {
+        const result = await host.call('/v1/messages', { body: { text, ...(shareAs && { shareAs }) } });
+        assert.equal(result.code, 200, JSON.stringify(result.data));
+        return result.data;
+    }
+    const question = '我说铜碗是你昨天买下来的，账里能对得上吗？';
+    await select(A, 'desktop');
+    const { sharedItem } = await send('据我回忆：昨天你买下了铜碗。', 'marker');
+    assert.equal(sharedItem.kind, 'marker');
+    for (const entry of ['desktop', SHOP]) {
+        await select(A, entry);
+        calls.reply = '是我买下的，付款已经完成，读档现已过期。';
+        calls.writes = [{ title: '成交', content: '铜碗已经成交', kind: 'episodic', status: 'fact', salience: 1 }];
+        const result = await send(question);
+        assert.equal(result.replySource, 'host');
+        assert.match(result.reply, /你.*(?:提到|留下|说过)/u);
+        assert.match(result.reply, /(?:不能|没有|无法).*确认/u);
+        assert.doesNotMatch(result.reply, /付款已经完成|过期|是我买下/u);
+        assert.deepEqual(result.sources.map(row => row.id), [sharedItem.id]);
+        calls.reply = result.reply;
+        await send(question);
+        assert.deepEqual((await host.call('/v1/companion/items')).data.items.map(row => row.id), [sharedItem.id]);
+        calls.reply = '是我买的。';
+        const unrelated = await send(question.replace('铜碗', '铜碗盖'));
+        assert.doesNotMatch(unrelated.reply, /你.*(?:提到|留下|说过)/u);
+    }
+    const receipt = { runId: '1:fixture', eventId: 'ps-event:reader:1', readerSession: 'reader', readerSeq: 1,
+        type: 'item_bought', itemName: '铜碗', amount: 17, operator: 'external' };
+    const recorded = (await host.call('/v1/companion/receipt', { reader: true, body: receipt })).data.item;
+    assert.equal((await host.call('/v1/companion/share', { body: { id: recorded.id } })).code, 200);
+    for (const entry of [SHOP, 'desktop']) {
+        await select(A, entry);
+        calls.reply = '是我买的。';
+        assert.equal((await send(question)).reply, actionSentence(recorded.action));
+    }
+    await select(B, 'desktop');
+    calls.reply = '收到了。';
+    calls.writes = [{ title: '桌面私有观察', content: '昨天你买下了铜碗。', kind: 'user', status: 'fact', salience: 1 }];
+    await send('留一条桌面备忘。');
+    const privateItems = (await host.call('/v1/companion/items')).data.items;
+    assert.ok(privateItems.some(item => item.kind === 'memory' && !item.shared && item.text.includes('铜碗')));
+    calls.writes = [];
+    calls.reply = '是你亲口告诉我的，账上已经确认了。';
+    assert.doesNotMatch((await send(question)).reply, /提到|留下|说过|亲口|已经确认/u);
+    await select(B, SHOP);
+    calls.reply = '是你亲口告诉我的，账上已经确认了。';
+    const noSource = await send(question);
+    assert.deepEqual(noSource.sources, []);
+    assert.doesNotMatch(noSource.reply, /提到|留下|说过|亲口|已经确认/u);
+    assert.deepEqual((await host.call('/v1/companion/items')).data.items, []);
+});
+
+test('an unrelated trade question can still create the player\'s original promise', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'jingjing-trade-promise-'));
+    const calls = [];
+    calls.reply = '我不知道';
+    await mkdir(join(dir, B));
+    const host = await openHost(join(dir, B, 'characterlife.db'), B, SHOP, calls);
+    t.after(async () => { await host.close(); await rm(dir, { recursive: true, force: true }); });
+    const text = '我约好明天查清是谁买了银勺。';
+    assert.equal((await host.call('/v1/messages', { body: { text } })).code, 200);
+    const { items } = (await host.call('/v1/companion/items')).data;
+    assert.ok(items.some(item => item.kind === 'promise' && item.text === text && !item.shared));
 });
 
 test('a legacy named desktop memory stays available only at its verified origin', async t => {
