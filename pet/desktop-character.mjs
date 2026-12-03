@@ -128,7 +128,9 @@ export async function startDesktopKernel(modelStatus) {
         ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
-        modelSettingsPath: demo ? null : join(dataDir, 'model-settings.json'), thinkProvider: null, webSearch: null, social: false, conduct: false,
+        modelSettingsPath: demo ? null : join(dataDir, 'model-settings.json'), thinkProvider: null,
+        thinkWithChat: !demo && !!binding.entry && (binding.entry === 'probably-stolen' || guard?.fresh || guard?.enrolled),
+        webSearch: null, social: false, conduct: false,
     });
     const { platformUserId } = subject;
     const bridgeEnabled = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing';

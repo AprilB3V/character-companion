@@ -17,7 +17,7 @@ export function checkedCapability(reply, mode) {
     const contradicts = mode === 'auto'
         ? /(?:不能|没法|无法|还没|未开启).{0,4}(?:自动交易|自动买卖)|没(?:有)?手/u.test(reply)
         : /(?:我(?:会|能|可以)|仍能|照常|能够)(?:直接|自动)(?:买|卖|交易|成交)|交易.{0,8}(?:已开启|开着)/u.test(reply);
-    return expected[mode]?.test(reply) && !contradicts ? reply : fact;
+    return expected[mode]?.test(reply) && !contradicts && (mode === 'auto' || !claimsTradeCapability(reply)) ? reply : fact;
 }
 
 const NO_EVIDENCE = '我没有能确认这笔经手人和结果的记录。';
@@ -29,6 +29,48 @@ export const isTradeHistory = text => {
         && !/[?？]|谁|为什么|对吗|记得吗/u.test(text)) return false;
     return HISTORY.test(text) || ATTRIBUTION.test(text);
 };
+
+const TRADE_OPERATION = /(?:买卖|交易|收购|接单|下单|出手|操作游戏|柜台.{0,4}(?:买|卖))/u;
+const CAPABILITY_INQUIRY = /能否|会不会|能不能|还[能会]|可以|允许|权限|授权|开关|连接|绑定/u;
+const BALANCE = /账[上面本户]|余额|现金|金币|资金|(?:现在|这局|手头|一共|还[剩有]).{0,12}(?:多少钱|几块钱)/u;
+const INVENTORY = /库存|库里|货架|包里/u;
+const ASKS_VALUE = /多少|几[件个种张块枚]|还[剩有]|看看|看[到见]|查[查看]|[?？]|呢/u;
+const GENERAL_TASK = /(?:写|做|设计|拟|制作|解释|翻译).{0,20}(?:模板|表格|范文|例句|术语)|(?:模板|范文).{0,6}(?:怎么|如何)/u;
+const FOLLOW_UP = /^(?:那|所以|然后)?(?:现在|刚才|刚刚|后来|当时)?(?:那[个笔单]|这[个笔单]|还剩多少|还有多少|为什么)?(?:呢|吗|么)[啊？?。！! ]*$/u;
+
+export function claimsTradeCapability(reply) {
+    return /(?:我|这[里边]|系统|自动交易).{0,8}(?:还会|可以|能够|照常|会继续|能替你|会替你|已开启|开着).{0,12}(?:接单|下单|买卖|买入|卖出|出手|交易)|(?:照常|仍能|还能)(?:自动)?(?:接单|下单|交易)|自动交易.{0,6}(?:已开启|开着|生效)/u.test(reply);
+}
+
+/** A short follow-up can refer only to a question in this same conversation. */
+export function tradeQuestion(text, turns) {
+    const previousText = FOLLOW_UP.test(text) && turns.findLast(turn => !FOLLOW_UP.test(turn.text))?.text;
+    const subject = previousText ? previousText + '\n' + text : text;
+    if (GENERAL_TASK.test(subject)) return { topic: null, subject: text };
+    if (isTradeHistory(subject)) return { topic: 'history', subject };
+    if (isCapabilityQuestion(subject) || (TRADE_OPERATION.test(subject) && CAPABILITY_INQUIRY.test(subject))) return { topic: 'capability', subject };
+    if ((BALANCE.test(subject) || INVENTORY.test(subject)) && /(?:旧账|当时|上次|上回|昨天|之前)/u.test(subject)
+        && !/(?:现在|当前|这局|还有|还剩)/u.test(subject)) {
+        return { topic: 'recollection', subject };
+    }
+    if (INVENTORY.test(subject) && ASKS_VALUE.test(subject)) return { topic: 'inventory', subject };
+    if (BALANCE.test(subject) && ASKS_VALUE.test(subject)) return { topic: 'balance', subject };
+    if (/收了什么|读档现场|当前报价|这笔报价/u.test(subject)) return { topic: 'scene', subject };
+    return { topic: null, subject: text };
+}
+
+export function balanceReply(scene, entry, question, items) {
+    const current = scene ? '这局读取器刚读到的账面是 ' + scene.cash + '。'
+        : entry === 'desktop' ? '桌面看不到这局现在的余额。' : '我现在没有这局有效的账面读数。';
+    // Keep the other half of a mixed recall/balance question tied to its own visible source.
+    const kind = /标记|留下|留了/u.test(question) ? 'marker' : /约定|约好|答应/u.test(question) ? 'promise' : null;
+    const world = /桌面/u.test(question) ? 'desktop' : /当铺/u.test(question) ? 'probably-stolen' : null;
+    const candidates = items.filter(row => row.kind === kind && (!world || row.sourceWorld === world));
+    const item = candidates.length === 1 ? candidates[0] : null;
+    if (!item) return current;
+    const source = item.sourceWorld === 'desktop' ? '桌面' : '当铺';
+    return current + '你在' + source + (kind === 'marker' ? '留下的标记' : '记下的约定') + '是「' + item.text + '」。';
+}
 
 export function selectActions(records, text) {
     const unique = new Map(records.map(record => [record.eventId || record.commandId, record]));

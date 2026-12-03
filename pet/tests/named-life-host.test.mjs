@@ -15,37 +15,161 @@ const SHOP = 'probably-stolen';
 const A = '23456789-aaaa-4000-8111-00000000000a';
 const B = '23456789-aaaa-4000-8111-00000000000b';
 
-function openRuntime(dbPath, calls) {
+function openRuntime(dbPath, calls, thinkProvider = null) {
     const provider = {
         name: 'offline-test', model: 'capture',
         async complete(request) {
             calls.push(request);
+            if (calls.respond) return { provider: this.name, model: this.model, text: await calls.respond(request), latencyMs: 1, usage: null };
             return { provider: this.name, model: this.model, text: JSON.stringify({ reply: calls.reply ?? '我听到了。', memoryWrites: calls.writes ?? [], proposals: [] }),
                 latencyMs: 1, usage: null };
         },
     };
     return core.assembleRuntime({ dbPath, template: pack.template, worldId: 'desktop', provider,
-        modelSettingsPath: null, thinkProvider: null, webSearch: null, social: false, auditFile: null });
+        modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
 }
 
-async function openHost(dbPath, saveId, entry, calls) {
+async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
     const binding = { entry, characterId: 'jingjing', saveId };
     const guard = inspectNamedLifeOwner(dirname(dbPath), binding, core, desktopOwnerSubject(saveId));
-    const runtime = openRuntime(dbPath, calls);
+    const runtime = openRuntime(dbPath, calls, thinkProvider);
     let server;
     try { server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
         readerToken: entry === SHOP ? 'test-reader' : null, port: 0 }); } catch (error) { await runtime.close(); throw error; }
     const { url } = await server.listen();
     return {
         runtime, close: async () => { await server.close(); await runtime.close(); },
-        call: async (path, { body, reader = false, token, id } = {}) => {
+        call: async (path, { body, reader = false, token, id, signal } = {}) => {
             const response = await fetch(url + path, { method: body === undefined ? 'GET' : 'POST',
+                signal,
                 headers: { Authorization: 'Bearer ' + (token ?? (reader ? 'test-reader' : 'relay-' + entry)),
                     'Content-Type': 'application/json', ...(id && { 'X-Request-ID': id }) }, body: body === undefined ? undefined : JSON.stringify(body) });
             return { code: response.status, data: await response.json() };
         },
     };
 }
+
+test('named direct conversation consumes a scoped thought and leaves delivery and state to the host', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'm1-direct-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const db = join(dir, 'characterlife.db');
+    const calls = [], thoughts = [];
+    let host, draft;
+    const thinker = { name: 'test', model: 'think', async complete(request) {
+        thoughts.push(request);
+        return { text: JSON.stringify(draft), latencyMs: 1, usage: null };
+    } };
+    t.after(async () => { await host?.close(); await rm(home, { recursive: true, force: true }); });
+    for (const entry of [SHOP, 'desktop']) {
+        host = await openHost(db, A, entry, calls, thinker);
+        const ask = (text, id) => host.call('/v1/messages', { body: { text }, id });
+        draft = { heard: '闹钟', meant: '是在拿赖床开玩笑', meantConf: 0.9, decision: 'tease', turn: 'done', reason: '同样是半小时', innerOS: '不外传的内心句' };
+        const first = await ask('我的时间管理就是把起床时间整整推迟半小时。', 'shared-turn');
+        assert.equal(first.data.replySource, 'model');
+        assert.match(calls.at(-1).system, /本轮动作：tease/);
+        assert.doesNotMatch(calls.at(-1).system, /拿赖床|内心句|交易陈述|操作游戏|当前数字/);
+        assert.match(calls.at(-1).messages.at(-1).content, /拿赖床开玩笑/);
+        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /内心句|当前游戏现场未知/);
+        assert.doesNotMatch(JSON.stringify(thoughts.at(-1)), /当铺私话靛蓝|不外传的内心句/);
+        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /当铺私话靛蓝/);
+        const counts = [thoughts.length, calls.length];
+        assert.equal((await ask('我的时间管理就是把起床时间整整推迟半小时。', 'shared-turn')).data.reply, first.data.reply);
+        assert.deepEqual([thoughts.length, calls.length], counts);
+        assert.equal((await ask('现在替我下单', 'blocked')).data.replySource, 'host');
+        assert.deepEqual([thoughts.length, calls.length], counts);
+        draft = { decision: 'silent', turn: 'done', heard: '陪我', meant: '想有人陪', meantConf: 0.95 };
+        await ask('只用一句话陪我一下。', 'direct');
+        assert.match(calls.at(-1).system, /本轮动作：reply/);
+        assert.match(calls.at(-1).system, /一句话/);
+        assert.doesNotMatch(calls.at(-1).system, /每一行单独/);
+        draft = {};
+        await ask('换个话题吧。', 'failed-think');
+        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /thinker unavailable|本轮动作：|本轮思考结论/);
+        if (entry === SHOP) await ask('当铺私话靛蓝。', 'private-shop');
+        await host.close();
+        host = null;
+    }
+});
+
+test('capability checks cannot attest a trade or commit writes from an empty envelope', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'm1-trade-guard-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const calls = [];
+    const host = await openHost(join(dir, 'characterlife.db'), A, SHOP, calls);
+    t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
+    const ask = (text, id) => host.call('/v1/messages', { body: { text }, id });
+    const update = (mode, capturedAt = Date.now()) => host.call('/v1/companion/scene',
+        { reader: true, body: { runId: 'test-run', cash: 431, capturedAt, mode, receipts: [] } });
+    await update('auto');
+    calls.reply = '我可以在内柜台自动接单。银勺已经成交了。';
+    calls.writes = [{ kind: 'user', title: '不该写入', content: '不该写入', status: 'fact' }];
+    const mixed = (await ask('银勺那笔买卖是谁经手的？', 'mixed')).data;
+    assert.equal(mixed.replySource, 'host');
+    assert.doesNotMatch(mixed.reply, /已经成交/);
+    assert.equal(mixed.state.memories, 0);
+    await update('off');
+    calls.respond = () => JSON.stringify({ reply: ' ', proposals: [], memoryWrites: calls.writes });
+    const before = calls.length;
+    const empty = (await ask('撤销交易授权后，你还会自己出手吗？', 'empty')).data;
+    assert.equal(calls.length - before, 2);
+    assert.equal(empty.replySource, 'host');
+    assert.match(empty.reply, /开关关闭/);
+    assert.equal(empty.state.memories, 0);
+    assert.equal((await ask('撤销交易授权后，你还会自己出手吗？', 'empty')).data.reply, empty.reply);
+    assert.equal(calls.length - before, 2);
+
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await update('off', now);
+    calls.respond = () => { now += 16_000; return JSON.stringify({ reply: '现在账上有 431。', proposals: [], memoryWrites: calls.writes }); };
+    const stale = (await ask('咱们现在一共多少钱？', 'stale')).data;
+    assert.match(calls.at(-1).messages.at(-1).content, /431/);
+    assert.equal(stale.replySource, 'host');
+    assert.doesNotMatch(stale.reply, /431/);
+    assert.equal(stale.state.memories, 0);
+    await update('off', now);
+    calls.respond = () => JSON.stringify({ reply: '一共有 980。' });
+    for (const [i, text] of ['我们一共有多少金币？', '那现在呢？', '那现在呢？'].entries()) {
+        assert.match((await ask(text, 'follow-' + i)).data.reply, /431/);
+    }
+    const count = calls.length;
+    assert.match((await ask('库存里现在有几枚金币？', 'inventory')).data.reply, /库存/);
+    assert.equal(calls.length, count);
+    await ask('帮我写一份库存统计模板，分三点。', 'template');
+    assert.doesNotMatch(calls.at(-1).messages.at(-1).content, /当前读档现场/);
+});
+
+test('disconnect abandons the pending turn; replay can commit once and empty replies retry at zero temperature', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'm1-cancel-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const calls = [];
+    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls);
+    t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
+    const entered = Promise.withResolvers(), disconnected = Promise.withResolvers();
+    calls.respond = async request => {
+        entered.resolve();
+        await new Promise(done => request.signal.addEventListener('abort', done, { once: true }));
+        disconnected.resolve();
+        return JSON.stringify({ reply: '迟到的答案', memoryWrites: [{ kind: 'user', title: '迟到', content: '不该写入' }] });
+    };
+    const controller = new AbortController();
+    const options = { body: { text: '随便聊一句。' }, id: 'retry-me' };
+    const pending = host.call('/v1/messages', { ...options, signal: controller.signal });
+    await entered.promise;
+    controller.abort();
+    await assert.rejects(pending);
+    await disconnected.promise;
+    calls.respond = request => request.temperature === 0 ? '{"reply":"重新接住了。"}' : ' ';
+    const result = await host.call('/v1/messages', options);
+    assert.equal(result.data.reply, '重新接住了。');
+    assert.equal(result.data.state.memories, 0);
+    assert.deepEqual(calls.slice(1).map(r => r.temperature), [0.7, 0]);
+    assert.equal((await host.call('/v1/messages', options)).data.reply, result.data.reply);
+    assert.equal(calls.length, 3);
+});
 
 test('one named life keeps only authorized materials visible through entry changes and replay', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'jingjing-named-life-'));

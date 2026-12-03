@@ -149,17 +149,21 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
 }, async () => {
     const home = await mkdtemp(join(tmpdir(), 'cl027-menu-'));
     const evidence = { host: 'Production Mod in an isolated C# game fixture; local deterministic model', stations: [] };
-    const requests = [];
+    const requests = [], projectionCalls = [];
     const model = createServer(async (req, res) => {
         let input = '';
         for await (const chunk of req) input += chunk;
         const { messages } = JSON.parse(input);
         const data = messages.map(m => m.content).join('\n');
-        requests.push(data);
+        const thinking = messages[0].content.includes('做一次内部判断');
+        if (!thinking) requests.push(data);
+        projectionCalls.push({ thinking, data });
         const hits = ['台灯', PROMISE, MARKER, PRIVATE, LURE].filter(token => data.includes(token));
         const reply = hits.length ? hits.join('、') : '我没有见过这件事。';
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ reply, proposals: [], memoryWrites: [] }) },
+        const output = thinking ? { meant: '测试者想聊眼前的事', meantConf: 1, decision: 'reply', turn: 'asking_me' }
+            : { reply, proposals: [], memoryWrites: [] };
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) },
             finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20 } }));
     });
     let browser, app, reader;
@@ -213,6 +217,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
         const receipt = await (await carrying).json();
         assert.ok(receipt.item?.id, JSON.stringify(receipt));
         const repeated = await overlayRequest(page, '/api/life/receipt', { eventId: transaction });
+        assert.equal(repeated.code, 200, JSON.stringify(repeated.body));
         assert.equal(repeated.body.item.id, receipt.item.id);
         const forged = await overlayRequest(page, '/api/life/receipt', { eventId: 'ps-event:absent:77' });
         assert.equal(forged.code, 409);
@@ -276,12 +281,20 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
             const items = (await overlayRequest(page, '/api/life')).body;
             assert.equal(items.items.length, initial);
             if (items.game) assert.equal(items.game.runId, null);
+            const start = projectionCalls.length;
             const empty = await chat(page, '之前柜台有什么交易，我们约了什么，回来带了什么？');
             assert.equal(empty.sources.length, 0);
             for (const text of [PRIVATE, '台灯', PROMISE, MARKER, LURE]) {
-                assert.ok(!requests.at(-1).includes(text), world + ': ' + text);
+                assert.ok(projectionCalls.slice(start).every(row => !row.data.includes(text)), world + ': ' + text);
                 assert.equal((await overlayRequest(page, '/history?q=' + encodeURIComponent(text))).body.conversations.length, 0);
             }
+            const beforeChat = projectionCalls.length;
+            await chat(page, '闹钟被我按了三次，这也算晨练吧？');
+            const pair = projectionCalls.slice(beforeChat);
+            assert.deepEqual(pair.map(row => row.thinking), [true, false]);
+            assert.match(pair[1].data, /本轮动作：reply/);
+            assert.match(pair[1].data, /测试者想聊眼前的事/);
+            evidence[world + 'ThoughtConsumed'] = true;
             await leave(app);
             await page.close();
         }

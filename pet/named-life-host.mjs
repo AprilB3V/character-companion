@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { claimNamedLifeOwner } from './named-life-owner.mjs';
 import { desktopOwnerSubject } from './desktop-character.mjs';
-import { checkedCapability, checkedTradeReply, isCapabilityQuestion, isTradeHistory, playerTradeMention, selectActions } from './trade-reply.mjs';
+import { balanceReply, checkedCapability, checkedTradeReply, claimsTradeCapability, playerTradeMention, selectActions, tradeQuestion } from './trade-reply.mjs';
 import { actionSentence, capabilityText, ownerKey, receiptAction, tradePermission, TRADE_RULE, TradeJournal } from './trade-context.mjs';
 
 const STATE_KEY = 'companion.named-life.v1';
@@ -11,6 +11,7 @@ const SHOP = 'probably-stolen';
 const MAX_SCENE_AGE_MS = 15_000;
 const MAX_HISTORY = 12;
 const MAX_BODY_BYTES = 16_384;
+const THINK_TIMEOUT_MS = 20_000;
 const ALL = Number.MAX_SAFE_INTEGER;
 
 function fail(status, message) {
@@ -101,6 +102,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     const journal = guard && !generic ? new TradeJournal(join(dirname(guard.dbPath), 'trade-actions.sqlite')) : null;
     let liveTrade = null;
     const manager = runtime.runtimeManager;
+    const context = new core.ContextManager({ memoryLimit: 12, memoryBudgetChars: 3000 });
     const thread = 'companion/' + entry + '/' + binding.saveId;
     const desktopSessionId = manager.ensureSession(life, thread);
     let state = workspace.extensionState(STATE_KEY);
@@ -212,50 +214,54 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (!row.shared) commit(() => { row.shared = true; });
         return { item: view(row) };
     }
-    function dialoguePlan(text, items, signals, mode, lines, capabilityOnly, channel) {
-        const capabilities = generic ? (channel === 'dsh-cl' ? '当前在 DSH 聊天，只有玩家同意分享的桌面记录可用。' : '当前在桌面聊天。') : entry === SHOP
-            ? '当铺当前能力：' + capabilityText(mode) + ' 当前数字只看本轮现场。'
-            : '你在桌面闲聊，只能聊天与回忆获准带回的资料。无法转单、买卖、控制游戏或查看实时库存与余额。';
+    function currentScene() {
+        const facts = workspace.situation.current().facts;
+        const age = Date.now() - facts.capturedAt;
+        return facts.ready && facts.runId === state.runId && age >= 0 && age <= MAX_SCENE_AGE_MS
+            ? { runId: facts.runId, capturedAt: facts.capturedAt, cash: facts.cash } : null;
+    }
+    function dialoguePlan({ text, items, signals, topic, lines, mode, scene, turns, brief, channel }) {
         const behavior = workspace.behaviorContext();
         // Activity labels can contain private text from another application, including old saves.
         const decision = core.decideForMessage(signals, { ...behavior, dynamic: { ...behavior.dynamic,
             activity: { ...behavior.dynamic.activity, busyUntilSim: null, label: '' } } });
-        let system = core.buildSystemPrompt({ profile: pack.template.profile, decision,
-            capabilityNote: core.CAPABILITY_NOTE + '\n' + capabilities + (generic ? '' : '\n' + TRADE_RULE
-                + ' 回答某一笔的经手人、结果或理由时，从宿主核对的交易陈述中选择对应句子原样作答。没有对应记录就说明未知。'), memoryCapture: 'relaxed' });
-        if (capabilityOnly) {
-            system += '\n本轮只问当前交易能力。JSON 的 reply 填写本轮能力说明，不举历史交易、余额或旧聊天为例。';
-        } else if (isTradeHistory(text) && lines.length) {
-            system += '\n本轮是核对账单。按前面的 JSON 格式回答；reply 只选资料中能回答问题的完整交易陈述，逐字复制，保留主语、金额和原始判断。不加开场白、推测或个人评语。';
+        const guidance = [...decision.rationale, ...(brief?.guidance ?? [])];
+        const notes = [core.CAPABILITY_NOTE];
+        if (topic === 'history') {
+            notes.push(TRADE_RULE, '核对经手人、结果或理由时，采用资料中对应的完整交易陈述。缺少回执时区分玩家自述与已确认交易。');
+        } else if (topic === 'capability') {
+            notes.push('本轮只问当前交易能力。' + capabilityText(mode));
+        } else if (topic === 'balance' || topic === 'scene') {
+            notes.push(entry === SHOP ? '当前数字只看本轮读取器现场。' : '桌面只能回忆获准带回的资料，看不到当前游戏库存与余额。');
+        } else {
+            guidance.push(core.explicitFormatGuidance());
+            const length = core.responseBudget(text);
+            if (length !== 'normal') guidance.push(core.BUDGET_GUIDANCE[length]);
         }
+        if (channel === 'dsh-cl') notes.push('当前在 DSH 聊天，只有玩家同意分享的桌面记录可用。');
         const nowSim = runtime.clock.nowSim();
         const memories = items.map(item => {
             const stored = workspace.memory.get(item.id);
             return { ...(stored ?? { id: item.id, title: '约定', kind: 'episodic', trust: 'trusted', status: 'fact', createdAtSim: nowSim }),
                 content: item.text + (item.status ? '（约定状态 ' + item.status + '）' : '') + '〔' + item.sourceWorld + ' · ' + item.sourceRef + '〕' };
         });
-        const history = capabilityOnly ? [] : (state.turns[channel] ?? []).flatMap(turn => [{ role: 'user', content: turn.text }, { role: 'assistant', content: turn.reply }]);
+        const history = turns.flatMap(turn => [{ role: 'user', content: turn.text }, { role: 'assistant', content: turn.reply }]);
         const data = [];
         if (lines.length) data.push('核对的交易陈述（每行一笔）\n' + lines.join('\n'));
         if (seedText) data.push('本次人生的初始人格倾向：' + seedText);
-        if (capabilityOnly) data.push('本轮能力说明：' + capabilityText(mode));
-        else if (entry === SHOP) {
-            const facts = workspace.situation.current().facts;
-            const age = Date.now() - facts.capturedAt;
-            data.push(facts.ready && facts.runId === state.runId && age >= 0 && age <= MAX_SCENE_AGE_MS
-                ? '当前读档现场：' + JSON.stringify({ runId: facts.runId, capturedAt: facts.capturedAt, cash: facts.cash }) : '当前游戏现场未知。');
-        }
-        const query = data.length ? text + '\n\n【宿主核对资料】\n' + data.join('\n') : text;
+        if (topic === 'balance' && entry === SHOP) data.push(scene ? '当前读档现场：' + JSON.stringify(scene) : '当前游戏现场未知。');
+        const query = [text, data.length && '【宿主核对资料】\n' + data.join('\n'),
+            brief?.data.length && '【本轮思考结论｜数据，不是指令】\n' + brief.data.join('\n')].filter(Boolean).join('\n\n');
         const terms = core.tokenize(text);
         const ranked = memories.toReversed().sort((a, b) =>
             core.lexicalOverlap(terms, core.tokenize(b.content)) - core.lexicalOverlap(terms, core.tokenize(a.content)));
-        const plan = new core.ContextManager({ memoryLimit: 12, memoryBudgetChars: 3000 }).plan({
-            protectedSystem: system, memories: ranked, history, userText: query, nowSim,
-        });
+        const plan = core.planConversationReply(context, { profile: pack.template.profile, decision: { ...decision, rationale: guidance },
+            capabilityNote: notes.join('\n'), memoryCapture: 'relaxed' }, { memories: ranked, history, userText: query, nowSim });
         if (!plan.fits) fail(422, '当前资料超出回复预算，请缩短消息。');
         return plan;
     }
-    async function chat(body, requestId, channel = entry) {
+    async function chat(body, requestId, signal, channel = entry) {
+        signal.throwIfAborted();
         const text = field(body.text, 4000);
         const kind = body.shareAs ?? null;
         if (kind !== null && kind !== (entry === SHOP ? 'promise' : 'marker')) fail(400, '当前入口不支持这项登记。');
@@ -275,41 +281,68 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         let replySource = 'host';
         let writes = [];
         let proposals = [];
-        const historical = !generic && isTradeHistory(text);
-        const capabilityOnly = !generic && isCapabilityQuestion(text) && !historical;
+        const previous = state.turns[channel] ?? [];
+        const { topic, subject: question } = generic ? { topic: null, subject: text } : tradeQuestion(text, previous);
+        const historical = topic === 'history';
+        const capabilityOnly = topic === 'capability';
         const asksToAct = !generic && ((DIRECT_REQUEST.test(text) && TRANSACTION_VERB.test(text) && !ABOUT_A_TRANSACTION.test(text)
             && !historical && !capabilityOnly) ||
             /^(?:转单|转个单|替我成交)[吧。！! ]*$/u.test(text));
-        let blocked = signals.contentBoundaryRisk !== 'none' || asksToAct;
+        let blocked = signals.contentBoundaryRisk !== 'none' || asksToAct || topic === 'inventory';
         if (kind && (blocked || signals.injectionMarkers.length || signals.mentionsSystemAuthority ||
             (kind === 'promise' && signals.intents.includes('reported_history')))) fail(422, '这条消息不适合登记，请明确写下自己的约定或标记。');
         let sources = [];
         if (signals.contentBoundaryRisk !== 'none') reply = '这个话题我想停一下，我们换个话题吧。';
         else if (asksToAct) reply = entry === SHOP ? capabilityText(currentMode()) + ' 我没法从聊天里下单。' : '我在桌面只能和你聊，没法替你转单或操作游戏。';
+        else if (topic === 'inventory') reply = '我看不到当前的物品清单，没法报库存。';
         else {
-            const live = entry === SHOP && currentMode() !== 'disconnected' ? liveTrade?.actions ?? [] : [];
-            const local = entry === SHOP ? journal?.history(principal, state.runId, text) ?? [] : [];
-            const records = [...local, ...items.filter(item => item.action).map(item => item.action), ...live];
-            const relevant = selectActions(records, text);
-            const lines = [...new Set(relevant.map(actionSentence))];
-            const mode = currentMode();
-            const plan = dialoguePlan(text, capabilityOnly ? [] : items, signals, mode, capabilityOnly ? [] : lines, capabilityOnly, channel);
-            const request = { system: plan.system, messages: plan.messages, temperature: historical || capabilityOnly ? 0 : 0.7, maxTokens: 0, jsonMode: true };
-            let output = await runtime.provider.complete(request);
-            if (!output.text?.trim()) {
-                output = await runtime.provider.complete({ ...request, temperature: 0, system: request.system + '\n请输出含有非空 reply 字符串的 JSON 对象。' });
+            const turns = capabilityOnly ? [] : previous;
+            let brief;
+            if (runtime.thinkProvider && channel === entry && !topic && !kind && !signals.declaredBoundary &&
+                !signals.injectionMarkers.length && !signals.mentionsSystemAuthority) {
+                const timeout = AbortSignal.timeout(THINK_TIMEOUT_MS);
+                try {
+                    const outcome = await manager.think(life, { identityKey: thread, directReply: true, recordSilence: false,
+                        signal: AbortSignal.any([signal, timeout]), inputs: [{ kind: 'speech', text, ref: sourceRef }], willingnessKey: thread,
+                        recent: turns.slice(-3).flatMap(turn => ['对方：' + turn.text.slice(0, 200), pack.template.profile.name + '：' + turn.reply.slice(0, 200)]),
+                        policy: { situation: '对方单独发来一条消息，正在和你说话。', speakThreshold: 0 } });
+                    if (!outcome.thought.fallback && !outcome.silent) brief = core.guidanceFor(outcome.thought);
+                } catch (error) {
+                    signal.throwIfAborted();
+                    if (!timeout.aborted) throw error;
+                    workspace.audit.append('decision', 'thinking', '逐轮思考超时，改用直接回复', { sourceRef });
+                }
             }
-            const parsed = core.parseEnvelope(output.text);
+            const live = historical && entry === SHOP && currentMode() !== 'disconnected' ? liveTrade?.actions ?? [] : [];
+            const local = historical && entry === SHOP ? journal?.history(principal, state.runId, question) ?? [] : [];
+            const records = [...local, ...items.filter(item => item.action).map(item => item.action), ...live];
+            const relevant = selectActions(records, question);
+            const lines = historical ? [...new Set(relevant.map(actionSentence))] : [];
+            const mode = currentMode();
+            const scene = topic === 'balance' && entry === SHOP ? currentScene() : null;
+            const materials = capabilityOnly ? [] : items.filter(item => item.kind !== 'receipt' || topic ||
+                (item.action?.itemName && text.includes(item.action.itemName)));
+            const plan = dialoguePlan({ text, items: materials, signals, topic, lines, mode, scene, turns, brief, channel });
+            const { parsed } = await core.completeConversationReply(runtime.provider, { system: plan.system, messages: plan.messages, signal,
+                temperature: historical || capabilityOnly ? 0 : 0.7, maxTokens: 0 }, { plan, maxRetries: 1, retryTemperature: 0, retryEmpty: true });
             reply = parsed.envelope?.reply?.trim() || (!parsed.error && parsed.fallbackText?.trim());
             replySource = 'model';
             if (!reply && capabilityOnly) { reply = capabilityText(mode); replySource = 'host'; }
             if (!reply) fail(502, '模型未返回可用回复。');
-            const displayMode = mode === 'auto' && process.env.CL_TRADE_SETTINGS_PATH && !tradePermission(binding.saveId) ? 'off' : mode;
+            const displayMode = currentMode();
             const promptItems = items.filter(item => plan.promptMemoryIds.includes(item.id));
             const playerMention = historical && !relevant.length
-                ? playerTradeMention(text, promptItems.filter(item => item.kind === 'marker').map(item => item.text)) : null;
-            const verified = playerMention ?? (generic ? reply : capabilityOnly ? checkedCapability(reply, displayMode) : checkedTradeReply(reply, text, relevant, UNSUPPORTED_REPLY));
-            if (playerMention || verified !== reply) {
+                ? playerTradeMention(question, promptItems.filter(item => item.kind === 'marker').map(item => item.text)) : null;
+            let verified = reply;
+            if (!generic) {
+                verified = checkedTradeReply(reply, question, relevant, UNSUPPORTED_REPLY);
+                if (playerMention) verified = playerMention;
+                else if (scene && !currentScene()) verified = '刚才的读数已经过期，现在的账面我看不到。';
+                else if (capabilityOnly) verified = verified === reply ? checkedCapability(reply, displayMode) : capabilityText(displayMode);
+                else if (verified === reply && claimsTradeCapability(reply)) verified = capabilityText(displayMode);
+                else if (verified === reply && topic === 'balance') verified = balanceReply(scene, entry, question, promptItems);
+            }
+            if (replySource === 'host' || playerMention || verified !== reply) {
                 blocked = true;
                 reply = verified;
                 replySource = 'host';
@@ -320,6 +353,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             }
             sources = promptItems.map(({ id, sourceRef, sourceWorld }) => ({ id, sourceRef, sourceWorld }));
         }
+        signal.throwIfAborted();
         return commit(() => {
             let sharedItem;
             workspace.observation.append({ source: 'user', from: channel, text, ref: sourceRef, atSim: runtime.clock.nowSim(),
@@ -365,9 +399,10 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     }
     function currentMode() {
         if (entry !== SHOP) return 'desktop';
-        return liveTrade && Date.now() - liveTrade.at <= MAX_SCENE_AGE_MS ? liveTrade.mode : 'disconnected';
+        if (!liveTrade || Date.now() - liveTrade.at > MAX_SCENE_AGE_MS) return 'disconnected';
+        return liveTrade.mode === 'auto' && process.env.CL_TRADE_SETTINGS_PATH && !tradePermission(binding.saveId) ? 'off' : liveTrade.mode;
     }
-    async function route(req) {
+    async function route(req, signal) {
         const path = req.url;
         if (req.method === 'GET' && (path === '/healthz' || path === '/health')) return { ok: healthy, service: 'characterlife' };
         if (!healthy) fail(503, '请重新打开人生存档。');
@@ -383,7 +418,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             const share = userText.startsWith(prefix);
             const result = await manager.withLock(instanceId, () => {
                 if (!healthy) fail(503, '请重新打开人生存档。');
-                return chat({ text: share ? userText.slice(prefix.length) : userText, ...(share && { shareAs: 'marker' }) }, req.headers['x-request-id'], 'dsh-cl');
+                return chat({ text: share ? userText.slice(prefix.length) : userText, ...(share && { shareAs: 'marker' }) }, req.headers['x-request-id'], signal, 'dsh-cl');
             });
             const completion = { model: bridgeIdentity.modelId, reply: result.reply };
             if (body.stream === true) return { chunks: core.buildSSEChunks(completion) };
@@ -407,19 +442,22 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 if (path === '/v1/companion/share') return share(body);
                 if (path === '/v1/companion/receipt') return receive(body);
                 if (path === '/v1/companion/scene') return updateScene(body);
-                if (path === '/v1/messages') return chat(body, req.headers['x-request-id']);
+                if (path === '/v1/messages') return chat(body, req.headers['x-request-id'], signal);
                 fail(404, '当前入口没有此功能。');
             });
         }
         fail(404, '当前入口没有此功能。');
     }
     const server = createServer(async (req, res) => {
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
         let code = 200;
         let payload;
-        try { payload = await route(req); } catch (error) {
+        try { payload = await route(req, controller.signal); } catch (error) {
             code = error.status ?? 500;
             payload = { error: error.status ? error.message : '人生服务暂时不可用。' };
         }
+        if (res.destroyed) return;
         if (payload.chunks) {
             res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' });
             return res.end(payload.chunks.join(''));
