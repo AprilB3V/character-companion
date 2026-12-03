@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { actionSentence, receiptAction, TradeJournal } from '../trade-context.mjs';
-import { checkedTradeReply, selectActions } from '../trade-reply.mjs';
+import { balanceReply, checkedTradeReply, selectActions } from '../trade-reply.mjs';
 
 test('price and item select the verified command before the history limit', t => {
     const journal = new TradeJournal(':memory:');
@@ -29,4 +29,11 @@ test('price and item select the verified command before the history limit', t =>
         assert.deepEqual(selectActions(match, query), []);
         assert.notEqual(checkedTradeReply('是我买的。', query, []), '是我买的。');
     }
+});
+test('a visible old balance marker stays a player source and never supplies the current reading', () => {
+    const query = '账上还有多少钱？你是从哪里知道的？';
+    const old = { kind: 'marker', sourceWorld: 'desktop', text: '旧账摘录（读取器历史观察）：现金 380。' };
+    assert.equal(balanceReply(null, 'desktop', query, [old]), '桌面看不到这局现在的余额。你带回的旧账标记里写的是 380。');
+    assert.doesNotMatch(balanceReply(null, 'desktop', query, [old, { ...old, text: '旧账余额 408。' }]), /380|408/);
+    assert.equal(balanceReply({ cash: 430 }, 'probably-stolen', query, [old]), '这局读取器刚读到的账面是 430。');
 });

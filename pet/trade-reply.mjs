@@ -62,6 +62,11 @@ export function tradeQuestion(text, turns) {
 export function balanceReply(scene, entry, question, items) {
     const current = scene ? '这局读取器刚读到的账面是 ' + scene.cash + '。'
         : entry === 'desktop' ? '桌面看不到这局现在的余额。' : '我现在没有这局有效的账面读数。';
+    if (!scene && /从哪|来源|刚才|旧账|上[次回]/u.test(question)) {
+        const notes = items.filter(row => row.kind === 'marker' && /旧账|历史读数|历史观察/u.test(row.text));
+        const values = new Set(notes.flatMap(row => [...row.text.matchAll(/(?:现金|余额)[\s：:为是]*(\d+(?:\.\d+)?)/gu)].map(match => match[1])));
+        if (values.size === 1) return current + '你带回的旧账标记里写的是 ' + [...values][0] + '。';
+    }
     // Keep the other half of a mixed recall/balance question tied to its own visible source.
     const kind = /标记|留下|留了/u.test(question) ? 'marker' : /约定|约好|答应/u.test(question) ? 'promise' : null;
     const world = /桌面/u.test(question) ? 'desktop' : /当铺/u.test(question) ? 'probably-stolen' : null;
