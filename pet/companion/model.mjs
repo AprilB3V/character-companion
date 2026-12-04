@@ -1,0 +1,148 @@
+// Pure state for the companion desktop page (no DOM, no I/O) so it can be unit-tested in Node.
+// Turns are rebuilt from the relay's /events stream; the journal is built from /history records.
+
+// Events replayed on (re)connect that are older than this are history, not something to animate.
+export const REPLAY_GRACE_MS = 3000;
+// Bubbles stay on screen this long after the last change, then fold into the badge.
+export const BUBBLE_HOLD_MS = 16000;
+export const MAX_BUBBLES = 3;
+
+export function createTurnStore() {
+    return { turns: new Map(), order: [] };
+}
+
+function ensureTurn(store, id, at) {
+    let turn = store.turns.get(id);
+    if (!turn) {
+        turn = { id, you: '', text: '', emotion: null, proactive: false, status: 'waiting', innerOS: '', at: at ?? 0, replayed: false };
+        store.turns.set(id, turn);
+        store.order.push(id);
+    }
+    return turn;
+}
+
+/**
+ * Apply one relay event. Returns the affected turn (or null when the event does not belong to a turn).
+ * `now` is injected for tests; events older than REPLAY_GRACE_MS are marked as replayed.
+ */
+export function applyEvent(store, event, now = Date.now()) {
+    if (!event || typeof event !== 'object') return null;
+    if (event.type === 'presentation') {
+        // Inner OS arrives on the presentation channel as a thought result; attach it to the newest open turn.
+        const thought = event.event?.type === 'thought' ? event.event.result : null;
+        if (!thought?.innerOS) return null;
+        const open = [...store.order].reverse().map(id => store.turns.get(id)).find(turn => turn.status !== 'done');
+        const target = open ?? store.turns.get(store.order.at(-1));
+        if (target) target.innerOS = String(thought.innerOS);
+        return target ?? null;
+    }
+    if (event.turn === undefined || event.turn === null) return null;
+    const turn = ensureTurn(store, event.turn, event.at);
+    if (event.at && now - event.at > REPLAY_GRACE_MS) turn.replayed = true;
+    switch (event.type) {
+        case 'user':
+            turn.you = typeof event.text === 'string' ? event.text : '';
+            if (event.proactive) turn.proactive = true;
+            break;
+        case 'thinking':
+            if (turn.status === 'waiting') turn.status = 'thinking';
+            break;
+        case 'start':
+            turn.status = 'streaming';
+            if (event.emotion) turn.emotion = event.emotion;
+            if (event.proactive) turn.proactive = true;
+            break;
+        case 'delta':
+            turn.status = 'streaming';
+            turn.text += event.text ?? '';
+            break;
+        case 'end': {
+            const full = event.text ?? '';
+            // The final text wins; the stream may have carried only a checked prefix.
+            turn.text = full || turn.text;
+            if (event.emotion) turn.emotion = event.emotion;
+            turn.status = 'done';
+            break;
+        }
+        case 'error':
+            turn.text = event.text ?? '';
+            turn.status = 'error';
+            break;
+        case 'cancel':
+            turn.status = 'cancelled';
+            break;
+        case 'silent':
+            turn.status = 'silent';
+            break;
+        default:
+            return null;
+    }
+    return turn;
+}
+
+/** Turns worth showing as bubbles: live (not replayed), with something to say. */
+export function bubbleTurns(store, limit = MAX_BUBBLES) {
+    return store.order
+        .map(id => store.turns.get(id))
+        .filter(turn => !turn.replayed && (turn.text || turn.you || ['thinking', 'streaming'].includes(turn.status)) && !['cancelled', 'silent'].includes(turn.status))
+        .slice(-limit);
+}
+
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+
+export function dayKey(time) {
+    const date = new Date(time);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export function dayLabel(time, now = Date.now()) {
+    const date = new Date(time);
+    const base = `${date.getMonth() + 1}月${date.getDate()}日 周${WEEKDAYS[date.getDay()]}`;
+    if (dayKey(time) === dayKey(now)) return `${base} · 今天`;
+    if (dayKey(time) === dayKey(now - 86400000)) return `${base} · 昨天`;
+    return date.getFullYear() === new Date(now).getFullYear() ? base : `${date.getFullYear()}年${base}`;
+}
+
+/**
+ * Group /history records (newest first, as the relay returns them) into days, oldest day first,
+ * each day's entries oldest first. Records without any text are dropped.
+ */
+export function groupByDay(records, now = Date.now()) {
+    const days = new Map();
+    const sorted = [...records]
+        .filter(record => (record.userText ?? '').trim() || (record.assistantText ?? '').trim())
+        .sort((a, b) => a.createdAt - b.createdAt);
+    for (const record of sorted) {
+        const key = dayKey(record.createdAt);
+        if (!days.has(key)) days.set(key, { key, label: dayLabel(record.createdAt, now), today: key === dayKey(now), entries: [] });
+        days.get(key).entries.push(record);
+    }
+    return [...days.values()];
+}
+
+/** Text for a history record whose reply is missing, matching the old overlay's wording. */
+export function replyPlaceholder(status) {
+    return { pending: '回复中…', interrupted: '上次回复中断了', error: '这次没能回复', unanswered: '' }[status] ?? '';
+}
+
+export const EMOTION_LABELS = Object.freeze({
+    neutral: '平静', curious: '好奇', thinking: '在想', smug: '得意', panic: '慌张', stubborn: '嘴硬',
+    serious: '认真', worried: '担心', crying: '难过', disgust: '嫌弃',
+});
+
+/**
+ * Window size the page asks the shell for. Compact leaves room for bubbles above and the composer beside her;
+ * expanded fits the journal next to her (she overlaps the book edge by `overlap`).
+ */
+export const LAYOUT = Object.freeze({
+    character: { width: 270, height: 320 },
+    compact: { width: 640, height: 560 },
+    journal: { width: 470, overlap: 46, maxHeight: 660 },
+    expanded: { width: 740, height: 700 },
+});
+
+export function surfaceRequest(mode) {
+    mode = mode === 'expanded' ? 'expanded' : 'compact';
+    const size = LAYOUT[mode];
+    return { mode, width: size.width, height: size.height, characterWidth: LAYOUT.character.width };
+}

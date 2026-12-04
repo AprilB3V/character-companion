@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+    REPLAY_GRACE_MS, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, replyPlaceholder, surfaceRequest,
+} from '../companion/model.mjs';
+
+const NOW = new Date(2026, 11, 5, 21, 30).getTime();
+
+test('a streamed turn collects the user line, emotion, deltas and final text', () => {
+    const store = createTurnStore();
+    applyEvent(store, { type: 'user', turn: 1, text: '今天有点累', at: NOW }, NOW);
+    applyEvent(store, { type: 'thinking', turn: 1, at: NOW }, NOW);
+    assert.equal(store.turns.get(1).status, 'thinking');
+    applyEvent(store, { type: 'start', turn: 1, emotion: 'worried', at: NOW }, NOW);
+    applyEvent(store, { type: 'delta', turn: 1, text: '又熬', at: NOW }, NOW);
+    applyEvent(store, { type: 'delta', turn: 1, text: '夜了？', at: NOW }, NOW);
+    assert.equal(store.turns.get(1).text, '又熬夜了？');
+    applyEvent(store, { type: 'end', turn: 1, text: '又熬夜了？早点睡。', at: NOW }, NOW);
+    const turn = store.turns.get(1);
+    assert.deepEqual([turn.you, turn.text, turn.emotion, turn.status], ['今天有点累', '又熬夜了？早点睡。', 'worried', 'done']);
+});
+
+test('an end event without text keeps the streamed text', () => {
+    const store = createTurnStore();
+    applyEvent(store, { type: 'delta', turn: 2, text: '嗯。', at: NOW }, NOW);
+    applyEvent(store, { type: 'end', turn: 2, at: NOW }, NOW);
+    assert.equal(store.turns.get(2).text, '嗯。');
+});
+
+test('proactive turns are flagged from either the user or the start event', () => {
+    const store = createTurnStore();
+    applyEvent(store, { type: 'start', turn: 3, proactive: true, emotion: 'curious', at: NOW }, NOW);
+    assert.equal(store.turns.get(3).proactive, true);
+});
+
+test('replayed events older than the grace period never become bubbles', () => {
+    const store = createTurnStore();
+    const old = NOW - REPLAY_GRACE_MS - 1;
+    applyEvent(store, { type: 'user', turn: 4, text: '旧话', at: old }, NOW);
+    applyEvent(store, { type: 'end', turn: 4, text: '旧回复', at: old }, NOW);
+    applyEvent(store, { type: 'user', turn: 5, text: '新话', at: NOW }, NOW);
+    assert.deepEqual(bubbleTurns(store).map(turn => turn.id), [5]);
+});
+
+test('cancelled and silent turns are not shown; only the last three bubbles remain', () => {
+    const store = createTurnStore();
+    for (let id = 10; id < 15; id++) applyEvent(store, { type: 'end', turn: id, text: `第${id}句`, at: NOW }, NOW);
+    applyEvent(store, { type: 'user', turn: 15, text: '打断', at: NOW }, NOW);
+    applyEvent(store, { type: 'cancel', turn: 15, at: NOW }, NOW);
+    applyEvent(store, { type: 'silent', turn: 16, at: NOW }, NOW);
+    assert.deepEqual(bubbleTurns(store).map(turn => turn.id), [12, 13, 14]);
+});
+
+test('inner OS from the presentation channel attaches to the open turn', () => {
+    const store = createTurnStore();
+    applyEvent(store, { type: 'end', turn: 20, text: '好。', at: NOW }, NOW);
+    applyEvent(store, { type: 'start', turn: 21, at: NOW }, NOW);
+    applyEvent(store, { type: 'presentation', event: { type: 'thought', result: { innerOS: '其实很开心。' } } }, NOW);
+    assert.equal(store.turns.get(21).innerOS, '其实很开心。');
+    assert.equal(store.turns.get(20).innerOS, '');
+    assert.equal(applyEvent(store, { type: 'presentation', event: { type: 'overlay', state: 'idle' } }, NOW), null);
+});
+
+test('events without a turn and unknown types are ignored', () => {
+    const store = createTurnStore();
+    assert.equal(applyEvent(store, { type: 'end', text: 'x' }, NOW), null);
+    assert.equal(applyEvent(store, null, NOW), null);
+    assert.equal(applyEvent(store, { type: 'mystery', turn: 1 }, NOW), null);
+});
+
+test('history groups into days, oldest day first, entries in time order, empty rows dropped', () => {
+    const day = 86400000;
+    const records = [
+        { userText: '今天第二句', assistantText: '嗯', createdAt: NOW, status: 'complete' },
+        { userText: '今天第一句', assistantText: '在', createdAt: NOW - 3600000, status: 'complete' },
+        { userText: '', assistantText: '', createdAt: NOW - 100, status: 'silent' },
+        { userText: '昨天', assistantText: '好', createdAt: NOW - day, status: 'complete' },
+    ];
+    const days = groupByDay(records, NOW);
+    assert.deepEqual(days.map(item => item.label), ['12月4日 周五 · 昨天', '12月5日 周六 · 今天']);
+    assert.deepEqual(days[1].entries.map(item => item.userText), ['今天第一句', '今天第二句']);
+    assert.equal(days[1].today, true);
+});
+
+test('day labels include the year only for other years', () => {
+    assert.equal(dayLabel(new Date(2025, 0, 2).getTime(), NOW), '2025年1月2日 周四');
+    assert.equal(dayLabel(new Date(2026, 10, 30).getTime(), NOW), '11月30日 周一');
+});
+
+test('placeholders and surface requests', () => {
+    assert.equal(replyPlaceholder('interrupted'), '上次回复中断了');
+    assert.equal(replyPlaceholder('complete'), '');
+    assert.deepEqual(surfaceRequest('expanded'), { mode: 'expanded', width: 740, height: 700, characterWidth: 270 });
+    assert.deepEqual(surfaceRequest('anything'), { mode: 'compact', width: 640, height: 560, characterWidth: 270 });
+});

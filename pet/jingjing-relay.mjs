@@ -30,6 +30,7 @@ import { AsrCorrector, DEFAULT_GLOSSARY, glossaryHints, knowledgeHints, loadCorp
 import { getModelStatus } from './model-status.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const COMPANION_MODULES = new Set(['/companion/app.mjs', '/companion/model.mjs', '/companion/stage.mjs'])
 const { saveFileIdFromStat } = await loadCharacterCore()
 const companionHome = resolve(process.env.CHARACTER_COMPANION_HOME
     || join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'CharacterCompanion'))
@@ -1017,6 +1018,15 @@ const server = http.createServer(async (req, res) => {
     const html = await readFile(join(here, 'overlay.html'))
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
     return res.end(html)
+  }
+  // Desktop companion page (buddy + journal); only the listed modules are served.
+  if (req.method === 'GET' && path === '/companion') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+    return res.end(await readFile(join(here, 'companion.html')))
+  }
+  if (req.method === 'GET' && COMPANION_MODULES.has(path)) {
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+    return res.end(await readFile(join(here, path.slice(1))))
   }
   if (req.method === 'GET' && path === '/events') return openEvents(req, res)
   if (req.method === 'GET' && path === '/demo') return demo(res)
