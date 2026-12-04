@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { createPresentationServer, findBrowser } from '../render-overlay.mjs';
+
+test('presentation loads every shipped portrait frame with zero 404 responses', { timeout: 60000 }, async t => {
+    const server = await createPresentationServer();
+    t.after(() => server.close());
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const requests = [];
+    const missing = [];
+    let manifest;
+    page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith('/assets/jingjing/')) requests.push(path.split('/').at(-1));
+    });
+    page.on('response', response => {
+        if (new URL(response.url()).pathname === '/assets/jingjing/index.json') manifest = response;
+        if (response.status() === 404) missing.push(response.url());
+    });
+    await page.goto(server.url + '/presentation?export=1');
+    await page.waitForFunction(() => window.presentationReady);
+
+    const files = await readdir(new URL('../assets/jingjing/', import.meta.url));
+    const frames = files.filter(name => name.endsWith('.png')).sort();
+    assert.deepEqual(missing, []);
+    assert.equal(requests.shift(), 'index.json');
+    assert.deepEqual(await manifest.json(), frames);
+    assert.deepEqual(requests.sort(), frames);
+    assert.equal(await page.evaluate(() => window.jingjingPresentation.assetCount), frames.length);
+});
 
 test('browser uses contract, renders transparent states, replays and switches inner OS', { timeout: 60000 }, async () => {
     const server = await createPresentationServer();
@@ -132,7 +161,7 @@ test('embedded desktop profile keeps saved layout and still receives memory stat
     } finally { await browser.close(); await server.close(); }
 });
 
-test('layered PNG assets composite a transparent face over the body', { timeout: 60000 }, async () => {
+test('without a manifest the painter probes layered PNGs and composites the face over the body', { timeout: 60000 }, async () => {
     const server = await createPresentationServer();
     const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
     try {
@@ -145,13 +174,17 @@ test('layered PNG assets composite a transparent face over the body', { timeout:
             context.clearRect(0, 0, 8, 8); context.fillStyle = '#ff0000'; context.fillRect(0, 0, 4, 4);
             return { body, face: canvas.toDataURL().split(',')[1] };
         });
-        await page.route('**/assets/jingjing/*.png', route => {
+        const requested = [];
+        await page.route('**/assets/jingjing/*', route => {
             const name = route.request().url().split('/').at(-1);
+            requested.push(name);
             if (!['body.png', 'neutral_closed.png'].includes(name)) return route.fulfill({ status: 404, body: '' });
             return route.fulfill({ contentType: 'image/png', body: Buffer.from(name === 'body.png' ? fixtures.body : fixtures.face, 'base64') });
         });
         await page.goto(server.url + '/presentation?export=1&assetMode=layered&portraitX=1400&portraitY=360&portraitWidth=400&portraitHeight=400');
         await page.waitForFunction(() => window.presentationReady);
+        assert.equal(requested[0], 'index.json');
+        assert.ok(requested.includes('smug_blink.png'));
         const pixels = await page.evaluate(() => {
             window.jingjingPresentation.renderAt(0);
             const context = document.getElementById('stage').getContext('2d');
