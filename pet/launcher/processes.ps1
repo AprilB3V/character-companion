@@ -57,7 +57,16 @@ function Get-CompanionProcess($record, $role, $dataRoot, $petDir) {
     $details = Get-CimInstance Win32_Process -Filter "ProcessId=$processId"
     if (!$details -or !$details.CommandLine -or $details.CommandLine -notmatch $patterns[$role]) { return $null }
     $startedAt = $record.($role + 'StartedAt')
-    if ($startedAt -and ([DateTimeOffset]$details.CreationDate).UtcDateTime -ne ([DateTimeOffset]$startedAt).UtcDateTime) { return $null }
+    if ($startedAt -and ([DateTimeOffset]$details.CreationDate).UtcDateTime -ne ([DateTimeOffset]$startedAt).UtcDateTime) {
+        if ($dataRoot -or $role -ne 'window') { return $null }
+        # Source windows record .NET StartTime, which can have more precision than CIM CreationDate.
+        $window = Get-Process -Id $processId -ErrorAction SilentlyContinue
+        if (!$window) { return $null }
+        try {
+            $windowStart = $window.StartTime
+            if (!$windowStart -or $windowStart.ToUniversalTime() -ne ([DateTimeOffset]$startedAt).UtcDateTime) { return $null }
+        } finally { $window.Dispose() }
+    }
     if ($dataRoot) {
         if ($record.($role + 'Scoped')) {
             $marker = '--companion-home="' + $dataRoot + '"'
