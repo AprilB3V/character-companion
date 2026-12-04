@@ -254,6 +254,8 @@ function autoGrow() {
     const area = $('journalInput');
     area.style.height = 'auto';
     area.style.height = Math.min(110, area.scrollHeight) + 'px';
+    // Only show a scrollbar once the text is taller than the box can grow.
+    area.style.overflowY = area.scrollHeight > 110 ? 'auto' : 'hidden';
 }
 $('journalInput').addEventListener('input', () => { autoGrow(); stage?.setState($('journalInput').value ? 'listening' : 'idle'); });
 $('input').addEventListener('focus', () => stage?.setState('listening'));
