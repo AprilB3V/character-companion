@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { bundledAllow } from './plugins-allow.mjs';
 import { findReleaseFindings, loadLocalTerms } from './redact.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,7 +92,7 @@ async function inventory(directory, prefix = '') {
 
 await mkdir(outputDir, { recursive: true });
 console.log('Snapshotting committed application sources.');
-const rootSnapshot = await snapshot('.', 'companion', ['pet', 'characters', 'worlds', 'CharacterCompanion.cmd', 'tools/portable-setup.ps1', 'tools/install-public.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
+const rootSnapshot = await snapshot('.', 'companion', ['pet', 'plugins', 'worlds', 'CharacterCompanion.cmd', 'tools/portable-setup.ps1', 'tools/install-public.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/releases', 'dsh-plugin']);
 const cohostSnapshot = await snapshot(COHOST, 'cohost', ['examples', 'package.json']);
 const expectedCohost = git(ROOT, ['rev-parse', 'HEAD:' + COHOST]);
 if (cohostSnapshot.commit !== expectedCohost) throw new Error('VideoCohost differs from the pinned revision.');
@@ -101,10 +102,11 @@ if (coreSnapshot.commit !== expectedCore) throw new Error('CharacterLife differs
 const jingjingAsset = JSON.parse(await readFile(join(coreSnapshot.destination, 'characters/jingjing/character.json'), 'utf8'));
 if (jingjingAsset.version < 2) throw new Error('The desktop character library requires the Jingjing v2 OC asset in the pinned CharacterLife release.');
 
+await bundledAllow(rootSnapshot.destination);
 await mkdir(packageDir, { recursive: true });
 const petFiles = (await readdir(join(archiveDir, 'companion', 'pet'))).filter(name => /\.(?:mjs|html)$/.test(name));
 for (const name of petFiles) await copy('pet/' + name);
-for (const path of ['pet/shell', 'pet/launcher', 'characters/jingjing/character.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
+for (const path of ['pet/shell', 'pet/launcher', 'plugins/bundled', 'plugins/bundled.allow.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
 await copy('CharacterCompanion.cmd');
 await copy('pet/start.cmd');
 await writeFile(join(packageDir, 'Configure.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" setup\r\n');

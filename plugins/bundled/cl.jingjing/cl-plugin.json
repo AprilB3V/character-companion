@@ -1,0 +1,5 @@
+{
+    "pluginFormat": 1, "pluginApi": 1, "id": "cl.jingjing", "version": "2.0.0", "kind": "content",
+    "name": "鲸鲸", "summary": "桌面伴侣角色", "authors": [{ "name": "AprilB3V" }], "license": "Apache-2.0",
+    "provides": { "characters": ["jingjing"] }
+}
