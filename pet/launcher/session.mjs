@@ -74,8 +74,9 @@ export function createSession(deps) {
             return { error: '找不到这个角色在所选世界的指定人生存档。' };
         }
         if (character.id === 'jingjing' && (world.kind === 'desktop' || entry)) {
-            character = { ...character, ...await deps.desktopJingjing() };
+            character = { ...character, ...await deps.desktopJingjing(character) };
         }
+        if (character.id === 'jingjing' && world.kind === 'game-companion' && !entry) character = { ...character, packDir: undefined };
         return { character, world, entry };
     }
 

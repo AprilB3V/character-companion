@@ -1,12 +1,11 @@
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Source checkouts and compiled portable releases both use the cohost's public dependency.
 const cohostRequire = createRequire(new URL('../../vendor/CharacterLife-VideoCohost/package.json', import.meta.url));
 
 export function jingjingPackDirectory() {
-    return join(dirname(cohostRequire.resolve('characterlife/package.json')), 'characters', 'jingjing');
+    return fileURLToPath(new URL('../../plugins/bundled/cl.jingjing/characters/jingjing', import.meta.url));
 }
 
 export function loadOwnerConsole() {
@@ -19,4 +18,8 @@ export async function loadCharacterCore() {
         throw new Error('当前内核缺少角色工作室，请更新到带角色库的版本。');
     }
     return core;
+}
+
+export function loadPluginCore() {
+    return import(pathToFileURL(cohostRequire.resolve('characterlife/plugins')).href);
 }

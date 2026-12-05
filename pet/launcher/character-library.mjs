@@ -88,9 +88,10 @@ function packFile(dir, relative) {
     return actual;
 }
 
-function loadPack(core, root, id) {
+function loadPack(core, root, id, dir) {
     checkId(id);
-    const dir = join(root, id);
+    dir ??= join(root, id);
+    if (dirname(resolve(dir)) !== root) throw failure(422, '角色包不在可编辑目录。');
     if (!existsSync(dir)) throw failure(404, '这个角色已不存在。');
     if (!lstatSync(dir).isDirectory()) throw failure(422, '角色包需要独立的本地目录。');
     const file = join(dir, MANIFEST);
@@ -221,7 +222,7 @@ async function coreForLibrary() {
     }
 }
 
-export function createCharacterLibrary({ directory, getProvider = async () => null }) {
+export function createCharacterLibrary({ directory, resolveEditable, getProvider = async () => null }) {
     const root = resolve(directory);
     const pending = new Map();
 
@@ -304,7 +305,7 @@ export function createCharacterLibrary({ directory, getProvider = async () => nu
 
     async function open({ id } = {}) {
         const core = await coreForLibrary();
-        const pack = loadPack(core, root, id);
+        const pack = loadPack(core, root, id, resolveEditable ? await resolveEditable(id) : undefined);
         const { revision, tuning } = editState(root, pack);
         return { ok: true, manifest: pack.manifest, revision, portrait: portraitUrl(pack), ...(tuning && { tuning }) };
     }
@@ -321,8 +322,9 @@ export function createCharacterLibrary({ directory, getProvider = async () => nu
             throw failure(409, '草稿已保存、已失效或角色编号已变。');
         }
         const requestedTuning = body.tuning == null ? body.tuning : checkedTuning(body.tuning);
+        const selectedDir = !create && resolveEditable ? await resolveEditable(requestedId) : undefined;
         return withWriteLock(root, editor => {
-            const current = create ? null : loadPack(core, root, requestedId);
+            const current = create ? null : loadPack(core, root, requestedId, selectedDir);
             const previous = current ? editState(root, current) : null;
             if (!create && previous.revision !== body.revision) throw failure(409, '角色已被修改，请重新打开后再保存。');
             const templateId = core.packTemplateId(manifest);
@@ -337,7 +339,7 @@ export function createCharacterLibrary({ directory, getProvider = async () => nu
                 next = { ...manifest, id };
                 if (manifest.templateId !== undefined) next.templateId = core.packTemplateId({ id });
             }
-            const dir = join(root, id);
+            const dir = current?.dir ?? join(root, id);
             const tuning = requestedTuning === undefined ? previous?.tuning ?? null : requestedTuning;
             const work = mkdtempSync(join(editor, 'save-'));
             try {

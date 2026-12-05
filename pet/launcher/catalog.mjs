@@ -1,8 +1,9 @@
 // Character and world manifests for the launcher (main menu → character → world → enter).
-// Characters live in <root>/characters/<id>/character.json, worlds in <root>/worlds/<id>/world.manifest.json.
+import { companionHome } from '../companion-model.mjs';
+import { loadPluginCore } from './character-core.mjs';
 import { readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const SCHEMA_VERSION = 1;
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -119,7 +120,7 @@ export function worldAllows(world, characterId) {
 
 export function worldEntryIssue(world, character) {
     if (world.kind === 'dsh-bridge') return character.editable ? null : '不兼容：此角色没有 DSH CL 聊天桥授权。';
-    if (character.editable && world.kind !== 'desktop') return '不兼容：自建角色支持桌面闲聊和 DSH CL 聊天桥；当铺只适配鲸鲸。';
+    if ((character.editable || character.source === 'user') && world.kind !== 'desktop') return '不兼容：自建角色支持桌面闲聊和 DSH CL 聊天桥；当铺只适配鲸鲸。';
     if (!worldAllows(world, character.id)) return `${character.name} 不能进入「${world.name}」。请从菜单选择支持该角色的世界。`;
     return null;
 }
@@ -159,8 +160,58 @@ async function readManifests(dir, fileName, validate) {
     return { items, problems };
 }
 
-export async function loadCatalog(root) {
-    const characters = await readManifests(join(root, 'characters'), 'character.json', raw => validateCharacter(raw, root));
-    const worlds = await readManifests(join(root, 'worlds'), 'world.manifest.json', validateWorld);
-    return { characters: characters.items, worlds: worlds.items, problems: [...characters.problems, ...worlds.problems] };
+export async function loadCatalog(root, home = companionHome()) {
+    const directory = join(root, 'plugins', 'bundled');
+    const userRoot = join(home, 'plugins');
+    const legacyRoot = join(home, 'characters');
+    const problems = [];
+    let allow = {};
+    try {
+        allow = JSON.parse(await readFile(join(root, 'plugins', 'bundled.allow.json'), 'utf8'));
+        if (!allow || Array.isArray(allow) || typeof allow !== 'object') throw new Error('Invalid bundled allowlist');
+    } catch (error) {
+        allow = {};
+        if (error.code !== 'ENOENT' || existsSync(directory)) problems.push({ file: directory, errors: [error.message] });
+    }
+    const { scanPlugins } = await loadPluginCore();
+    const catalog = await scanPlugins(userRoot, legacyRoot, { bundled: { root: directory, allow } });
+    const inside = (base, dir) => {
+        const path = relative(base, dir);
+        return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
+    };
+    const origin = dir => inside(directory, dir) ? 'bundled' : inside(legacyRoot, dir) ? 'legacy' : 'user';
+    const characters = [];
+    for (const { pluginId, pack } of catalog.characters) {
+        const { id, name, summary, version } = pack.manifest;
+        const source = origin(pack.dir);
+        if ((id === 'jingjing' && pluginId !== 'cl.jingjing') || (id !== 'jingjing' && ['char_jingjing', 'jingjing'].includes(pack.template.id))) {
+            problems.push({ file: pack.dir, errors: ['Reserved Jingjing identity'] });
+            continue;
+        }
+        const official = pluginId === 'cl.jingjing';
+        const display = official ? validateCharacter(JSON.parse(await readFile(new URL('./jingjing-display.json', import.meta.url), 'utf8')), root).value : null;
+        characters.push({ id, name, tagline: summary, portraitPath: pack.files.portrait ?? null, available: true,
+            editable: source === 'legacy', memoryScope: 'instance', version, kernelCharacterId: pack.template.id,
+            ...display, packDir: pack.dir, pluginId, source });
+    }
+    // Only legacy worlds shipped with the distribution use the environment-capable parser.
+    const legacy = await readManifests(join(root, 'worlds'), 'world.manifest.json', validateWorld);
+    const worlds = legacy.items.map(world => ({ ...world, source: 'legacy', pluginId: null }));
+    for (const { pluginId, dir, manifest } of catalog.worlds) {
+        if (worlds.some(world => world.id === manifest.id)) {
+            problems.push({ file: dir, errors: ['Duplicate world ID: ' + manifest.id] });
+            continue;
+        }
+        worlds.push({ ...manifest, characters: manifest.characters ?? ['*'], settings: [],
+            requires: [...new Set(['model-config', ...(manifest.requires ?? [])])],
+            env: { JINGJING_GAME_STATE_PATH: '${installDir}/worlds/desktop/no-game.json' }, pluginId, source: origin(dir) });
+    }
+    const seen = new Set();
+    const ambiguous = new Set();
+    for (const { id } of characters) {
+        if (seen.has(id)) ambiguous.add(id);
+        seen.add(id);
+    }
+    for (const id of ambiguous) problems.push({ file: id, errors: ['Multiple character sources require selection'] });
+    return { characters: characters.filter(item => !ambiguous.has(item.id)), worlds, problems: [...problems, ...legacy.problems, ...catalog.issues.map(issue => ({ file: issue.path, errors: [issue.message] }))] };
 }

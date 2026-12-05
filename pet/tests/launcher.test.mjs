@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
-import { mkdtemp, mkdir, writeFile, rm, utimes } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,12 +19,45 @@ const APP = join(HERE, '..', 'launcher-app.mjs');
 const world = overrides => ({ schema: 1, id: 'desk', name: '桌面', kind: 'desktop', characters: ['*'], requires: [], env: {}, ...overrides });
 
 test('repository manifests load without problems', async () => {
-    const catalog = await loadCatalog(ROOT);
+    const catalog = await loadCatalog(ROOT, join(ROOT, 'pet/tests/fixtures/empty-home'));
     assert.deepEqual(catalog.problems, []);
     assert.deepEqual(catalog.characters.map(c => c.id), ['jingjing']);
     assert.equal(catalog.characters[0].available, true);
     assert.deepEqual(catalog.worlds.map(w => w.id).sort(), ['desktop', 'dsh-cl', 'probably-stolen']);
     for (const w of catalog.worlds.filter(w => w.kind !== 'dsh-bridge')) assert.ok(worldAllows(w, 'jingjing'));
+});
+
+test('release allowlist covers the exact official trees', async () => {
+    const { bundledAllow } = await import('../../tools/plugins-allow.mjs');
+    await bundledAllow(ROOT);
+});
+
+test('catalog authenticates release content independently of user and implicit packs', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'launcher-plugins-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const home = join(dir, 'home');
+    await cp(join(ROOT, 'plugins'), join(dir, 'plugins'), { recursive: true });
+    await cp(join(ROOT, 'worlds'), join(dir, 'worlds'), { recursive: true });
+    const official = join(dir, 'plugins', 'bundled', 'cl.jingjing');
+    const manifest = JSON.parse(await readFile(join(official, 'characters', 'jingjing', 'character.json'), 'utf8'));
+    await mkdir(join(home, 'characters', 'fog'), { recursive: true });
+    await writeFile(join(home, 'characters', 'fog', 'character.json'), JSON.stringify({ ...manifest, id: 'fog', templateId: 'char_fog' }));
+    await cp(official, join(home, 'plugins', 'cl.jingjing'), { recursive: true });
+    let catalog = await loadCatalog(dir, home);
+    assert.deepEqual(catalog.characters.map(item => [item.id, item.pluginId, item.source]), [
+        ['jingjing', 'cl.jingjing', 'bundled'], ['fog', 'local.fog', 'legacy'],
+    ]);
+    assert.equal(catalog.worlds.find(item => item.id === 'desktop').pluginId, 'cl.desktop-chat');
+    assert.equal(catalog.worlds.find(item => item.id === 'probably-stolen').source, 'legacy');
+    const desktop = catalog.worlds.find(item => item.id === 'desktop');
+    assert.equal(desktop.source, 'bundled');
+    assert.equal(expandEnv(desktop.env, { installDir: 'C:/home' }).JINGJING_GAME_STATE_PATH, 'C:/home/worlds/desktop/no-game.json');
+    assert.match(catalog.problems[0].errors[0], /conflicts with bundled/i);
+    await writeFile(join(official, 'README.md'), 'changed');
+    catalog = await loadCatalog(dir, home);
+    assert.deepEqual(catalog.characters.map(item => item.id), ['fog']);
+    assert.ok(catalog.problems.some(issue => /digest mismatch/i.test(issue.errors[0])));
+    assert.ok(catalog.problems.some(issue => /reserved/i.test(issue.errors[0])));
 });
 
 test('world manifests cannot set arbitrary environment variables', () => {
@@ -54,7 +87,7 @@ test('folder name must match the manifest id', async () => {
         await writeFile(join(root, 'worlds', 'other', 'world.manifest.json'), JSON.stringify(world()));
         await mkdir(join(root, 'worlds', 'broken'), { recursive: true });
         await writeFile(join(root, 'worlds', 'broken', 'world.manifest.json'), '{');
-        const catalog = await loadCatalog(root);
+        const catalog = await loadCatalog(root, join(root, 'home'));
         assert.equal(catalog.worlds.length, 0);
         assert.deepEqual(catalog.problems.map(p => p.errors[0]).sort(), ['id-folder-mismatch', 'json']);
     } finally {
@@ -88,7 +121,7 @@ const FREE_PORTS = { relay: 8800, cl: 8801, console: 8802 };
 test('named Jingjing keeps the same pack and life while changing the running entry', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'launcher-named-entry-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
-    const installed = await loadCatalog(ROOT);
+    const installed = await loadCatalog(ROOT, join(ROOT, 'pet/tests/fixtures/empty-home'));
     const character = { ...installed.characters[0], saves: [{ id: 'a' }, { id: 'b' }] };
     const worlds = installed.worlds.map(item => ({ ...item, requires: [] }));
     const pack = { packDir: 'builtin', kernelCharacterId: 'char_jingjing', version: 2 };
@@ -335,7 +368,7 @@ test('world settings: validation, defaults and environment', () => {
 });
 
 test('the Probably Stolen world ships the experimental trading switch off', async () => {
-    const catalog = await loadCatalog(ROOT);
+    const catalog = await loadCatalog(ROOT, join(ROOT, 'pet/tests/fixtures/empty-home'));
     const setting = catalog.worlds.find(w => w.id === 'probably-stolen').settings.find(s => s.id === 'game-actions');
     assert.equal(setting.experimental, true);
     assert.equal(setting.default, false);

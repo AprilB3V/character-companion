@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { defaultModel, lifeConnection } from './companion-model.mjs';
 import { activeConsole, defaultsConsole } from './launcher/owner-console.mjs';
 import { qqServices } from './launcher/qq-services.mjs';
-import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
+import { loadCharacterCore } from './launcher/character-core.mjs';
 import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
 import { loadCatalog, settingValues, worldEntryIssue, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
@@ -75,6 +75,12 @@ async function draftModelConfig() {
 
 const library = createCharacterLibrary({
     directory: join(INSTALL_DIR, 'characters'),
+    resolveEditable: async id => {
+        const catalog = await loadCatalog(ROOT, INSTALL_DIR);
+        const character = catalog.characters.find(item => item.id === id && item.editable);
+        if (!character) throw Object.assign(new Error('找不到可编辑的角色。'), { status: 404 });
+        return character.packDir;
+    },
     getProvider: async () => {
         const config = await draftModelConfig();
         if (!config) return null;
@@ -84,14 +90,13 @@ const library = createCharacterLibrary({
 });
 
 async function combinedCatalog() {
-    const [builtIn, custom] = await Promise.all([loadCatalog(ROOT), library.list()]);
-    const reserved = new Set(builtIn.characters.map(character => character.id));
-    const characters = [...builtIn.characters, ...custom.characters.filter(character => !reserved.has(character.id))];
+    const builtIn = await loadCatalog(ROOT, INSTALL_DIR);
+    const { characters } = builtIn;
     const slots = await Promise.all(characters.map(character => listSaves(INSTALL_DIR, character.id)));
     return {
         characters: characters.map((character, index) => ({ ...character, saves: slots[index].saves })),
         worlds: builtIn.worlds,
-        problems: [...builtIn.problems, ...custom.problems, ...slots.flatMap(slot => slot.problems)],
+        problems: [...builtIn.problems, ...slots.flatMap(slot => slot.problems)],
     };
 }
 
@@ -120,7 +125,7 @@ async function companionRunning(ports) {
 
 // Variables any world may set; cleared before each start so one world's settings never leak into another.
 async function worldEnvKeys() {
-    const { worlds } = await loadCatalog(ROOT);
+    const { worlds } = await loadCatalog(ROOT, INSTALL_DIR);
     return new Set(worlds.flatMap(envKeysOf));
 }
 
@@ -134,9 +139,9 @@ const session = createSession({
     running: companionRunning,
     defaultPorts,
     pickPorts: () => pickPorts({ defaults: defaultPorts }),
-    desktopJingjing: async () => {
+    desktopJingjing: async character => {
         const core = await loadCharacterCore();
-        const pack = core.loadCharacterPack(jingjingPackDirectory());
+        const pack = core.loadCharacterPack(character.packDir);
         return { packDir: pack.dir, version: pack.template.version, kernelCharacterId: pack.template.id };
     },
     start: async (worldEnv, ports, character, saveId, entry, bridge) => {
@@ -201,11 +206,11 @@ async function catalogView() {
         const settings = world.settings.map(({ env, ...setting }) => ({ ...setting, value: values[setting.id],
             pending: runningValues ? runningValues[setting.id] !== values[setting.id] : false }));
         const entryIssues = Object.fromEntries(characters.map(character => [character.id, worldEntryIssue(world, character)]));
-        worldViews.push({ id: world.id, name: world.name, kind: world.kind, summary: world.summary, characters: world.characters, entryIssues, checks, canEnter, settings });
+        worldViews.push({ id: world.id, name: world.name, kind: world.kind, pluginId: world.pluginId, source: world.source, summary: world.summary, characters: world.characters, entryIssues, checks, canEnter, settings });
     }
     return {
-        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves }) =>
-            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves })),
+        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves, pluginId, source }) =>
+            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves, pluginId, source })),
         draftModel: (await defaultModel(CONFIG_PATH, true).catch(() => null))?.model ?? null,
         modelOverrides: overrides,
         worlds: worldViews,
