@@ -81,19 +81,8 @@ $env:CHARACTERLIFE_PORT = "$clPort"
 $env:CHARACTERLIFE_CONSOLE_PORT = "$consolePort"
 $env:CHARACTERLIFE_CONSOLE_URL = "http://127.0.0.1:$consolePort"
 $env:CL_URL = "http://127.0.0.1:$clPort"
-# Default voice matches the QQ entry (the owner prefers it; 2026-12-05 A/B in docs/voice-ab-2026-12-05.md).
-# JINGJING_NATURAL_VOICE=1 opts into the natural-voice prompt, which still wraps only the latest line in labelled blocks.
-Remove-Item Env:CHARACTERLIFE_VOICE_SAMPLES -ErrorAction SilentlyContinue
-if ($env:JINGJING_NATURAL_VOICE -ne '1' -or $env:JINGJING_LEGACY_VOICE -eq '1') {
-    Remove-Item Env:CHARACTERLIFE_VOICE -ErrorAction SilentlyContinue
-} else {
-    $env:CHARACTERLIFE_VOICE = 'natural'
-    $voiceManifest = Join-Path $workspaceDir 'characters\jingjing\character.json'
-    if (!$custom -and (Test-Path -LiteralPath $voiceManifest)) {
-        $samples = @((Get-Content -Raw -Encoding UTF8 -LiteralPath $voiceManifest | ConvertFrom-Json).voiceSamples)
-        if ($samples.Count) { $env:CHARACTERLIFE_VOICE_SAMPLES = ConvertTo-Json -Compress -InputObject $samples }
-    }
-}
+# Natural voice was retired on 2026-12-06 (docs/voice-ab-2026-12-05.md); the desktop uses the QQ voice.
+Remove-Item Env:CHARACTERLIFE_VOICE, Env:CHARACTERLIFE_VOICE_SAMPLES -ErrorAction SilentlyContinue
 $relayUrl = "http://127.0.0.1:$relayPort"
 $env:JINGJING_RELAY_ORIGIN = $relayUrl
 $env:ASR_URL = 'http://127.0.0.1:8791'
