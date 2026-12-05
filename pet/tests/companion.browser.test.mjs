@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 import { servePresentation } from '../presentation-http.mjs';
 
@@ -37,12 +38,15 @@ async function startFakeRelay() {
         }
         res.writeHead(404); res.end();
     });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = await listenSafe(server);
     const emit = event => {
         const frame = `id: ${state.nextId++}\ndata: ${JSON.stringify({ at: Date.now(), ...event })}\n\n`;
         for (const client of clients) client.write(frame);
     };
-    return { url: `http://127.0.0.1:${server.address().port}`, state, emit, clients, close: () => { for (const client of clients) client.end(); server.closeAllConnections(); server.close(); } };
+    return { url: `http://127.0.0.1:${port}`, state, emit, clients, close: async () => {
+        for (const client of clients) client.end();
+        await closeHttpServer(server);
+    } };
 }
 
 // Records what the page asks of the Electron shell and lets the test push shell state/requests back.
@@ -57,8 +61,9 @@ const FAKE_SHELL = () => {
     window.__shellPush = (kind, value) => listeners[kind].forEach(callback => callback(value));
 };
 
-test('companion page: bubbles from live events, journal from history, shell contract, failed send keeps text', { timeout: 90000 }, async () => {
+test('companion page: bubbles from live events, journal from history, shell contract, failed send keeps text', { timeout: 90000 }, async t => {
     const relay = await startFakeRelay();
+    t.after(relay.close);
     const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
     try {
         const page = await browser.newPage({ viewport: { width: 640, height: 560 } });
@@ -147,6 +152,5 @@ test('companion page: bubbles from live events, journal from history, shell cont
         assert.deepEqual(errors, []);
     } finally {
         await browser.close();
-        relay.close();
     }
 });

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import test from 'node:test';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { listenSafeEndpoint } from './support/listen-safe.mjs';
 import { startService } from './support/services.mjs';
 // Use the kernel copy the cohost adapter itself imports (vendor submodule), so both share one module instance.
 const VENDOR = '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src';
@@ -21,81 +22,75 @@ const { shopScript } = await import('../../vendor/CharacterLife-VideoCohost/exam
 const WORLD = 'world_jingjing_video';
 const CONSOLE_TOKEN = 'test-console-token-123456';
 
-test('overlay director hotkey -> relay -> owner console -> season director', { timeout: 30000 }, async () => {
+test('overlay director hotkey -> relay -> owner console -> season director', { timeout: 30000 }, async t => {
+    const defer = createTestCleanup(t);
     const directory = await mkdtemp(join(tmpdir(), 'jingjing-director-'));
+    defer(() => rm(directory, { recursive: true, force: true }));
     const knowledge = new JingjingKnowledge(fileURLToPath(new URL('../../vendor/CharacterLife-VideoCohost/tests/season/fixtures/knowledge.md', import.meta.url)));
     const runtime = assembleRuntime({ dbPath: ':memory:', worldId: WORLD, template: jingjingTemplate, provider: new MockProvider({ mode: 'in-character' }),
         world: { enabled: true, worldIds: [WORLD], acceptObservations: true, allowedVerbs: [], allowedTargets: [] },
         configureInstance: (instance, context) => new JingjingGameAdapter({ instance, ...context, script: shopScript(), knowledge }) });
+    defer(() => runtime.close());
     const api = createApiServer({ runtime, port: 0, token: 'test-chat-token-123456', logger: () => {}, stIdentityUserId: 'jingjing-video',
         world: { token: 'test-world-token-123456' } });
-    const { url } = await api.listen();
+    const { url } = await listenSafeEndpoint(api);
+    defer(() => api.close());
     const ownerConsole = createConsoleServer({ runtime, token: CONSOLE_TOKEN, port: 0 });
-    const consoleAddress = await ownerConsole.listen();
-    let relay;
-    try {
-        const session = await fetch(url + '/v1/sessions', { method: 'POST',
-            headers: { authorization: 'Bearer test-chat-token-123456', 'content-type': 'application/json' }, body: '{}' });
-        const { instanceId } = await session.json();
-        const instance = runtime.runtimeManager.get(instanceId);
-        const adapter = instance.extension;
-        // Open the season with a reader snapshot (day 1).
-        const now = runtime.clock.nowSim();
-        runtime.world.ingest(WORLD, [{ eventId: 'ps:day1:0', instanceId, kind: 'observation', actionId: null, result: null, atWorldTimeMs: now, summary: '读取器快照',
-            facts: [{ key: 'source', value: 'probably-stolen' }, { key: 'snapshotId', value: 'day1' }, { key: 'page', value: 0 }, { key: 'pages', value: 1 },
-                { key: 'ready', value: true }, { key: 'capturedAt', value: now }, { key: 'cash', value: -200 }, { key: 'save', value: '1:run' },
-                { key: 'rent', value: 500 }, { key: 'day', value: 1 }, { key: 'investigation', value: 0 }] }]);
-        await runtime.runtimeManager.syncWorld(instanceId);
-        assert.deepEqual(adapter.season.state().progress.map(item => item.beatId), ['W0']);
+    const consoleAddress = await listenSafeEndpoint(ownerConsole);
+    defer(() => ownerConsole.close());
+    const session = await fetch(url + '/v1/sessions', { method: 'POST',
+        headers: { authorization: 'Bearer test-chat-token-123456', 'content-type': 'application/json' }, body: '{}' });
+    const { instanceId } = await session.json();
+    const instance = runtime.runtimeManager.get(instanceId);
+    const adapter = instance.extension;
+    // Open the season with a reader snapshot (day 1).
+    const now = runtime.clock.nowSim();
+    runtime.world.ingest(WORLD, [{ eventId: 'ps:day1:0', instanceId, kind: 'observation', actionId: null, result: null, atWorldTimeMs: now, summary: '读取器快照',
+        facts: [{ key: 'source', value: 'probably-stolen' }, { key: 'snapshotId', value: 'day1' }, { key: 'page', value: 0 }, { key: 'pages', value: 1 },
+            { key: 'ready', value: true }, { key: 'capturedAt', value: now }, { key: 'cash', value: -200 }, { key: 'save', value: '1:run' },
+            { key: 'rent', value: 500 }, { key: 'day', value: 1 }, { key: 'investigation', value: 0 }] }]);
+    await runtime.runtimeManager.syncWorld(instanceId);
+    assert.deepEqual(adapter.season.state().progress.map(item => item.beatId), ['W0']);
 
-        // The relay binds port 0 itself; its ready line reports the real port.
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
+            CHARACTERLIFE_CONSOLE_URL: consoleAddress.url, CHARACTERLIFE_CONSOLE_TOKEN: CONSOLE_TOKEN,
+            JINGJING_WORLD_TOKEN: '', JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'),
+            HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
+    });
+    defer(() => service.stop());
+    const { port, origin: base } = service;
+    const press = (event, headers = {}) => fetch(base + '/api/director', { method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ event }) });
 
-        const service = await startService('relay.mjs', {
-            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
-                CHARACTERLIFE_CONSOLE_URL: consoleAddress.url, CHARACTERLIFE_CONSOLE_TOKEN: CONSOLE_TOKEN,
-                JINGJING_WORLD_TOKEN: '', JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'),
-                HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
+    const early = await press('director:trial');
+    assert.equal(early.status, 200);
+    assert.match((await early.json()).message, /没有推进/);
+    assert.equal(adapter.season.state().stage, 'watch');
+
+    const closed = await press('director:shop_closed');
+    assert.equal(closed.status, 200);
+    assert.match((await closed.json()).message, /W1/);
+    assert.equal(adapter.season.state().entered.W1.count, 1);
+    const apprentice = await press('director:apprentice');
+    assert.match((await apprentice.json()).message, /A0/);
+    assert.equal(adapter.season.state().stage, 'apprentice');
+
+    assert.equal((await press('kill:ai_controlled')).status, 400, 'only director events pass the relay');
+    assert.equal((await press('director:nobody_listens')).status, 409, 'the console refuses events no beat listens to');
+    assert.equal((await press('director:trial', { origin: 'https://external.example' })).status, 403, 'other origins are refused');
+    // DNS rebinding: a page on a hostile name that resolves to 127.0.0.1 sends a Host and Origin that match each other.
+    const rebound = path => new Promise((resolve, reject) => {
+        const request = http.request({ host: '127.0.0.1', port, path, method: 'POST',
+            headers: { host: `evil.example:${port}`, origin: `http://evil.example:${port}`, 'content-type': 'application/json' } }, response => {
+            response.resume();
+            resolve(response.statusCode);
         });
-        relay = service.child;
-        const port = service.port;
-        const base = `http://127.0.0.1:${port}`;
-        const press = (event, headers = {}) => fetch(base + '/api/director', { method: 'POST',
-            headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ event }) });
-
-        const early = await press('director:trial');
-        assert.equal(early.status, 200);
-        assert.match((await early.json()).message, /没有推进/);
-        assert.equal(adapter.season.state().stage, 'watch');
-
-        const closed = await press('director:shop_closed');
-        assert.equal(closed.status, 200);
-        assert.match((await closed.json()).message, /W1/);
-        assert.equal(adapter.season.state().entered.W1.count, 1);
-        const apprentice = await press('director:apprentice');
-        assert.match((await apprentice.json()).message, /A0/);
-        assert.equal(adapter.season.state().stage, 'apprentice');
-
-        assert.equal((await press('kill:ai_controlled')).status, 400, 'only director events pass the relay');
-        assert.equal((await press('director:nobody_listens')).status, 409, 'the console refuses events no beat listens to');
-        assert.equal((await press('director:trial', { origin: 'https://external.example' })).status, 403, 'other origins are refused');
-        // DNS rebinding: a page on a hostile name that resolves to 127.0.0.1 sends a Host and Origin that match each other.
-        const rebound = path => new Promise((resolve, reject) => {
-            const request = http.request({ host: '127.0.0.1', port, path, method: 'POST',
-                headers: { host: `evil.example:${port}`, origin: `http://evil.example:${port}`, 'content-type': 'application/json' } }, response => {
-                response.resume();
-                resolve(response.statusCode);
-            });
-            request.on('error', reject);
-            request.end(JSON.stringify({ event: 'director:trial' }));
-        });
-        assert.equal(await rebound('/api/director'), 403);
-        assert.equal(await rebound('/history'), 403, 'conversation history is not readable through a rebound name either');
-        assert.equal(adapter.season.state().stage, 'apprentice');
-    } finally {
-        if (relay && relay.exitCode === null) { const exited = once(relay, 'exit'); relay.kill(); await exited; }
-        await ownerConsole.close();
-        await api.close();
-        runtime.close();
-        await rm(directory, { recursive: true, force: true });
-    }
+        request.on('error', reject);
+        request.end(JSON.stringify({ event: 'director:trial' }));
+    });
+    assert.equal(await rebound('/api/director'), 403);
+    assert.equal(await rebound('/history'), 403, 'conversation history is not readable through a rebound name either');
+    assert.equal(adapter.season.state().stage, 'apprentice');
 });
