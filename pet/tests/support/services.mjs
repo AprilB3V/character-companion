@@ -13,6 +13,11 @@ export const RELAY_READY = /http:\/\/127\.0\.0\.1:(\d+)\/overlay/;
 // The video cohost kernel prints its API address once listening.
 export const KERNEL_READY = /Video cohost API: http:\/\/127\.0\.0\.1:(\d+)/;
 const START_TIMEOUT_MS = 20000;
+const MAX_BAD_PORT_RETRIES = 5;
+// fetch() refuses these ports (Fetch spec "bad ports"). When the dynamic range starts at 1024,
+// as on some Windows hosts, port 0 can land on one of them.
+const FETCH_BAD_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+    6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 
 export class ServiceStartError extends Error {
     constructor(message, { code, output } = {}) {
@@ -25,9 +30,18 @@ export class ServiceStartError extends Error {
 /**
  * Spawn a pet script and resolve once its ready line reports the listening port.
  * Pass env with the port variable set to '0' (or a fixed port that must be honoured).
+ * A service that lands on a port fetch() refuses is restarted on another one.
  * Resolves { child, port, origin, output(), stop() }.
  */
-export async function startService(script, {
+export async function startService(script, options = {}) {
+    for (let attempt = 0; ; attempt++) {
+        const service = await startOnce(script, options);
+        if (!FETCH_BAD_PORTS.has(service.port) || attempt >= MAX_BAD_PORT_RETRIES) return service;
+        await service.stop();
+    }
+}
+
+async function startOnce(script, {
     env, ready = RELAY_READY, expectPort, execArgv = [], args = [], timeoutMs = START_TIMEOUT_MS, spawnOptions = {},
 } = {}) {
     const child = spawn(process.execPath, [...execArgv, PET_DIR + script, ...args], {
