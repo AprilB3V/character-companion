@@ -38,9 +38,11 @@
 
 - `vendor/CharacterLife-VideoCohost`：从 `_wt-cc-x1` 本地克隆，检出 `ea30c85`。
 - `vendor/CharacterLife-VideoCohost/node_modules/characterlife` → `core/_wt-voice-m1`（联接）。
+- `vendor/CharacterLife-VideoCohost/vendor/characterlife` → `core/_wt-voice-m1`（联接；漏接会让 7 个测试文件加载失败）。
 - `pet/node_modules` → 主检出 `apps/character-companion/pet/node_modules`（联接）。
 
 ## 记录
 
 - 2026-12-05：建分支，合入 experience-r1（`cbb3355`），两处测试文案冲突按自然口吻更新；相关 31 项测试通过。全量回归派 Codex CX-20。
 - 2026-12-05：负责人反馈——QQ 后台指主人后台（六语义+思维链）；穿透并入小鱼模式；当铺移出主线。新增步 0.5 口吻修正。
+- 2026-12-05：CX-20 全量回归无合并引入的新失败（报告 `apps/team-dev/runs/codex-pool/CX-20-regression.md`）；补嵌套 Core 联接后 9 个未验证文件 35/35 通过；`editor-launcher`（Electron 启动）、`console-management`（QQ 菜单）与基线分支同败。
