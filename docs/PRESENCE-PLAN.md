@@ -28,7 +28,7 @@
 
 ## 步 0 验收清单（负责人）
 
-启动：`CL\_wt-cc-presence\CharacterCompanion.cmd`（Core 走 `core/_wt-voice-m1` 自然口吻；`JINGJING_LEGACY_VOICE=1` 回旧口吻）。
+启动：`CL\_wt-cc-presence\CharacterCompanion.cmd`（Core 走 `core/_wt-voice-m1`；默认与 QQ 同口吻，`JINGJING_NATURAL_VOICE=1` 开自然口吻）。
 
 1. **自然口吻**：日常闲聊 10 分钟，记下生硬、编造、像客服的句子。已知遗留：被要求操作游戏时会编造通用网游建议。
 2. **伙伴页 / 1b**：鲸鲸窗口的点击穿透、拖动翻边、右键环、双击摊开日记；换一个自定义角色包再看一遍。
@@ -46,3 +46,4 @@
 - 2026-12-05：建分支，合入 experience-r1（`cbb3355`），两处测试文案冲突按自然口吻更新；相关 31 项测试通过。全量回归派 Codex CX-20。
 - 2026-12-05：负责人反馈——QQ 后台指主人后台（六语义+思维链）；穿透并入小鱼模式；当铺移出主线。新增步 0.5 口吻修正。
 - 2026-12-05：CX-20 全量回归无合并引入的新失败（报告 `apps/team-dev/runs/codex-pool/CX-20-regression.md`）；补嵌套 Core 联接后 9 个未验证文件 35/35 通过；`editor-launcher`（Electron 启动）、`console-management`（QQ 菜单）与基线分支同败。
+- 2026-12-05：口吻对比重放（`docs/voice-ab-2026-12-05.md`）：QQ 同配置（Gemini + 非自然口吻 + 风格学习）最好；自然口吻只把最新一句包成【】块，Gemini 会误判用户在套模板。桌面默认改为与 QQ 同口吻；VideoCohost `fd9ea8a` 开启风格学习；实机桌面数据目录放入与 QQ 相同的 `model-settings.json`（Gemini）。
