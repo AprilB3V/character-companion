@@ -15,7 +15,7 @@ export function createTurnStore() {
 function ensureTurn(store, id, at) {
     let turn = store.turns.get(id);
     if (!turn) {
-        turn = { id, you: '', text: '', emotion: null, proactive: false, status: 'waiting', innerOS: '', at: at ?? 0, replayed: false, marked: false };
+        turn = { id, you: '', text: '', emotion: null, proactive: false, status: 'waiting', innerOS: '', at: at ?? 0, replayed: false, registration: '' };
         store.turns.set(id, turn);
         store.order.push(id);
     }
@@ -44,7 +44,7 @@ export function applyEvent(store, event, now = Date.now()) {
         case 'user':
             turn.you = typeof event.text === 'string' ? event.text : '';
             if (event.proactive) turn.proactive = true;
-            if (event.marked) turn.marked = true;
+            if (event.shareRequested) turn.registration = 'pending';
             break;
         case 'thinking':
             if (turn.status === 'waiting') turn.status = 'thinking';
@@ -62,11 +62,13 @@ export function applyEvent(store, event, now = Date.now()) {
             const full = event.text ?? '';
             // The final text wins; the stream may have carried only a checked prefix.
             turn.text = full || turn.text;
+            if (turn.registration === 'pending') turn.registration = event.sharedItem ? 'marked' : '';
             if (event.emotion) turn.emotion = event.emotion;
             turn.status = 'done';
             break;
         }
         case 'error':
+            turn.registration = '';
             turn.text = event.text ?? '';
             turn.status = 'error';
             break;

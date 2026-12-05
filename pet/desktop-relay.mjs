@@ -16,7 +16,8 @@ const attribute = value => String(value).replaceAll('&', '&amp;').replaceAll('"'
 export function companionPage(html, { name, bindingKey, entry, entryName, figure, portrait }) {
     const data = { desk: '1', binding: bindingKey, entry: entry ?? '', 'entry-name': entryName, name, figure, portrait: portrait ? '1' : '0' };
     const attributes = Object.entries(data).map(([key, value]) => ` data-${key}="${attribute(value)}"`).join('');
-    return html.replace('<body>', `<body${attributes}>`).replace(/<title>[^<]*<\/title>/, `<title>${attribute(name)} · ${attribute(entryName)}</title>`);
+    return html.replace('<body>', () => `<body${attributes}>`)
+        .replace(/<title>[^<]*<\/title>/, () => `<title>${attribute(name)} · ${attribute(entryName)}</title>`);
 }
 
 async function packPortrait(pack) {
@@ -202,7 +203,7 @@ export async function startDesktopRelay() {
         const bound = supplied === bindingKey;
         const lifeRoute = url.pathname === '/api/life' || url.pathname.startsWith('/api/life/');
         const needsBinding = url.pathname === '/history' || url.pathname === '/api/chat' || lifeRoute;
-        if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { error: '当前角色已切换，请重新打开浮窗。' });
+        if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' });
         try {
             if (lifeRoute && binding.entry && (await status(true)).namedLife) return await lifeAction(url.pathname, req, res);
             if (req.method === 'GET') {

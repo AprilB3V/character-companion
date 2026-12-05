@@ -103,8 +103,7 @@ async function call(path, body) {
         ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
     });
     const data = await response.json().catch(() => ({}));
-    // The desktop relay answers 409 once another character or life owns the port: stop talking to it.
-    if (DESK && response.status === 409) markSwitched();
+    if (response.status === 409 && data.code === 'binding-switched') markSwitched();
     if (!response.ok) throw Object.assign(new Error(data.error || `${NAME}暂时没法回复。`), { status: response.status });
     return data;
 }
@@ -112,8 +111,12 @@ async function call(path, body) {
 function markSwitched() {
     if (switched) return;
     switched = true;
+    historyRevision++;
+    lifeRevision++;
     historyRecords = [];
     lifeItems = [];
+    currentRun = null;
+    $('gameControls').hidden = true;
     renderJournal();
     renderLife();
     updateSendable();
@@ -169,7 +172,7 @@ function renderBubbles() {
     $('stack').replaceChildren(...turns.map((turn, index) => {
         const latest = index === turns.length - 1;
         const bubble = el('div', 'bubble' + (latest ? ' latest' : ' old') + (turn.proactive ? ' proactive' : '') + (turn.status === 'error' ? ' error' : ''));
-        if (turn.you && !turn.proactive) bubble.append(el('span', 'echo' + (turn.marked ? ' marked' : ''), turn.you));
+        if (turn.you && !turn.proactive) bubble.append(el('span', ('echo ' + turn.registration).trimEnd(), turn.you));
         if (turn.proactive) bubble.append(el('span', 'tag-proactive', '她先开口'));
         const text = visibleText(turn);
         if (!text && ['waiting', 'thinking', 'streaming'].includes(turn.status)) bubble.append(el('span', 'dots', '···'));
@@ -269,6 +272,7 @@ async function refreshStatus() {
     if (switched) return;
     try {
         const status = await call('/api/status');
+        if (switched) return;
         $('offline').hidden = status.model?.mode !== 'demo';
         modelReady = status.model ? Boolean(status.model.ready) : true;
         if (DESK) {
@@ -306,12 +310,13 @@ function setShare(on) {
 // Desktop relay: one blocking POST per turn. The echo and "thinking" show at once; the reply is typed out like a stream.
 async function deskTurn(text, share) {
     const turn = `desk-${++deskTurns}`;
-    onRelayEvent({ type: 'user', turn, text, marked: share, at: Date.now() });
+    onRelayEvent({ type: 'user', turn, text, shareRequested: share, at: Date.now() });
     onRelayEvent({ type: 'thinking', turn, at: Date.now() });
     try {
         const reply = await call('/api/chat', { text, ...(share && { shareAs: shareKind(ENTRY) }) });
+        if (switched) throw new Error(SWITCHED);
         onRelayEvent({ type: 'start', turn, at: Date.now() });
-        onRelayEvent({ type: 'end', turn, text: reply.reply, at: Date.now() });
+        onRelayEvent({ type: 'end', turn, text: reply.reply, sharedItem: reply.sharedItem, at: Date.now() });
         return reply;
     } catch (error) {
         onRelayEvent({ type: 'error', turn, text: error.message, at: Date.now() });
@@ -438,7 +443,7 @@ function renderJournal({ toBottom = false } = {}) {
 // Turns still in progress are not in /history yet; show them at the end of today's page.
 function updateLiveEntry() {
     const live = $('liveEntries');
-    if (!live || surface !== 'expanded') return;
+    if (!live || switched || surface !== 'expanded') return;
     const stick = atBottom();
     const open = store.order.map(id => store.turns.get(id)).filter(turn => !turn.replayed && ['waiting', 'thinking', 'streaming'].includes(turn.status)
         || (turn.status === 'done' && (shown.get(turn.id) ?? 0) < [...turn.text].length));
@@ -446,7 +451,8 @@ function updateLiveEntry() {
         const nodes = [];
         if (turn.you && !turn.proactive) {
             const mine = el('div', 'entry mine');
-            mine.append(el('span', 'who', turn.marked ? '你写 · 已登记' : '你写'), turn.you);
+            const label = turn.registration === 'pending' ? '你写 · 待登记' : turn.registration === 'marked' ? '你写 · 已登记' : '你写';
+            mine.append(el('span', 'who', label), turn.you);
             nodes.push(mine);
         }
         const text = visibleText(turn);
@@ -520,14 +526,19 @@ function renderGame(game) {
 }
 
 async function gameAction(button, path, body) {
+    if (switched) return;
     button.disabled = true;
     try {
         await call(path, body);
         showNotice('');
         await refreshLife();
         refreshStatus();
-    } catch (error) { showNotice(error.message); }
-    finally { button.disabled = false; }
+    } catch (error) {
+        showNotice(error.message);
+        if (error.status === 409 && !switched) await refreshLife();
+    } finally {
+        button.disabled = false;
+    }
 }
 $('bindRun').onclick = event => gameAction(event.currentTarget, '/api/life/bind', { runId: currentRun });
 $('carryReceipt').onclick = event => gameAction(event.currentTarget, '/api/life/receipt', { eventId: $('receipts').value });

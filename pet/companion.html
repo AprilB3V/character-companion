@@ -120,6 +120,7 @@
         @keyframes bob { to { transform:translateX(-50%) rotate(-2deg) translateY(-4px); } }
         @keyframes hop { 40% { transform:translateX(-50%) rotate(1deg) translateY(-10px); } }
         body.figure-card .name-tag { display:none; }
+        .echo.pending::before { content:"↩ 你（待登记）："; }
         .echo.marked::before { content:"↩ 你（已登记）："; }
 
         /* ---- book-edge tabs and the named-life drawer ---- */

@@ -350,6 +350,8 @@ ipcMain.on('shell:command', (event, command, value) => {
     switch (command) {
         case 'surface':
             if (!COMPANION || !['compact', 'expanded'].includes(value?.mode) || ![value.width, value.height, value.characterWidth].every(Number.isFinite) || value.characterWidth <= 0) break;
+            if (!['gutterX', 'gutterY'].every(key => !Object.hasOwn(value, key)
+                || (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 400))) break;
             if (pointerTask) stopPointerTask();
             surface = value.mode;
             characterWidth = value.characterWidth;

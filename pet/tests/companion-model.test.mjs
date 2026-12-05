@@ -143,15 +143,18 @@ test('the ring gutter is enough to centre the ring on any point of her, and scre
     assert.equal(clipped.center.y, 300);
 });
 
-test('locally built desktop turns carry the registration flag', () => {
+test('desktop registration stays pending until the relay confirms a shared item', () => {
     const store = createTurnStore();
-    applyEvent(store, { type: 'user', turn: 'desk-1', text: '约好周五', marked: true, at: NOW }, NOW);
-    applyEvent(store, { type: 'thinking', turn: 'desk-1', at: NOW }, NOW);
-    assert.equal(store.turns.get('desk-1').status, 'thinking');
-    applyEvent(store, { type: 'end', turn: 'desk-1', text: '记住了。', at: NOW }, NOW);
-    assert.deepEqual([bubbleTurns(store)[0].marked, bubbleTurns(store)[0].text], [true, '记住了。']);
-    applyEvent(store, { type: 'user', turn: 'desk-2', text: '普通一句', at: NOW }, NOW);
-    assert.equal(store.turns.get('desk-2').marked, false);
+    for (const [id, reply, expected] of [
+        [1, { type: 'end', sharedItem: { id: 'promise-1' } }, 'marked'],
+        [2, { type: 'end' }, ''],
+        [3, { type: 'error' }, ''],
+    ]) {
+        const turn = applyEvent(store, { type: 'user', turn: id, text: '约好周五', shareRequested: true });
+        assert.equal(turn.registration, 'pending');
+        applyEvent(store, { ...reply, turn: id });
+        assert.equal(turn.registration, expected);
+    }
 });
 
 test('life items: share kind per entry, kind chips, carried-over origin and search', () => {

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
+import { companionPage } from '../desktop-relay.mjs';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
@@ -48,6 +49,14 @@ function launch(file, env) {
         },
     };
 }
+
+test('companion title and body data-name preserve literal dollar signs', () => {
+    const html = companionPage('<title>桌面伙伴</title><body></body>', {
+        name: 'A$$B', bindingKey: 'test', entryName: '桌面闲聊', figure: 'card',
+    });
+    assert.equal(html.match(/<title>([^<]*)<\/title>/)?.[1], 'A$$B · 桌面闲聊');
+    assert.equal(html.match(/<body\b[^>]*\bdata-name="([^"]*)"/)?.[1], 'A$$B');
+});
 
 test('desktop overlays bind private history and chat to the current pack and version', { timeout: 50000 }, async () => {
     const home = await mkdtemp(join(tmpdir(), 'desktop-relay-fixture-'));
@@ -130,7 +139,9 @@ test('desktop overlays bind private history and chat to the current pack and ver
         assert.equal(publicStatus.relayPid, relay.child.pid);
         assert.deepEqual(publicStatus.cl, { connected: true, character: { id: 'template_alpha', name: '小青 <花房>' } });
         assert.equal((await chat(null, MESSAGE)).status, 409);
-        assert.equal((await chat('jingjing', MESSAGE)).status, 409);
+        const wrongBinding = await chat('jingjing', MESSAGE);
+        assert.equal(wrongBinding.status, 409);
+        assert.equal((await wrongBinding.json()).code, 'binding-switched');
         assert.equal((await history(null)).status, 409);
         assert.equal((await history('jingjing')).status, 409);
         assert.equal((await fetch(base + '/api/game/state')).status, 404);
@@ -168,7 +179,7 @@ test('desktop overlays bind private history and chat to the current pack and ver
 
         // Keep A's relay alive while the kernel behind it is replaced by B.
         await kernel.stop();
-        const beta = await pack('beta', '小洛', 1);
+        const beta = await pack('beta', 'A$$B', 1);
         kernel = launch('kernel-server.mjs', beta);
         await kernel.ready(cl + '/healthz');
         assert.equal((await chat(a, '错绑时不应送出')).status, 502);
@@ -176,6 +187,8 @@ test('desktop overlays bind private history and chat to the current pack and ver
         await relay.stop();
         await kernel.stop();
         const b = await start(beta);
+        const legacyOverlay = await (await fetch(base + '/overlay')).text();
+        assert.equal(legacyOverlay.match(/<title>([^<]*)<\/title>/)?.[1], 'A$$B · 桌面闲聊');
         assert.equal((await history(a)).status, 409);
         assert.equal((await chat(a, MESSAGE)).status, 409);
         assert.deepEqual((await (await history(b)).json()).conversations, []);
@@ -193,7 +206,9 @@ test('desktop overlays bind private history and chat to the current pack and ver
         // The built-in relay alone imports the old frontend and accepts its original clients.
         relay = launch('relay.mjs', { ...env, JINGJING_ALLOW_MOCK: '1', JINGJING_GAME_ACTIONS: '0', JINGJING_PROACTIVE: '0' });
         await relay.ready(base + '/overlay');
-        assert.equal((await history(a2)).status, 409);
+        const previousBinding = await history(a2);
+        assert.equal(previousBinding.status, 409);
+        assert.equal((await previousBinding.json()).code, 'binding-switched');
         assert.equal((await chat(a2, MESSAGE)).status, 409);
         const previous = (await (await history(null)).json()).conversations;
         assert.equal(previous.length, 1);
