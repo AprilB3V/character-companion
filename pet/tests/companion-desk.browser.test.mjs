@@ -227,12 +227,12 @@ test('shop life: an expired run refreshes the scene and still accepts chat', asy
     const { page } = await open(t, relay);
     await page.evaluate(() => window.__companion.setSurface('expanded'));
     await page.locator('#tabLife').click();
-    await page.locator('#gameScene', { hasText: '可关联游戏槽 1' }).waitFor();
+    await page.locator('#gameScene', { hasText: '可关联存档位 1' }).waitFor();
     relay.state.game = { runId: 'fresh-run', saveSlot: 2, canBind: true };
     await page.locator('#bindRun').click();
     await page.locator('#jnotice').waitFor();
     assert.match(await page.locator('#jnotice').textContent(), /现场已过期/);
-    await page.locator('#gameScene', { hasText: '可关联游戏槽 2' }).waitFor({ timeout: 5000 });
+    await page.locator('#gameScene', { hasText: '可关联存档位 2' }).waitFor({ timeout: 5000 });
     assert.equal(await page.locator('#journalSend').isEnabled(), true);
     await page.locator('#tabDiary').click();
     await page.locator('#journalInput').fill('游戏稍后再关联');
@@ -249,7 +249,7 @@ test('switched binding discards late history and life responses and blocks game 
     const { page } = await open(t, relay);
     await page.evaluate(() => window.__companion.setSurface('expanded'));
     await page.locator('#tabLife').click();
-    await page.locator('#gameScene', { hasText: '可关联游戏槽 1' }).waitFor();
+    await page.locator('#gameScene', { hasText: '可关联存档位 1' }).waitFor();
     await page.evaluate(() => {
         // Hold successful responses at JSON delivery, after the relay has served the old binding.
         const fetch = window.fetch.bind(window);
@@ -327,15 +327,15 @@ test('shop life: bind the running game and carry a confirmed receipt to the desk
     assert.equal(await page.locator('#shareLabel').textContent(), '把这条消息登记为约定，允许桌面读回');
     await page.evaluate(() => { window.__companion.setSurface('expanded'); });
     await page.locator('#tabLife').click();
-    await page.locator('#gameScene', { hasText: '可关联游戏槽 2' }).waitFor();
+    await page.locator('#gameScene', { hasText: '可关联存档位 2' }).waitFor();
     await page.locator('#bindRun').click();
-    await page.locator('#gameScene', { hasText: '游戏槽 2 · 当前余额 140' }).waitFor();
+    await page.locator('#gameScene', { hasText: '存档位 2 · 现金 140' }).waitFor();
     assert.equal(await page.locator('#bindRun').isHidden(), true);
     assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/bind').body, { runId: 'run-7' });
     // A trade confirmed in the game shows up on the next poll.
     relay.state.game.events = [{ eventId: 'ps-event:run-7:1', summary: '台灯 · 120' }];
     await page.locator('#receipts option').waitFor({ state: 'attached', timeout: 25000 });
-    assert.equal(await page.locator('#carryReceipt').textContent(), '将所选成交带到桌面');
+    assert.equal(await page.locator('#carryReceipt').textContent(), '把选中的成交讲给桌面上的她');
     await page.locator('#carryReceipt').click();
     await page.locator('#lifeItems li', { hasText: '成交：台灯 · 120' }).locator('.chip.receipt').waitFor();
     assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/receipt').body, { eventId: 'ps-event:run-7:1' });

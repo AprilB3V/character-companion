@@ -81,6 +81,18 @@ $env:CHARACTERLIFE_PORT = "$clPort"
 $env:CHARACTERLIFE_CONSOLE_PORT = "$consolePort"
 $env:CHARACTERLIFE_CONSOLE_URL = "http://127.0.0.1:$consolePort"
 $env:CL_URL = "http://127.0.0.1:$clPort"
+# Natural voice: persona-first prompt, plain-language data, no JSON mode. JINGJING_LEGACY_VOICE=1 restores the old prompt.
+Remove-Item Env:CHARACTERLIFE_VOICE_SAMPLES -ErrorAction SilentlyContinue
+if ($env:JINGJING_LEGACY_VOICE -eq '1') {
+    Remove-Item Env:CHARACTERLIFE_VOICE -ErrorAction SilentlyContinue
+} else {
+    $env:CHARACTERLIFE_VOICE = 'natural'
+    $voiceManifest = Join-Path $workspaceDir 'characters\jingjing\character.json'
+    if (!$custom -and (Test-Path -LiteralPath $voiceManifest)) {
+        $samples = @((Get-Content -Raw -Encoding UTF8 -LiteralPath $voiceManifest | ConvertFrom-Json).voiceSamples)
+        if ($samples.Count) { $env:CHARACTERLIFE_VOICE_SAMPLES = ConvertTo-Json -Compress -InputObject $samples }
+    }
+}
 $relayUrl = "http://127.0.0.1:$relayPort"
 $env:JINGJING_RELAY_ORIGIN = $relayUrl
 $env:ASR_URL = 'http://127.0.0.1:8791'

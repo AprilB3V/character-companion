@@ -68,7 +68,7 @@ test('settings alias opens the authenticated management menu without writing the
         const match = output.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=[a-f0-9]+#management/);
         if (!match) continue;
         const url = new URL(match[0]);
-        assert.match(await (await fetch(url)).text(), /配置伴侣默认模型/);
+        assert.match(await (await fetch(url)).text(), /打开模型设置/);
         assert.equal((await fetch(url.origin + '/api/management')).status, 403);
         assert.equal((await fetch(url.origin + '/api/save', { method: 'POST' })).status, 404);
         assert.equal(await readFile(file, 'utf8'), envLine(TOKEN_KEY, CL_AUTH));

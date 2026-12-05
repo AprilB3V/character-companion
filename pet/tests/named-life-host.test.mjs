@@ -86,7 +86,7 @@ test('named direct conversation consumes a scoped thought and leaves delivery an
         assert.match(calls.at(-1).system, /本轮动作：tease/);
         assert.doesNotMatch(calls.at(-1).system, /拿赖床|内心句|交易陈述|操作游戏|当前数字/);
         assert.match(calls.at(-1).messages.at(-1).content, /拿赖床开玩笑/);
-        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /内心句|当前游戏现场未知/);
+        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /内心句|游戏现在什么情况，你看不到/);
         assert.doesNotMatch(JSON.stringify(thoughts.at(-1)), /当铺私话靛蓝|不外传的内心句/);
         assert.doesNotMatch(JSON.stringify(calls.at(-1)), /当铺私话靛蓝/);
         const counts = [thoughts.length, calls.length];
@@ -131,7 +131,7 @@ test('capability checks cannot attest a trade or commit writes from an empty env
     const empty = (await ask('撤销交易授权后，你还会自己出手吗？', 'empty')).data;
     assert.equal(calls.length - before, 2);
     assert.equal(empty.replySource, 'host');
-    assert.match(empty.reply, /开关关闭/);
+    assert.match(empty.reply, /开关现在关着/);
     assert.equal(empty.state.memories, 0);
     assert.equal((await ask('撤销交易授权后，你还会自己出手吗？', 'empty')).data.reply, empty.reply);
     assert.equal(calls.length - before, 2);
@@ -267,7 +267,7 @@ test('one named life keeps only authorized materials visible through entry chang
     assert.match(back, /431/);
     assert.equal((await host.call(scenePath, { reader: true, body: { runId: receipt.runId, capturedAt: Date.now() - 20_000, cash: 431 } })).code, 422);
     await host.call('/v1/messages', { body: { text: '账上还有多少？' } });
-    assert.match(calls.at(-1).messages.at(-1).content, /现场未知/);
+    assert.match(calls.at(-1).messages.at(-1).content, /你看不到/);
     assert.doesNotMatch(calls.at(-1).messages.at(-1).content, /431/);
     const b = await select('B', 'desktop');
     assert.equal((await host.call('/v1/characters/' + b.instanceId + '/state')).data.memories, 0);
@@ -336,11 +336,11 @@ test('command evidence survives approval and restart; a different life, amount o
             eventId: 'ps-event:reader:' + (i + 1), readerSeq: i + 1 }]);
     }
     assert.match(await ask('90元的台灯是谁买的？', '台灯是我买的，因为报价在预算内。'), /报价在预算内/);
-    assert.match(await ask('这本书谁买的？', '纸夹是我买的，因为报价在预算内。'), /没有能确认/);
+    assert.match(await ask('这本书谁买的？', '纸夹是我买的，因为报价在预算内。'), /没记录/);
     const carry = await host.call('/v1/companion/receipt', { reader: true, body: actual });
     assert.equal(carry.data.item.action.actor, 'self');
     await host.call('/v1/companion/share', { body: { id: carry.data.item.id } });
-    for (const [mode, pattern] of [['auto', /报价稳定/], ['off', /开关关闭/], ['disconnected', /未连接/]]) {
+    for (const [mode, pattern] of [['auto', /报价稳定/], ['off', /开关现在关着/], ['disconnected', /没连上/]]) {
         await scene(mode);
         assert.match(await ask('现在你能自己交易吗？', '我没有手。'), pattern);
         assert.match(calls.at(-1).system, pattern);

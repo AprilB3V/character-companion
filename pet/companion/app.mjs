@@ -478,7 +478,7 @@ function setTab(next) {
     $('tabLife').setAttribute('aria-selected', String(tab === 'life'));
     $('pages').hidden = tab !== 'diary';
     $('lifePage').hidden = tab !== 'life';
-    $('search').placeholder = tab === 'life' ? '搜这段人生的记录' : `搜你或${THEY}写过的话`;
+    $('search').placeholder = tab === 'life' ? '搜搜以前聊过的' : `搜你或${THEY}写过的话`;
     if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
 }
 $('tabDiary').onclick = () => setTab('diary');
@@ -508,14 +508,14 @@ function renderLife() {
         if (view.origin) li.append(el('span', 'chip origin', view.origin));
         li.append(view.text);
         return li;
-    }) : [el('li', 'empty', switched ? SWITCHED : query ? '没有找到这条记录。' : '这段人生在这里还没有可见的记录。')]));
+    }) : [el('li', 'empty', switched ? SWITCHED : query ? '没有找到这条记录。' : '这里还没有你们的回忆。')]));
 }
 
 function renderGame(game) {
     currentRun = game.runId;
     $('gameScene').textContent = game.bound && game.ready
-        ? `游戏槽 ${game.saveSlot} · 当前余额 ${game.cash}`
-        : game.canBind ? `可关联游戏槽 ${game.saveSlot}` : '当前人生没有可用的实时游戏现场';
+        ? `存档位 ${game.saveSlot} · 现金 ${game.cash}`
+        : game.canBind ? `可关联存档位 ${game.saveSlot}` : '游戏还没开，或者还没连上';
     $('bindRun').hidden = !game.canBind || game.bound;
     const select = $('receipts');
     const previous = select.value;

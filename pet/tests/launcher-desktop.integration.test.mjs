@@ -260,7 +260,9 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
             assert.ok((await response.text()).includes('[DONE]'));
         }
         const request = MODEL_REQUESTS.at(-1);
-        for (const value of [MARKER, marker.sourceRef, RETURN, '核对依据 12/12', '只借回声交流']) assert.ok(request.includes(value), value);
+        // Natural voice hides raw refs from the model; the item's own text then proves it was shown.
+        for (const value of [MARKER, RETURN, '核对依据 12/12', '只借回声交流']) assert.ok(request.includes(value), value);
+        assert.ok(request.includes(marker.sourceRef) || request.includes(marker.text), marker.sourceRef);
         for (const value of [...PLANS, ...BOUNDARIES, '新线索的好奇 12/12']) assert.ok(!request.includes(value), value);
         await app.api('leave', {});
         await closeLauncher(app);
@@ -271,7 +273,7 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
         assert.ok(carried?.sourceRef);
         assert.ok(returned.some(item => item.sourceRef === marker.sourceRef));
         await chat(recovered, '读一遍获准带回的记录。');
-        assert.ok(MODEL_REQUESTS.at(-1).includes(carried.sourceRef));
+        assert.ok(MODEL_REQUESTS.at(-1).includes(carried.sourceRef) || MODEL_REQUESTS.at(-1).includes(carried.text));
         const resumed = JSON.parse(await readFile(ticketPath(aId)));
         assert.equal(resumed.instanceId, aTicket.instanceId);
         assert.equal(resumed.fileId, aTicket.fileId);

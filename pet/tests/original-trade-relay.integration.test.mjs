@@ -162,14 +162,14 @@ test('original relay checks all public chat formats and both overlay reply paths
     assert.ok(projections.some(event => event.instanceId === OWNER.instanceId && event.facts.some(fact => fact.value === CHECKED)));
     assert.ok(seenRequests.every(call => call.authorization === 'Bearer owner' && call.requestId === 'keep-me'));
     const capability = { text: '你现在有交易权限吗？' };
-    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关现在关着/u);
     await setSettings(true);
     const { bindingOffer } = await (await fetch(base + '/api/game/trades')).json();
     assert.equal(bindingOffer.runId, '1:run-A');
     assert.equal((await post('/api/game/bind', bindingOffer)).status, 200);
     revokeDuringCompletion = true;
-    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
-    assert.ok(projections.some(event => /自动交易已开启/u.test(event.summary)), 'the model started while permission was on');
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关现在关着/u);
+    assert.ok(projections.some(event => /自动交易已开启|自动买卖开着/u.test(event.summary)), 'the model started while permission was on');
     await setSettings(true);
     await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now(), scene: { id: 'store' },
         client: { id: 'vendor', name: '来客', visitKey: 'reader:1:run-A:1', intent: 'sell', businessComplete: false },
@@ -181,9 +181,9 @@ test('original relay checks all public chat formats and both overlay reply paths
     const files = await readdir(directory);
     assert.ok(files.includes('revoked-at-temp'));
     assert.ok(!files.some(name => name.startsWith('command.json')), 'neither command nor temporary command remains');
-    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关现在关着/u);
     await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() - 60000 }));
-    assert.match((await (await post('/v1/messages', capability)).json()).reply, /未连接或快照已过期/u);
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /没连上/u);
     await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() }));
     const query = { text: QUESTION };
     assert.equal((await post('/v1/messages', query, 'wrong')).status, 401);

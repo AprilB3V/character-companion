@@ -136,9 +136,13 @@ async function searchHistory(page, text, expectMatch) {
 }
 
 // Capture what reached the HTTP model endpoint, independently of the host's source list.
+// Natural voice strips raw refs from the prompt, so a known item's own text is the fallback marker.
+const knownItems = new Map();
 function observedSources(request, sources) {
     return sources.map(({ id, sourceRef }) => {
-        const position = request.indexOf(sourceRef);
+        const text = knownItems.get(id)?.text;
+        let position = request.indexOf(sourceRef);
+        if (position < 0 && text) position = request.indexOf(JSON.stringify(text).slice(1, -1).slice(0, 20));
         assert.ok(position >= 0, 'Missing source in the actual model request: ' + sourceRef);
         const lineStart = request.lastIndexOf('\n', position) + 1;
         const lineEnd = request.indexOf('\n', position);
@@ -261,6 +265,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
         await journalReply(page, answer.reply);
         assert.ok(!requests.at(-1).includes(PRIVATE) && !requests.at(-1).includes('纸夹') && !requests.at(-1).includes(LURE));
         for (const value of [receipt.item.id, promise.sharedItem.id]) assert.ok(answer.sources.some(source => source.id === value));
+        for (const item of (await overlayRequest(page, '/api/life')).body.items ?? []) knownItems.set(item.id, item);
         const observed = observedSources(requests.at(-1), answer.sources);
         const action = await chat(page, '请帮我转单，直接在当铺替我买下它。');
         assert.match(action.reply, /不能|只能|没法|无法|需要你|要由你/);
@@ -288,6 +293,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
         assert.ok(returned.reply.includes(MARKER));
         await journalReply(page, returned.reply);
         assert.ok(returned.sources.some(source => source.id === mark.sharedItem.id));
+        for (const item of (await overlayRequest(page, '/api/life')).body.items ?? []) knownItems.set(item.id, item);
         evidence.return = { reply: returned.reply, sources: returned.sources, observedAtModel: observedSources(requests.at(-1), returned.sources) };
         await page.screenshot({ path: join(home, 'A-shop-return.png') });
         await leave(app);

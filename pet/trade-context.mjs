@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AutoTrader, decideWithModel, GameCommandChannel, matchesReceipt, RESULT_FILE } from './game-actions.mjs';
 
-export const TRADE_RULE = '只凭本轮核对的行动记录说明谁做了哪笔交易。聊天不会触发买卖。理由只引用该笔留存的决策理由；未记录就说未记录。';
+export const TRADE_RULE = '谁做了哪笔交易，只按记录说；聊天不会触发买卖。买卖的理由只说记录里留下的，没记就说没记。';
 
 export function ownerKey(...parts) {
     if (parts.some(part => part === null || part === undefined || part === '')) return null;
@@ -44,14 +44,15 @@ export function tradingMode({ desktop, enabled, connected, bound = true, model, 
 
 export function capabilityText(mode) {
     return ({
-        desktop: '当前在桌面，只能聊获准带回的经历，无法操作游戏。',
-        disconnected: '当前游戏读取器未连接或快照已过期，无法自动交易。',
-        unbound: '当前人生还没有关联这个游戏局，无法自动交易。',
-        off: '当前游戏已连接，这个存档的自动交易开关关闭，可以看账、讨论交易。',
-        noModel: '交易决策模型当前不可用，自动交易不会执行。',
-        unverified: '自动交易已开启，但当前读取器尚未确认支持交易命令。请把一件货放上内柜台以识别报价。',
-        auto: '自动交易已开启。你把一件货放在内柜台、报价稳定后，我会自动判断是否按平板价格买入或卖出；拿不准就留给你。聊天不能指定下单。',
-    })[mode] ?? '当前无法确认交易连接或权限。';
+        // First person: the same sentence is the character's fallback reply when a model reply overclaims.
+        desktop: '我在桌面这边，碰不到游戏，也看不到现在的账；游戏里的事只知道你带回来跟我说的。',
+        disconnected: '游戏那边现在没连上，实时的账和来客我都看不到，也没法自动买卖。',
+        unbound: '这段相处还没关联到这局游戏，所以我不会自动买卖。',
+        off: '游戏连上了，账我能看、买卖也能陪你聊；不过自动买卖的开关现在关着。',
+        noModel: '负责判断买卖的模型现在用不了，所以不会自动买卖。',
+        unverified: '自动买卖开着，但还没确认这版游戏能接我的单。你把一件货放上内柜台，我就能认出报价。',
+        auto: '自动买卖开着。你把一件货放到内柜台、报价稳定后，我会按平板价格判断买不买、卖不卖；拿不准就留给你。聊天里说下单不算数。',
+    })[mode] ?? '游戏那边现在什么情况、我能不能动手，我都确认不了。';
 }
 
 export function tradeSupported(state) {

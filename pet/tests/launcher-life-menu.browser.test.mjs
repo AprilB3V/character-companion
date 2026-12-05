@@ -53,7 +53,7 @@ test('the normal menu keeps the selected life on enter, double-click and continu
     await page.locator('#toWorldsBtn').click();
     const shop = page.locator('[data-world="probably-stolen"]');
     await page.locator('[data-world="desktop"]').click();
-    await page.getByText('新建独立存档', { exact: true }).click();
+    await page.getByText('新开一段', { exact: true }).click();
     await page.locator('#lifeName').fill('A');
     await page.locator('#lifeCreate').click();
     await page.getByText('已选中「A」。', { exact: true }).waitFor();
