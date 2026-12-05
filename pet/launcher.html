@@ -50,11 +50,40 @@
     :focus-visible { outline: 3px solid var(--cl-sky); outline-offset: 2px; }
     .link { background: none; border: none; color: var(--cl-ink-soft); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
 
-    /* main menu */
-    #home { text-align: center; padding-top: 4vh; }
-    #home .title { margin-bottom: 30px; }
-    .menu { display: grid; gap: 16px; width: min(420px, 100%); margin: 0 auto; }
-    .menu .btn { font-size: 18px; padding: 12px 20px; }
+    /* main menu: the character stands on a glass stage, the menu sits beside her */
+    #home { padding-top: 5vh; }
+    .hero { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(300px, 380px); gap: 40px; align-items: center; }
+    .hero-stage { position: relative; display: flex; flex-direction: column; align-items: center; }
+    .hero-glass {
+        width: 100%; max-width: 380px; aspect-ratio: 4 / 5; border: var(--cl-line-w) solid var(--cl-ink); border-radius: 22px;
+        box-shadow: var(--cl-shadow); background-color: var(--cl-glass);
+        background-image: linear-gradient(var(--cl-glass-grid) 1px, transparent 1px), linear-gradient(90deg, var(--cl-glass-grid) 1px, transparent 1px);
+        background-size: 18px 18px; display: grid; place-items: end center; overflow: hidden;
+    }
+    .hero-glass img { width: 100%; height: 100%; object-fit: contain; object-position: bottom; animation: idle 4.5s ease-in-out infinite; transform-origin: bottom center; }
+    .hero-glass .char-initial { align-self: center; font-size: 96px; }
+    @keyframes idle { 50% { transform: translateY(-4px) scale(1.008); } }
+    .hero-say {
+        position: absolute; top: 18px; right: -18px; max-width: 220px; margin: 0; padding: 8px 14px; background: var(--cl-card);
+        border: 2px solid var(--cl-ink); border-radius: 16px 16px 16px 4px; box-shadow: 3px 3px 0 var(--cl-ink);
+        font: 16px/1.5 var(--cl-font-hand); transform: rotate(1.5deg);
+    }
+    .hero-say:empty { display: none; }
+    .hero-side .title { margin-bottom: 22px; }
+    .hero-side h1 { font-size: 34px; }
+    .menu { display: grid; gap: 14px; width: 100%; }
+    .menu .btn { font-size: 17px; padding: 11px 20px; }
+    .menu .btn.quiet { font-size: 14px; padding: 6px 14px; box-shadow: none; border-style: dashed; justify-self: start; }
+    .more { display: flex; align-items: center; gap: 10px; margin-top: 22px; color: var(--cl-tag); font-size: 14px; }
+    .more .link { color: var(--cl-ink-soft); text-decoration: none; }
+    .more .link:hover { color: var(--cl-action); text-decoration: underline; }
+    .advanced { position: relative; }
+    .advanced summary { cursor: pointer; color: var(--cl-ink-soft); list-style: none; }
+    .advanced summary::-webkit-details-marker { display: none; }
+    .advanced summary::after { content: " ▾"; font-size: 11px; }
+    .advanced-menu { position: absolute; left: -10px; top: 26px; z-index: 5; display: grid; gap: 6px; padding: 10px 14px; white-space: nowrap;
+        background: var(--cl-card); border: 2px solid var(--cl-ink); border-radius: 10px; box-shadow: 3px 3px 0 var(--cl-ink); }
+    @media (max-width: 760px) { .hero { grid-template-columns: 1fr; } .hero-glass { max-width: 260px; } .hero-say { right: 0; } }
     .continue { display: flex; align-items: center; gap: 14px; text-align: left; padding: 12px 18px !important; }
     .continue img { width: 56px; height: 56px; object-fit: contain; border-radius: 10px; background: var(--cl-glass); border: 2px solid var(--cl-ink); }
     .continue .meta { display: flex; flex-direction: column; line-height: 1.35; }
@@ -110,6 +139,8 @@
     .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 24px; }
     .notice { border: 2px solid var(--cl-ink); border-radius: 10px; padding: 9px 12px; margin: 0 0 16px; font-size: 14px; }
     .notice.warn { background: #fff1c2; }
+    .notice.first-step { display: grid; gap: 6px; justify-items: start; padding: 12px 14px; }
+    .notice.first-step span { color: var(--cl-ink-soft); }
     .notice.ok { background: #e3f5ea; }
     .notice.bad { background: #ffe1dc; }
     pre { white-space: pre-wrap; word-break: break-all; background: #fff; border: 2px dashed var(--cl-rule); padding: 10px; border-radius: 10px; font: 12.5px/1.5 var(--cl-font-mono); max-height: 160px; overflow: auto; margin: 8px 0 0; }
@@ -126,6 +157,7 @@
     .pill { padding: 1px 12px; border-radius: 999px; border: 2px solid var(--cl-ink); background: var(--cl-card); }
     .pill.ok { background: var(--cl-mint); }
     .pill.bad { background: #ffc9c0; }
+    button.pill { font: inherit; cursor: pointer; color: var(--cl-ink); }
     kbd { font-family: var(--cl-font-mono); font-size: 12px; border: 1.5px solid var(--cl-ink-soft); border-radius: 4px; padding: 0 4px; background: var(--cl-card); }
 </style>
 <link rel="stylesheet" href="/launcher/editor.css">
@@ -133,37 +165,53 @@
 <body>
 <main>
     <section id="home" class="view active" aria-labelledby="homeTitle">
-        <div class="title">
-            <h1 id="homeTitle">CharacterLife · 角色伴侣</h1>
-            <p class="sub">选一个角色，带 TA 去一个世界。</p>
-        </div>
-        <div id="homeNotice"></div>
-        <div class="menu">
-            <button class="btn primary continue" id="continueBtn" hidden>
-                <span class="continue-portrait" aria-hidden="true"><img id="continueImg" alt=""><span id="continueInitial" hidden></span></span>
-                <span class="meta"><span id="continueTitle">继续</span><small id="continueSub"></small></span>
-            </button>
-            <a class="btn" id="bridgeLink" target="_blank" rel="noopener noreferrer" hidden>打开 DSH 聊天</a>
-            <button class="btn" id="leaveBridgeBtn" hidden>退出聊天桥，保留桌面宿主</button>
-            <button class="btn" id="leaveBtn" hidden>离开当前世界</button>
-            <button class="btn" id="startBtn">开始 · 选角色</button>
-            <div class="menu-row">
-                <button class="btn" id="worldsBtn">世界一览</button>
-                <button class="btn" id="settingsBtn">管理后台 · QQ</button>
+        <div class="hero">
+            <div class="hero-stage" aria-hidden="true">
+                <div class="hero-glass"><img id="heroImg" alt=""><span id="heroInitial" class="char-initial" hidden></span></div>
+                <p class="hero-say" id="heroSay"></p>
             </div>
-            <button class="btn" id="nativeBtn">原生 DSH 工作区</button>
-            <button class="btn" id="quitBtn">退出启动器</button>
+            <div class="hero-side">
+                <div class="title">
+                    <h1 id="homeTitle">CharacterLife</h1>
+                    <p class="sub" id="homeSub">有记忆、会长大的角色伙伴。</p>
+                </div>
+                <div id="homeNotice"></div>
+                <div class="menu">
+                    <button class="btn primary continue" id="continueBtn" hidden>
+                        <span class="continue-portrait" aria-hidden="true"><img id="continueImg" alt=""><span id="continueInitial" hidden></span></span>
+                        <span class="meta"><span id="continueTitle">继续</span><small id="continueSub"></small></span>
+                    </button>
+                    <a class="btn" id="bridgeLink" target="_blank" rel="noopener noreferrer" hidden>打开 DSH 聊天</a>
+                    <button class="btn" id="leaveBridgeBtn" hidden>退出聊天桥，保留桌面宿主</button>
+                    <button class="btn" id="startBtn">选择角色</button>
+                    <button class="btn" id="worldsBtn">看看能去哪</button>
+                    <button class="btn quiet" id="leaveBtn" hidden>让角色先休息</button>
+                </div>
+                <nav class="more" aria-label="更多">
+                    <button class="link" id="settingsBtn">模型设置</button>
+                    <span aria-hidden="true">·</span>
+                    <details class="advanced"><summary>高级</summary>
+                        <div class="advanced-menu">
+                            <button class="link" id="nativeBtn">DSH 工作区</button>
+                            <button class="link" id="qqBtn">QQ 机器人</button>
+                        </div>
+                    </details>
+                    <span aria-hidden="true">·</span>
+                    <button class="link" id="quitBtn">退出</button>
+                </nav>
+            </div>
         </div>
     </section>
 
     <section id="management" class="view" aria-labelledby="managementTitle">
-        <div class="head"><h2 id="managementTitle" tabindex="-1">管理后台</h2><button class="btn" data-back>返回</button></div>
-        <div class="ed-panel"><h3>伴侣</h3>
-            <p><a id="defaultConsole" target="_blank" rel="noopener noreferrer">配置伴侣默认模型</a></p>
-            <p>工作室立即读取默认连接。运行中的宿主在重启后读取新默认值，人生后台可单独切换回复模型。</p>
-            <div id="activeConsole"></div>
+        <div class="head"><h2 id="managementTitle" tabindex="-1">模型设置</h2><button class="btn" data-back>← 返回</button></div>
+        <div class="ed-panel"><h3>角色用哪个大模型说话</h3>
+            <p class="sub" style="font-size:15px">选一家模型服务商，填上 Key 就能聊。没有 Key 时可以先用本机模型（如 Ollama）。</p>
+            <p><a class="btn primary" id="defaultConsole" target="_blank" rel="noopener noreferrer">打开模型设置 ↗</a></p>
+            <p class="ed-hint">改完后，下次进入世界时生效。</p>
+            <details class="ed-extra"><summary>正在运行的角色</summary><div id="activeConsole"></div></details>
         </div>
-        <div class="ed-panel"><h3>QQ Bot</h3>
+        <div class="ed-panel" id="qqPanel"><h3>QQ 机器人 <span class="exp">高级</span></h3>
             <div id="qqList"></div>
             <form id="qqForm"><label>已有服务配置档 <select id="qqProfile" required></select></label>
                 <button class="btn" type="submit">登记 QQ 服务</button></form>
@@ -294,13 +342,14 @@
         <div id="worldNotice"></div>
         <div class="grid" id="worldGrid"></div>
         <section id="lifePanel" class="ed-panel" hidden>
-            <h3>人生存档</h3>
-            <label class="ed-field">本次进入的存档 <select id="lifeSelect"></select></label>
-            <p id="shopLifeHint" class="sub" hidden>自动买卖仅对选中的人生和已关联的游戏局生效。</p>
-            <details><summary>新建独立存档</summary>
-                <label class="ed-field">存档名字 <input id="lifeName" maxlength="60" autocomplete="off"></label>
-                <label class="ed-field">初始人格种子 <select id="lifeSeed"></select></label>
-                <button type="button" id="lifeCreate" class="btn">创建并选中</button>
+            <h3>接着哪段相处？</h3>
+            <p class="ed-hint">每段相处有各自的记忆和关系。想让 TA 从头认识你，就新开一段。</p>
+            <label class="ed-field">相处记录 <select id="lifeSelect"></select></label>
+            <p id="shopLifeHint" class="sub" hidden>自动买卖只对这段相处和它关联的游戏局生效。</p>
+            <details><summary>新开一段</summary>
+                <label class="ed-field">给这段相处起个名字 <input id="lifeName" maxlength="60" autocomplete="off" placeholder="比如：夏天、第二周目"></label>
+                <label class="ed-field">一开始的性格倾向 <select id="lifeSeed"></select></label>
+                <button type="button" id="lifeCreate" class="btn">新开并选中</button>
             </details>
         </section>
         <div id="worldSettings"></div>
@@ -379,11 +428,24 @@ function back() {
     else show('home');
 }
 
+function renderHero(c, mode) {
+    const img = $('heroImg');
+    const noPortrait = !c || c.hasPortrait === false;
+    img.hidden = noPortrait;
+    $('heroInitial').hidden = !noPortrait || !c;
+    if (noPortrait) { img.removeAttribute('src'); $('heroInitial').textContent = c ? nameInitial(c.name) : ''; }
+    else if (img.dataset.id !== c.id) { img.src = portraitUrl(c.id); img.dataset.id = c.id; }
+    $('heroSay').textContent = !c ? '' : mode === 'running' ? '我还在桌面上，点一下就回来。' : mode === 'back' ? '来啦？接着上次聊。' : '嗨，第一次见。';
+}
+
 function renderHome() {
     const { session } = state.catalog;
     const pair = session.active ?? session.last;
     const c = pair && character(pair.characterId);
     const w = pair && world(pair.worldId);
+    renderHero(c || character(state.characterId) || state.catalog.characters.find(item => item.available), session.active ? 'running' : c ? 'back' : 'new');
+    $('startBtn').textContent = c && w ? '换个角色或去处' : '开始 · 选择角色';
+    $('startBtn').classList.toggle('primary', !(c && w));
     const btn = $('continueBtn');
     btn.hidden = !(c && w);
     if (c && w) {
@@ -396,20 +458,25 @@ function renderHome() {
         } else {
             $('continueImg').src = portraitUrl(c.id);
         }
-        $('continueTitle').textContent = running ? `回到：${c.name}` : `继续：${c.name}`;
+        $('continueTitle').textContent = running ? `回到${c.name}身边` : `继续和${c.name}聊`;
         const pending = running && w.settings?.some(setting => setting.pending);
         const save = c.saves?.find(item => item.id === pair.saveId);
-        $('continueSub').textContent = (running ? `正在「${w.name}」里${pending ? ' · 设置改动将在回到时生效' : ''}` : `上次在「${w.name}」`) + (save ? ' · ' + save.name : '');
+        $('continueSub').textContent = (running ? `正在「${w.name}」${pending ? ' · 新设置回到时生效' : ''}` : `上次在「${w.name}」`) + (save ? ' · ' + save.name : '');
         btn.disabled = !running && !ready(w, pair.characterId, pair.saveId ?? null);
-        btn.title = btn.disabled ? '这个世界还有必需项没准备好' : '';
+        btn.title = btn.disabled ? '还差一步：先设置好模型' : '';
     }
     $('leaveBridgeBtn').hidden = session.active?.worldId !== 'dsh-cl';
     $('bridgeLink').hidden = session.active?.worldId !== 'dsh-cl';
     if ($('bridgeLink').hidden) $('bridgeLink').removeAttribute('href');
     else $('bridgeLink').href = '/bridge/open?' + new URLSearchParams({ t: PAGE_SESSION, character: session.active.characterId, life: session.active.saveId });
-    if (session.last && (!c || !w)) notice($('homeNotice'), 'bad', '上次选择的角色或世界已不可用。请恢复它，或从菜单另行选择。');
+    const modelCheck = state.catalog.worlds.flatMap(item => item.checks).find(check => check.id === 'model-config');
+    if (session.last && (!c || !w)) notice($('homeNotice'), 'bad', '上次选的角色或去处找不到了，重新选一个吧。');
+    else if (modelCheck && !modelCheck.ok && !session.running) $('homeNotice').replaceChildren(el('div', { class: 'notice warn first-step' },
+        el('b', {}, '第一步：给角色接上一个大模型'), el('span', {}, '角色靠它说话。准备一个模型服务的 Key，或用本机模型，一两分钟就好。'),
+        el('button', { class: 'btn', onclick: openSettings }, '去设置模型')));
+    else if ($('homeNotice').querySelector('.first-step')) $('homeNotice').replaceChildren();
     $('leaveBtn').hidden = !session.running && !session.needsCleanup;
-    $('leaveBtn').textContent = session.last?.worldId === 'dsh-cl' ? '停止聊天桥和桌面宿主' : session.active ? `离开「${world(session.active.worldId)?.name ?? '当前世界'}」` : '停止正在运行的角色';
+    $('leaveBtn').textContent = session.last?.worldId === 'dsh-cl' ? '停止聊天桥' : session.active ? `让${character(session.active.characterId)?.name ?? '角色'}先休息（关闭桌面窗口）` : '关闭还在运行的角色';
 }
 
 function selectCharacter(id) {
@@ -464,9 +531,11 @@ function renderWorlds() {
     const c = character(state.characterId);
     $('worldCrumbs').textContent = state.browseOnly ? '主界面 / 世界' : `主界面 / 角色：${c?.name ?? ''} / 世界`;
     $('worldTitle').textContent = state.browseOnly ? '世界一览' : `带${c?.name ?? ''}去哪？`;
-    $('worldSub').textContent = state.browseOnly ? '这里只看世界和准备情况；要进入请从「开始」选角色。' : '单击选中，双击进入。';
+    $('worldSub').textContent = state.browseOnly ? '这里先看看都有哪些去处；要出发，从「选择角色」开始。' : '选一个去处，双击直接出发。';
     const active = state.catalog.session.active;
-    $('worldGrid').replaceChildren(...state.catalog.worlds.map(w => {
+    // Only offer what this character can actually do; the world overview still lists everything.
+    const shown = state.catalog.worlds.filter(w => state.browseOnly || !c || allows(w, c.id) || w.kind !== 'dsh-bridge');
+    $('worldGrid').replaceChildren(...shown.map(w => {
         const usable = state.browseOnly || (c && allows(w, c.id));
         const here = active && active.worldId === w.id && active.characterId === c?.id && (active.saveId ?? null) === state.saveId;
         return el('button', {
@@ -478,7 +547,7 @@ function renderWorlds() {
             ondblclick: () => { if (!state.browseOnly && ready(w)) { state.worldId = w.id; enter(); } },
         }, el('span', { class: 'tag' }, w.kind === 'game-companion' ? '游戏陪玩' : w.kind === 'dsh-bridge' ? '聊天桥' : '桌面'),
             el('h3', {}, w.name, here ? ' · 进行中' : ''), el('p', {}, w.entryIssues[c?.id] ?? w.summary),
-            el('ul', { class: 'checks' }, checksFor(w).map(checkItem)));
+            el('ul', { class: 'checks' }, checksFor(w).filter(check => !check.ok || check.level === 'soft').map(checkItem)));
     }));
     updateWorldSelection();
 }
@@ -496,13 +565,13 @@ function updateWorldSelection() {
     $('shopLifeHint').hidden = !shopLife || !state.saveId;
     if (!$('lifePanel').hidden) {
         const saves = c.saves ?? [];
-        $('lifeSelect').replaceChildren(el('option', { value: '' }, w?.kind === 'dsh-bridge' ? '请选择命名人生' : '原始存档'),
+        $('lifeSelect').replaceChildren(el('option', { value: '' }, w?.kind === 'dsh-bridge' ? '请选择一段相处' : '默认（一直以来的那段）'),
             ...saves.map(save => {
                 const issue = w?.kind === 'dsh-bridge' && save.bridgeIssue;
                 return el('option', { value: save.id, disabled: Boolean(issue) }, save.name + (issue ? ' · ' + issue : ''));
             }));
         if (state.saveId && !saves.some(save => save.id === state.saveId)) {
-            $('lifeSelect').append(el('option', { value: state.saveId, disabled: true }, '上次选择的人生已不可用'));
+            $('lifeSelect').append(el('option', { value: state.saveId, disabled: true }, '上次那段相处已不可用'));
         }
         $('lifeSelect').value = state.saveId ?? '';
     }
@@ -530,7 +599,7 @@ function settingRow(w, setting) {
 
 function renderWorldSettings() {
     const offer = state.catalog.bindingOffer;
-    const panels = state.catalog.worlds.filter(w => w.settings?.length && (state.browseOnly || !state.saveId || w.id === state.worldId)).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
+    const panels = state.catalog.worlds.filter(w => w.settings?.length && (state.browseOnly || w.id === state.worldId)).map(w => el('section', { class: 'settings-panel', 'aria-label': `${w.name} 设置` },
         el('h3', {}, `「${w.name}」设置`), w.settings.map(setting => settingRow(w, setting)),
         offer && (state.browseOnly || !state.saveId) && w.id === 'probably-stolen' ? el('button', { type: 'button', onclick: async event => {
             event.currentTarget.disabled = true;
@@ -545,12 +614,12 @@ function renderStatus() {
     const { session, problems } = state.catalog;
     const model = state.catalog.worlds.flatMap(w => w.checks).find(check => check.id === 'model-config');
     const pills = [
-        el('span', { class: `pill ${model?.ok ? 'ok' : 'bad'}` }, model?.label ?? '模型'),
-        el('span', { class: `pill ${session.running ? 'ok' : ''}` }, session.running ? `${character(session.active?.characterId)?.name ?? '角色'}运行中` : '角色未运行'),
-    ];
+        model?.ok ? null : el('button', { class: 'pill bad', onclick: openSettings }, '还没设置模型 · 去设置'),
+        session.running ? el('span', { class: 'pill ok' }, `${character(session.active?.characterId)?.name ?? '角色'}在桌面上`) : null,
+    ].filter(Boolean);
     if (session.ports && session.ports.relay !== 8790) pills.push(el('span', { class: 'pill', title: '默认端口被其他程序占用，已自动换用' }, `端口 ${session.ports.relay}`));
     if (problems) pills.push(el('span', { class: 'pill bad' }, `${problems} 个清单文件无效`));
-    pills.push(el('button', { class: 'link', onclick: () => api('/api/open-logs', {}) }, '日志目录'));
+    pills.push(el('button', { class: 'link', title: '出问题时可以把这里的文件发给开发者', onclick: () => api('/api/open-logs', {}) }, '日志'));
     $('status').replaceChildren(...pills);
 }
 
@@ -629,9 +698,9 @@ async function refreshManagement() {
     if (!data.qq) return notice($('managementNotice'), 'bad', data.message);
     $('defaultConsole').href = managementLink('defaults');
     const host = data.active;
-    const label = host && (character(host.character)?.saves?.find(s => s.id === host.save)?.name || host.save || '原始档');
+    const label = host && (character(host.character)?.saves?.find(s => s.id === host.save)?.name || '默认');
     $('activeConsole').replaceChildren(host ? el('a', { target: '_blank', rel: 'noopener noreferrer',
-        href: managementLink('active', { boot: host.boot }) }, '打开' + (host.entry === 'desktop' ? '桌面' : '当铺') + '后台 · ' + label) : '当前没有可验证的活动人生。');
+        href: managementLink('active', { boot: host.boot }) }, '单独为' + (character(host.character)?.name ?? '当前角色') + '（' + label + '）换模型 ↗') : '现在没有正在运行的角色。');
     const services = data.qq;
     const labels = { running: '运行中', stopped: '已关闭', conflict: '占用或归属不符', 'no-console': '运行中，后台不可用', missing: '配置不可用' };
     $('qqList').replaceChildren(...services.items.map(item => el('p', {}, item.profile + ' · ' + labels[item.status] + ' ',
@@ -684,12 +753,12 @@ $('continueBtn').addEventListener('click', () => {
     const pair = state.catalog.session.active ?? state.catalog.session.last;
     if (pair) enter(pair.characterId, pair.worldId, pair.saveId ?? null);
 });
-$('lifeSeed').append(el('option', { value: 'blank' }, '无种子'),
+$('lifeSeed').append(el('option', { value: 'blank' }, '随它自己长'),
     ...PRESETS.map(item => el('option', { value: item.id }, item.label + ' · ' + item.trait)));
 $('lifeSelect').addEventListener('change', () => { state.saveId = $('lifeSelect').value || null; renderWorlds(); });
 $('lifeCreate').addEventListener('click', async () => {
     const name = $('lifeName').value.trim();
-    if (!name) { notice($('worldNotice'), 'warn', '请给新存档起个名字。'); $('lifeName').focus(); return; }
+    if (!name) { notice($('worldNotice'), 'warn', '给这段相处起个名字吧。'); $('lifeName').focus(); return; }
     $('lifeCreate').disabled = true;
     try {
         const result = await api('/api/characters/instances', { characterId: state.characterId, name,
@@ -733,6 +802,7 @@ $('nativeBtn').addEventListener('click', async () => {
 });
 $('leaveBridgeBtn').addEventListener('click', () => run('正在退出聊天桥', '/api/leave-bridge', {}, $('homeNotice')));
 $('settingsBtn').addEventListener('click', openSettings);
+$('qqBtn').addEventListener('click', () => { openSettings(); requestAnimationFrame(() => $('qqPanel').scrollIntoView({ block: 'start' })); });
 $('quitBtn').addEventListener('click', async () => { await api('/api/close', {}); window.close(); document.body.replaceChildren(el('main', {}, el('p', { class: 'sub' }, '启动器已关闭，可以关掉这个页面。'))); });
 $('toWorldsBtn').addEventListener('click', toWorlds);
 $('editCharBtn').addEventListener('click', () => {

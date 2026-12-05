@@ -12,8 +12,8 @@ async function modelConfig({ configPath, modelFor, choice }) {
     if (modelFor) {
         try {
             if (await modelFor(choice)) return { ok: true, level: 'hard', label: '模型已配置' };
-        } catch { return { ok: false, level: 'hard', label: '模型配置无法读取，请在管理后台核对', fix: 'settings' }; }
-        return { ok: false, level: 'hard', label: '请先配置模型', fix: 'settings' };
+        } catch { return { ok: false, level: 'hard', label: '模型设置读不出来，去重新设置一下', fix: 'settings' }; }
+        return { ok: false, level: 'hard', label: '还没设置模型（角色要靠它说话）', fix: 'settings' };
     }
     let configText;
     try {
@@ -29,8 +29,8 @@ async function modelConfig({ configPath, modelFor, choice }) {
 
 async function overlayWindow({ electronExe }) {
     return existsSync(electronExe)
-        ? { ok: true, level: 'hard', label: '浮窗组件就绪' }
-        : { ok: false, level: 'hard', label: '缺少浮窗组件，请重新运行 install.cmd' };
+        ? { ok: true, level: 'hard', label: '桌面窗口就绪' }
+        : { ok: false, level: 'hard', label: '缺少桌面窗口组件，请重新安装' };
 }
 
 async function gameReader({ gameStatePaths = DEFAULT_GAME_STATE_PATHS, now = Date.now() }) {
@@ -41,9 +41,9 @@ async function gameReader({ gameStatePaths = DEFAULT_GAME_STATE_PATHS, now = Dat
             if (!newest || info.mtimeMs > newest) newest = info.mtimeMs;
         } catch { /* not written yet */ }
     }
-    if (newest === null) return { ok: false, level: 'soft', label: '未检测到读取模组（可先进入，载入存档后自动连上）', fix: 'reader' };
+    if (newest === null) return { ok: false, level: 'soft', label: '还没装游戏读取模组（可先进入，之后自动连上）', fix: 'reader' };
     if (now - newest <= GAME_LIVE_MS) return { ok: true, level: 'soft', label: '游戏运行中' };
-    return { ok: true, level: 'soft', label: '已装读取模组，游戏未运行' };
+    return { ok: true, level: 'soft', label: '游戏还没开' };
 }
 
 const CHECKS = { 'model-config': modelConfig, 'overlay-window': overlayWindow, 'game-reader': gameReader, 'dsh-profile': profileCheck };

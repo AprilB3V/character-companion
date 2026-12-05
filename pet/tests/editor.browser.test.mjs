@@ -97,7 +97,7 @@ async function openFixture(t, width = 920) {
         return route.fulfill({ json });
     });
     await page.goto(ORIGIN);
-    await page.getByRole('button', { name: '开始 · 选角色' }).click();
+    await page.getByRole('button', { name: '开始 · 选择角色' }).click();
     await page.locator('#newCharBtn').focus();
     await page.keyboard.press('Enter');
     await page.locator('#edSeeds').waitFor({ state: 'visible' });
@@ -152,7 +152,7 @@ test('keyboard creation, separate instance seed, save selection and desktop entr
     assert.deepEqual(fixture.entered, { characterId: 'oc-lin', worldId: 'desktop', saveId: 'save-1' });
     await page.locator('#startBtn').click();
     await page.locator('#toWorldsBtn').click();
-    await page.getByText('新建独立存档', { exact: true }).click();
+    await page.getByText('新开一段', { exact: true }).click();
     await page.locator('#lifeName').fill('同一个角色，新的开始');
     await page.locator('#lifeSeed').selectOption('adventurer');
     await page.locator('#lifeCreate').click();

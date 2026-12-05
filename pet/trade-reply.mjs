@@ -20,7 +20,7 @@ export function checkedCapability(reply, mode) {
     return expected[mode]?.test(reply) && !contradicts && (mode === 'auto' || !claimsTradeCapability(reply)) ? reply : fact;
 }
 
-const NO_EVIDENCE = '我没有能确认这笔经手人和结果的记录。';
+const NO_EVIDENCE = '这笔我手上没记录，谁经手的、最后成没成，我说不准。';
 const CLAIM = /(?:是我(?:买|卖|收|操作|付|拿|经手)|我(?:自己|亲自|自动)?(?:下的单|经手|付的款|收的货|拿下|收下|出手)|(?:我|帮你|替你).{0,20}(?:买下|买了|买入|卖了|卖出|卖掉|成交了|下单了|转了单|转单了|付款了|转账了|支付了)|(?:买|卖|收|操作|经手)的就是我)/u;
 const HISTORY = /谁.{0,14}(?:买|卖|下单|成交|经手)|(?:买|卖|成交|下单).{0,16}(?:谁|理由|原因|你吗|你做的)|(?:为什么|为啥|怎么会|刚才|刚刚|上次|上回|之前|有没有|是你|你自己).{0,16}(?:买|卖|成交|下单)|你(?:买|卖)了|(?:这笔|这单).{0,12}(?:你|成功|完成|状态|理由|进度)|(?:你|谁)经手的/u;
 const ATTRIBUTION = /(?:谁|你|我|咱|鲸鲸)(?:自己|亲自|刚才|刚刚)?(?:收|卖|买|经手)(?:下|走|了|完)?的|(?:收|出手|经手).{0,8}(?:谁|你吗|你么)|(?:为啥|为什么).{0,12}(?:收|拿下)|(?:谁|哪位).{0,12}(?:收|付|拿下)/u;
@@ -60,12 +60,12 @@ export function tradeQuestion(text, turns) {
 }
 
 export function balanceReply(scene, entry, question, items) {
-    const current = scene ? '这局读取器刚读到的账面是 ' + scene.cash + '。'
-        : entry === 'desktop' ? '桌面看不到这局现在的余额。' : '我现在没有这局有效的账面读数。';
+    const current = scene ? '游戏里刚看到的现金是 ' + scene.cash + '。'
+        : entry === 'desktop' ? '我在桌面这边看不到这局现在有多少钱。' : '这局现在的账我看不到。';
     if (!scene && /从哪|来源|刚才|旧账|上[次回]/u.test(question)) {
         const notes = items.filter(row => row.kind === 'marker' && /旧账|历史读数|历史观察/u.test(row.text));
         const values = new Set(notes.flatMap(row => [...row.text.matchAll(/(?:现金|余额)[\s：:为是]*(\d+(?:\.\d+)?)/gu)].map(match => match[1])));
-        if (values.size === 1) return current + '你带回的旧账标记里写的是 ' + [...values][0] + '。';
+        if (values.size === 1) return current + '你之前带回来的旧账上写的是 ' + [...values][0] + '，那是当时的数。';
     }
     // Keep the other half of a mixed recall/balance question tied to its own visible source.
     const kind = /标记|留下|留了/u.test(question) ? 'marker' : /约定|约好|答应/u.test(question) ? 'promise' : null;
@@ -74,7 +74,7 @@ export function balanceReply(scene, entry, question, items) {
     const item = candidates.length === 1 ? candidates[0] : null;
     if (!item) return current;
     const source = item.sourceWorld === 'desktop' ? '桌面' : '当铺';
-    return current + '你在' + source + (kind === 'marker' ? '留下的标记' : '记下的约定') + '是「' + item.text + '」。';
+    return current + '你在' + source + (kind === 'marker' ? '留的话' : '跟我约的') + '是「' + item.text + '」。';
 }
 
 export function selectActions(records, text) {
@@ -112,7 +112,7 @@ function tradeItemNames(text) {
 export function playerTradeMention(question, markers) {
     const names = [...tradeItemNames(question)];
     if (names.length === 1 && markers.some(marker => tradeItemNames(marker).has(names[0]))) {
-        return '你留下的标记里提到过这件货。我没有能确认这笔交易的经手人和结果的回执。';
+        return '你之前跟我提到过这件货，但我手上没有成交记录，没法确认谁买的、成没成。';
     }
     return null;
 }
