@@ -210,15 +210,15 @@ test('shop life: bind the running game and carry a confirmed receipt to the desk
         assert.equal(await page.locator('#shareLabel').textContent(), '把这条消息登记为约定，允许桌面读回');
         await page.evaluate(() => { window.__companion.setSurface('expanded'); });
         await page.locator('#tabLife').click();
-        await page.locator('#gameScene', { hasText: '可关联游戏槽 2' }).waitFor();
+        await page.locator('#gameScene', { hasText: '可关联存档位 2' }).waitFor();
         await page.locator('#bindRun').click();
-        await page.locator('#gameScene', { hasText: '游戏槽 2 · 当前余额 140' }).waitFor();
+        await page.locator('#gameScene', { hasText: '存档位 2 · 现金 140' }).waitFor();
         assert.equal(await page.locator('#bindRun').isHidden(), true);
         assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/bind').body, { runId: 'run-7' });
         // A trade confirmed in the game shows up on the next poll.
         relay.state.game.events = [{ eventId: 'ps-event:run-7:1', summary: '台灯 · 120' }];
         await page.locator('#receipts option').waitFor({ state: 'attached', timeout: 25000 });
-        assert.equal(await page.locator('#carryReceipt').textContent(), '将所选成交带到桌面');
+        assert.equal(await page.locator('#carryReceipt').textContent(), '把选中的成交讲给桌面上的她');
         await page.locator('#carryReceipt').click();
         await page.locator('#lifeItems li', { hasText: '成交：台灯 · 120' }).locator('.chip.receipt').waitFor();
         assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/receipt').body, { eventId: 'ps-event:run-7:1' });

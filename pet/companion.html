@@ -153,7 +153,7 @@
     <section id="journal" class="closed" aria-label="交换日记" aria-hidden="true">
         <nav class="tabs" id="tabs" role="tablist" aria-label="日记分册" hidden>
             <button type="button" role="tab" id="tabDiary" aria-selected="true">日记</button>
-            <button type="button" role="tab" id="tabLife" aria-selected="false">人生记录</button>
+            <button type="button" role="tab" id="tabLife" aria-selected="false">回忆</button>
         </nav>
         <header class="jhead">
             <h1><span id="journalTitle">交换日记</span><small id="journalSub"></small></h1>
@@ -162,13 +162,13 @@
         </header>
         <input id="search" type="search" placeholder="搜你或她写过的话" aria-label="搜索日记" hidden>
         <div class="pages" id="pages" aria-live="polite"></div>
-        <div class="pages" id="lifePage" role="region" aria-label="人生记录" hidden>
+        <div class="pages" id="lifePage" role="region" aria-label="回忆" hidden>
             <p class="life-note" id="lifeNote"></p>
             <div class="game" id="gameControls" hidden>
                 <span id="gameScene"></span>
-                <button class="ink-btn" type="button" id="bindRun" hidden>关联当前游戏到这段人生</button>
-                <label id="receiptChoice" hidden>已确认的成交 <select id="receipts"></select></label>
-                <button class="ink-btn" type="button" id="carryReceipt" hidden>将所选成交带到桌面</button>
+                <button class="ink-btn" type="button" id="bindRun" hidden>把这局游戏记进这段相处</button>
+                <label id="receiptChoice" hidden>这局里的成交 <select id="receipts"></select></label>
+                <button class="ink-btn" type="button" id="carryReceipt" hidden>把选中的成交讲给桌面上的她</button>
             </div>
             <ul id="lifeItems" aria-label="本入口可见的记录"></ul>
         </div>

@@ -220,6 +220,13 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         return facts.ready && facts.runId === state.runId && age >= 0 && age <= MAX_SCENE_AGE_MS
             ? { runId: facts.runId, capturedAt: facts.capturedAt, cash: facts.cash } : null;
     }
+    // Natural voice is opted into by start.ps1 (CHARACTERLIFE_VOICE); samples are the character's own example lines.
+    function voiceOption() {
+        if (process.env.CHARACTERLIFE_VOICE !== 'natural') return {};
+        let samples = [];
+        try { samples = JSON.parse(process.env.CHARACTERLIFE_VOICE_SAMPLES || '[]').filter(line => typeof line === 'string'); } catch {}
+        return { voice: { style: 'natural', ...(samples.length && { samples }) } };
+    }
     function dialoguePlan({ text, items, signals, topic, lines, mode, scene, turns, brief, channel }) {
         const behavior = workspace.behaviorContext();
         // Activity labels can contain private text from another application, including old saves.
@@ -257,7 +264,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const ranked = memories.toReversed().sort((a, b) =>
             core.lexicalOverlap(terms, core.tokenize(b.content)) - core.lexicalOverlap(terms, core.tokenize(a.content)));
         const plan = core.planConversationReply(context, { profile: pack.template.profile, decision: { ...decision, rationale: guidance },
-            capabilityNote: notes.join('\n'), memoryCapture: 'relaxed' }, { memories: ranked, history, userText: query, nowSim });
+            capabilityNote: notes.join('\n'), memoryCapture: 'relaxed', ...voiceOption() }, { memories: ranked, history, userText: query, nowSim });
         if (!plan.fits) fail(422, '当前资料超出回复预算，请缩短消息。');
         return plan;
     }
