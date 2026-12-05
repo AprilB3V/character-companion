@@ -247,11 +247,15 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         }
         if (channel === 'dsh-cl') notes.push('你在 DSH 里聊天，只知道对方同意分享过来的桌面记录。');
         const nowSim = runtime.clock.nowSim();
+        // Legacy voice keeps the traceable source tag; natural voice (Core strips 〔…〕) gets plain words instead.
+        const natural = !!voiceOption().voice;
         const memories = items.map(item => {
             const stored = workspace.memory.get(item.id);
+            const place = item.sourceWorld === 'desktop' ? '在桌面' : item.sourceWorld === SHOP ? '在当铺' : item.sourceWorld;
             return { ...(stored ?? { id: item.id, title: '约定', kind: 'episodic', trust: 'trusted', status: 'fact', createdAtSim: nowSim }),
-                content: item.text + (item.status === 'open' ? '（还没兑现）' : item.status ? '（' + item.status + '）' : '')
-                + '〔' + (item.sourceWorld === 'desktop' ? '在桌面' : item.sourceWorld === SHOP ? '在当铺' : item.sourceWorld) + '〕' };
+                content: natural
+                    ? item.text + (item.status === 'open' ? '（还没兑现）' : '') + '（' + place + '）'
+                    : item.text + (item.status ? '（约定状态 ' + item.status + '）' : '') + '〔' + item.sourceWorld + ' · ' + item.sourceRef + '〕' };
         });
         const history = turns.flatMap(turn => [{ role: 'user', content: turn.text }, { role: 'assistant', content: turn.reply }]);
         const data = [];

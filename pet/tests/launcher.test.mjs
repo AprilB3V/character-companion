@@ -77,7 +77,7 @@ test('requirement checks: hard failures block, soft ones only warn', async () =>
         assert.equal((await checkWorld({ requires: ['game-reader'] }, context)).checks[0].label, '游戏运行中');
         const old = new Date(Date.now() - 60_000);
         await utimes(context.gameStatePaths[0], old, old);
-        assert.match((await checkWorld({ requires: ['game-reader'] }, context)).checks[0].label, /游戏未运行/);
+        assert.match((await checkWorld({ requires: ['game-reader'] }, context)).checks[0].label, /游戏还没开/);
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
