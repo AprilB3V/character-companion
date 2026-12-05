@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    RADIAL, REPLAY_GRACE_MS, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
+    RADIAL, REPLAY_GRACE_MS, RING_GUTTER, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
 } from '../companion/model.mjs';
 
 const NOW = new Date(2026, 11, 5, 21, 30).getTime();
@@ -92,6 +92,8 @@ test('placeholders and surface requests', () => {
     assert.equal(replyPlaceholder('complete'), '');
     assert.deepEqual(surfaceRequest('expanded'), { mode: 'expanded', width: 740, height: 700, characterWidth: 270 });
     assert.deepEqual(surfaceRequest('anything'), { mode: 'compact', width: 640, height: 560, characterWidth: 270 });
+    assert.deepEqual(RING_GUTTER, { x: 152, y: 80 });
+    assert.deepEqual(surfaceRequest('compact', { gutter: true }), { mode: 'compact', width: 792, height: 640, characterWidth: 270, gutterX: 152, gutterY: 80 });
 });
 
 test('radial menu buttons never overlap and stay inside the window, even at the edges', () => {
@@ -126,4 +128,16 @@ test('radial menu is centred on the click point and symmetric when there is room
         const mirrored = buttons.map(item => `${-item.x},${item.y}`).sort();
         assert.deepEqual(mirrored, buttons.map(item => `${item.x},${item.y}`).sort(), `ring of ${count} is left-right symmetric`);
     }
+});
+
+test('the ring gutter is enough to centre the ring on any point of her, and screen clipping shifts it', () => {
+    // Shell compact window: scene 640x560 plus gutter; she stands in the scene's bottom-right corner.
+    const area = { width: 640 + RING_GUTTER.x, height: 560 + RING_GUTTER.y };
+    for (const point of [{ x: 640, y: 240 }, { x: 640, y: 560 }, { x: 370, y: 560 }]) {
+        assert.deepEqual(radialLayout(4, point, area).center, point);
+    }
+    // Same click with the screen edge right at her outer side: the ring moves inward just enough.
+    const clipped = radialLayout(4, { x: 640, y: 300 }, { left: 0, top: 0, right: 640, bottom: area.height });
+    assert.equal(clipped.center.x, 640 - RING_GUTTER.x);
+    assert.equal(clipped.center.y, 300);
 });

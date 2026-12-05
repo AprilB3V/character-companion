@@ -32,3 +32,25 @@ test('flipping either way keeps character strip still', () => {
         assert.deepEqual(geometry.layout({ ...bounds, x }, from, 180, bounds, area), { side: to, bounds: { ...bounds, x: nextX } });
     }
 });
+
+test('gutter: anchor names her corner, window grows outward and may hang off screen, flips keep her still', () => {
+    const gutter = { x: 152, y: 80 };
+    const size = { width: 792, height: 640 };
+    // Right side at the screen corner: her corner stays inside, the gutter hangs past the right and bottom edges.
+    const right = geometry.fromAnchor({ side: 'right', anchorX: 1800, anchorY: 1000 }, size, area, gutter);
+    assert.deepEqual(right, { x: 1160, y: 440, width: 792, height: 640 });
+    assert.deepEqual(geometry.anchor(right, 'right', gutter), { side: 'right', anchorX: 1800, anchorY: 1000 });
+    const left = geometry.fromAnchor({ side: 'left', anchorX: 0, anchorY: 1000 }, size, area, gutter);
+    assert.deepEqual(left, { x: -152, y: 440, width: 792, height: 640 });
+    assert.deepEqual(geometry.characterStrip(left, 'left', 270, gutter), { ...left, x: 0, width: 270 });
+    // Adding the gutter to a plain window keeps her where she was.
+    const plain = { x: 1100, y: 400, width: 640, height: 560 };
+    const grown = geometry.layout(plain, 'right', 270, size, area, undefined, gutter);
+    assert.deepEqual(geometry.characterStrip(grown.bounds, grown.side, 270, gutter), { ...grown.bounds, x: 1470, width: 270 });
+    assert.equal(grown.bounds.y + grown.bounds.height - gutter.y, 960);
+    // Dragged to the left half and flipped: her strip does not move.
+    const dragged = { ...right, x: 100 - (792 - 152 - 270) };
+    const flipped = geometry.layout(dragged, 'right', 270, size, area, gutter, gutter);
+    assert.equal(flipped.side, 'left');
+    assert.equal(geometry.characterStrip(flipped.bounds, 'left', 270, gutter).x, 100);
+});

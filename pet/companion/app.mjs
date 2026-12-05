@@ -2,7 +2,7 @@
 // Data comes only from the relay (/events, /history, /api/chat, /api/status); nothing here is mocked.
 import { createStage } from './stage.mjs';
 import {
-    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
+    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, groupByDay, radialLayout, replyPlaceholder, RING_GUTTER, surfaceRequest,
 } from './model.mjs';
 
 const $ = id => document.getElementById(id);
@@ -48,8 +48,11 @@ if (shell) {
         if (request === 'expand') setSurface('expanded');
         if (request === 'collapse') setSurface('compact');
     });
+    // The shell window carries a transparent gutter beside and below her so the ring can open around the cursor.
+    document.body.style.setProperty('--gutter-x', RING_GUTTER.x + 'px');
+    document.body.style.setProperty('--gutter-y', RING_GUTTER.y + 'px');
     shell.send('state');
-    shell.send('surface', surfaceRequest('compact'));
+    shell.send('surface', surfaceRequest('compact', { gutter: true }));
 }
 
 // Per-pixel click-through: tell the shell whether the pointer is over her or over any UI.
@@ -70,7 +73,7 @@ function setSurface(mode, { fromShell = false, focus = true } = {}) {
     document.body.classList.toggle('expanded', expanded);
     $('journal').classList.toggle('closed', !expanded);
     $('journal').setAttribute('aria-hidden', String(!expanded));
-    if (!fromShell) shell?.send('surface', surfaceRequest(surface));
+    if (!fromShell) shell?.send('surface', surfaceRequest(surface, { gutter: true }));
     if (expanded) {
         openComposer(false);
         stage?.react('smug', 700);
@@ -386,6 +389,18 @@ canvas.addEventListener('dblclick', event => {
     clearTimeout(clickTimer);
     setSurface(surface === 'expanded' ? 'compact' : 'expanded');
 });
+// Where the ring may be drawn: the window, clipped to the visible screen when running in the shell, so it only
+// shifts away from the cursor at a real screen edge.
+function ringArea() {
+    const area = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    if (!shell || !Number.isFinite(screen.availLeft)) return area;
+    return {
+        left: Math.max(area.left, screen.availLeft - screenX),
+        top: Math.max(area.top, screen.availTop - screenY),
+        right: Math.min(area.right, screen.availLeft + screen.availWidth - screenX),
+        bottom: Math.min(area.bottom, screen.availTop + screen.availHeight - screenY),
+    };
+}
 canvas.addEventListener('contextmenu', event => {
     event.preventDefault();
     const items = [
@@ -394,7 +409,7 @@ canvas.addEventListener('contextmenu', event => {
         ...(shell ? [['更多…', () => shell.send('menu')], ['藏起来', () => shell.send('hide')]] : []),
     ];
     const radial = $('radial');
-    const { center, buttons } = radialLayout(items.length, { x: event.clientX, y: event.clientY }, { width: innerWidth, height: innerHeight });
+    const { center, buttons } = radialLayout(items.length, { x: event.clientX, y: event.clientY }, ringArea());
     radial.style.left = center.x + 'px';
     radial.style.top = center.y + 'px';
     // Dot marks where the user clicked (differs from the centre only when the ring was shifted off an edge).

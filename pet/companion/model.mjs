@@ -132,7 +132,9 @@ export const EMOTION_LABELS = Object.freeze({
 
 /**
  * Window size the page asks the shell for. Compact leaves room for bubbles above and the composer beside her;
- * expanded fits the journal next to her (she overlaps the book edge by `overlap`).
+ * expanded fits the journal next to her (she overlaps the book edge by `overlap`). Sizes are for the scene; in the
+ * shell the window adds a transparent gutter on her outer side and below her so the right-click ring can open
+ * around the cursor anywhere on her (see RADIAL).
  */
 export const LAYOUT = Object.freeze({
     character: { width: 270, height: 320 },
@@ -141,18 +143,30 @@ export const LAYOUT = Object.freeze({
     expanded: { width: 740, height: 700 },
 });
 
-export function surfaceRequest(mode) {
-    mode = mode === 'expanded' ? 'expanded' : 'compact';
-    const size = LAYOUT[mode];
-    return { mode, width: size.width, height: size.height, characterWidth: LAYOUT.character.width };
-}
-
 // Right-click ring: buttons sit on an ellipse centred on the click point, first one at the top, then clockwise,
 // so the cursor stays in the middle of a symmetric ring. Radii keep neighbours one button apart; near a window edge
 // the whole ring shifts just enough to stay inside, keeping its shape.
 export const RADIAL = Object.freeze({ buttonWidth: 84, buttonHeight: 32, radiusX: 104, radiusY: 58, margin: 6 });
 
-export function radialLayout(count, point, viewport) {
+// Room the ring needs on each side of the cursor; the shell window keeps this much gutter around her.
+export const RING_GUTTER = Object.freeze({
+    x: RADIAL.radiusX + RADIAL.buttonWidth / 2 + RADIAL.margin,
+    y: RADIAL.radiusY + RADIAL.buttonHeight / 2 + RADIAL.margin,
+});
+
+export function surfaceRequest(mode, { gutter = false } = {}) {
+    mode = mode === 'expanded' ? 'expanded' : 'compact';
+    const size = LAYOUT[mode];
+    const extra = gutter ? RING_GUTTER : { x: 0, y: 0 };
+    const request = { mode, width: size.width + extra.x, height: size.height + extra.y, characterWidth: LAYOUT.character.width };
+    return gutter ? { ...request, gutterX: extra.x, gutterY: extra.y } : request;
+}
+
+/**
+ * Place the ring around `point`. `area` is where it may be drawn, in client pixels: either {width, height} (the
+ * window) or {left, top, right, bottom} (the window clipped to the visible screen).
+ */
+export function radialLayout(count, point, area) {
     const { buttonWidth, buttonHeight, radiusX, radiusY, margin } = RADIAL;
     const offsets = Array.from({ length: count }, (_, index) => {
         if (count === 1) return { x: 0, y: -radiusY };
@@ -165,10 +179,11 @@ export function radialLayout(count, point, viewport) {
     const maxX = Math.max(...offsets.map(item => item.x)) + halfW;
     const minY = Math.min(...offsets.map(item => item.y)) - halfH;
     const maxY = Math.max(...offsets.map(item => item.y)) + halfH;
+    const { left = 0, top = 0, right = area.width, bottom = area.height } = area;
     const clamp = (value, low, high) => low > high ? (low + high) / 2 : Math.min(high, Math.max(low, value));
     const center = {
-        x: clamp(point.x, margin - minX, viewport.width - margin - maxX),
-        y: clamp(point.y, margin - minY, viewport.height - margin - maxY),
+        x: clamp(point.x, left + margin - minX, right - margin - maxX),
+        y: clamp(point.y, top + margin - minY, bottom - margin - maxY),
     };
     return { center, buttons: offsets.map(offset => ({ x: Math.round(offset.x), y: Math.round(offset.y) })) };
 }

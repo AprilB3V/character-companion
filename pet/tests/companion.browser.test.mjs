@@ -61,7 +61,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
     const relay = await startFakeRelay();
     const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
     try {
-        const page = await browser.newPage({ viewport: { width: 640, height: 560 } });
+        const page = await browser.newPage({ viewport: { width: 792, height: 640 } });
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(FAKE_SHELL);
@@ -69,7 +69,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
         await page.waitForFunction(() => document.getElementById('loading').hidden, null, { timeout: 30000 });
         await page.waitForFunction(() => window.__companion);
         const opening = await page.evaluate(() => window.__shellLog);
-        assert.deepEqual(opening.find(([command]) => command === 'surface'), ['surface', { mode: 'compact', width: 640, height: 560, characterWidth: 270 }]);
+        assert.deepEqual(opening.find(([command]) => command === 'surface'), ['surface', { mode: 'compact', width: 792, height: 640, characterWidth: 270, gutterX: 152, gutterY: 80 }]);
         assert.ok(opening.some(([command]) => command === 'state'));
 
         // A replayed (old) turn stays out of the bubbles; a live turn streams in with an echo of what was said.
@@ -97,8 +97,10 @@ test('companion page: bubbles from live events, journal from history, shell cont
 
         // Right-click ring: with the shell present all four buttons show, none overlap, all inside the window.
         const stageBox = await page.locator('#stage').boundingBox();
-        // Click where the whole ring fits so it must be centred on the cursor.
-        const click = { x: Math.round(Math.max(stageBox.x + 20, 170)), y: Math.round(stageBox.y + stageBox.height * 0.45) };
+        // She stands in the scene's outer corner, but the shell gutter leaves room: even a click near her outer edge
+        // must open the ring centred on the cursor.
+        assert.equal(Math.round(792 - (stageBox.x + stageBox.width)), 152, 'gutter beside her');
+        const click = { x: Math.round(stageBox.x + stageBox.width - 12), y: Math.round(stageBox.y + stageBox.height * 0.45) };
         await page.mouse.click(click.x, click.y, { button: 'right' });
         // Measure after the pop-in animation (it starts at 60% scale and would hide overlaps).
         await page.waitForFunction(() => [...document.querySelectorAll('#radial button')].every(button => button.getAnimations().every(animation => animation.playState === 'finished')));
@@ -110,7 +112,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
         const ringBox = { left: Math.min(...ring.map(item => item.left)), right: Math.max(...ring.map(item => item.right)), top: Math.min(...ring.map(item => item.top)), bottom: Math.max(...ring.map(item => item.bottom)) };
         assert.ok(Math.abs((ringBox.left + ringBox.right) / 2 - click.x) <= 1.5 && Math.abs((ringBox.top + ringBox.bottom) / 2 - click.y) <= 1.5, `ring centred on the cursor: ${JSON.stringify({ ringBox, click })}`);
         for (const [index, a] of ring.entries()) {
-            assert.ok(a.left >= 0 && a.top >= 0 && a.right <= 640 && a.bottom <= 560, `${a.label} stays inside the window`);
+            assert.ok(a.left >= 0 && a.top >= 0 && a.right <= 792 && a.bottom <= 640, `${a.label} stays inside the window`);
             for (const b of ring.slice(index + 1)) {
                 assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${a.label} and ${b.label} overlap`);
             }
@@ -125,7 +127,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
         ];
         await page.locator('.bubble.latest .more').click();
         await page.waitForFunction(() => document.querySelectorAll('#pages .entry').length >= 3);
-        assert.deepEqual(await page.evaluate(() => window.__shellLog.filter(([command]) => command === 'surface').at(-1)), ['surface', { mode: 'expanded', width: 740, height: 700, characterWidth: 270 }]);
+        assert.deepEqual(await page.evaluate(() => window.__shellLog.filter(([command]) => command === 'surface').at(-1)), ['surface', { mode: 'expanded', width: 892, height: 780, characterWidth: 270, gutterX: 152, gutterY: 80 }]);
         const days = await page.locator('#pages .day').allTextContents();
         assert.equal(days.length, 2);
         assert.match(days[1], /今天/);

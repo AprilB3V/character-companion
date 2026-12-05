@@ -42,6 +42,8 @@ let quitting = false;
 let surface = 'compact';
 let side = 'right';
 let characterWidth = BUDDY_SIZE.width;
+// Transparent margin the page asks for beside and below her (room for the right-click ring).
+let gutter = { x: 0, y: 0 };
 let hit = false;
 let ignoringMouse = null;
 
@@ -62,7 +64,7 @@ function rememberBounds() {
     if (!win || win.isDestroyed() || win.isMinimized()) return;
     const bounds = win.getBounds();
     if (COMPANION) {
-        state.companion = geometry.anchor(bounds, side);
+        state.companion = geometry.anchor(bounds, side, gutter);
         saveStateSoon();
         return;
     }
@@ -103,14 +105,15 @@ function companionBounds(size, saved) {
     const valid = ['left', 'right'].includes(saved?.side) && Number.isFinite(saved.anchorX) && Number.isFinite(saved.anchorY);
     const area = (valid ? screen.getDisplayNearestPoint({ x: saved.anchorX - (saved.side === 'right' ? 1 : 0), y: saved.anchorY - 1 }) : screen.getPrimaryDisplay()).workArea;
     side = valid ? saved.side : 'right';
-    return geometry.fromAnchor(valid ? saved : { side, anchorX: area.x + area.width - 24, anchorY: area.y + area.height - 24 }, size, area);
+    return geometry.fromAnchor(valid ? saved : { side, anchorX: area.x + area.width - 24, anchorY: area.y + area.height - 24 }, size, area, gutter);
 }
 
-function layoutCompanion(size) {
+function layoutCompanion(size, nextGutter = gutter) {
     const bounds = win.getBounds();
-    const area = screen.getDisplayMatching(geometry.characterStrip(bounds, side, characterWidth)).workArea;
-    const next = geometry.layout(bounds, side, characterWidth, size, area);
+    const area = screen.getDisplayMatching(geometry.characterStrip(bounds, side, characterWidth, gutter)).workArea;
+    const next = geometry.layout(bounds, side, characterWidth, size, area, gutter, nextGutter);
     side = next.side;
+    gutter = nextGutter;
     win.setBounds(next.bounds);
     rememberBounds();
     pushState();
@@ -349,7 +352,7 @@ ipcMain.on('shell:command', (event, command, value) => {
             if (pointerTask) stopPointerTask();
             surface = value.mode;
             characterWidth = value.characterWidth;
-            layoutCompanion(value);
+            layoutCompanion(value, geometry.normalGutter({ x: value.gutterX, y: value.gutterY }));
             break;
         case 'hit':
             if (COMPANION && !state.clickThrough && typeof value === 'boolean') { hit = value; applyHit(); }
