@@ -126,6 +126,8 @@ export async function startDesktopKernel(modelStatus) {
         dbPath, template: pack.template, worldId: subject.worldId, provider,
         ...(!demo && desktopSavePreparation(core, dbPath, pack.template, binding, guard)),
         ...(seed && { referenceData: () => '【本次人生的初始人格倾向】' + seedDescription(seed) + '。这是出发时的偏好，当下的选择还要结合已经发生的经历。' }),
+        // Learn the owner's length, line rhythm and punctuation like the OneBot entry; JINGJING_CONVERSATION_STYLE=false turns it off.
+        conversationStyle: process.env.JINGJING_CONVERSATION_STYLE?.trim().toLowerCase() !== 'false',
         conversation: { memoryCapture: 'relaxed', memoryLimit: 8, memoryBudgetChars: 1800, maxTokens: 0 },
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
         modelSettingsPath: demo ? null : join(dataDir, 'model-settings.json'), thinkProvider: null,
