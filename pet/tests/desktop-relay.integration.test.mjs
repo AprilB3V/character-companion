@@ -55,6 +55,8 @@ test('desktop overlays bind private history and chat to the current pack and ver
     const gateway = createServer(async (req, res) => {
         let raw = '';
         for await (const chunk of req) raw += chunk;
+        // Reachability probes reach the base URL as bodiless GETs; only chat completions carry a body.
+        if (req.method !== 'POST' || !raw) { res.writeHead(404); return res.end(); }
         calls.push(JSON.parse(raw));
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
@@ -105,6 +107,15 @@ test('desktop overlays bind private history and chat to the current pack and ver
             assert.match(page, /textarea[^>]+id="message"/);
             const key = page.match(/<body data-binding="([^"]+)"/)?.[1];
             assert.ok(key);
+            // The desktop window loads the shared companion page, told the same binding; no Jingjing sprites for other packs.
+            const companion = await (await fetch(base + '/companion')).text();
+            assert.doesNotMatch(companion, /鲸鲸|Probably Stolen|开启麦克风/);
+            assert.equal(companion.match(/<body\b[^>]*\bdata-binding="([^"]+)"/)?.[1], key);
+            assert.match(companion, /<body\b[^>]*\bdata-desk="1"[^>]*\bdata-figure="card"[^>]*\bdata-portrait="0"/);
+            assert.equal((await fetch(base + '/companion/app.mjs')).status, 200);
+            for (const path of ['/assets/jingjing/index.json', '/presentation-painter.mjs', '/presentation']) {
+                assert.equal((await fetch(base + path)).status, 404, path);
+            }
             return key;
         }
         async function chat(key, text) {
@@ -128,15 +139,21 @@ test('desktop overlays bind private history and chat to the current pack and ver
         if (process.platform === 'win32' || process.env.JINGJING_CHROMIUM) {
             const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
             try {
-                const page = await browser.newPage({ viewport: { width: 340, height: 320 } });
-                await page.goto(base + '/overlay');
-                assert.equal(await page.getByRole('heading').textContent(), '小青 <花房>');
-                await page.waitForFunction(() => !document.getElementById('send').disabled);
+                const page = await browser.newPage({ viewport: { width: 740, height: 700 } });
+                const errors = [];
+                page.on('pageerror', error => errors.push(error.message));
+                await page.goto(base + '/companion');
+                assert.equal(await page.title(), '小青 <花房> · 桌面闲聊');
+                assert.equal(await page.locator('#cardName').textContent(), '小青 <花房>');
+                assert.equal(await page.locator('#cardInitial').textContent(), '小');
+                await page.locator('#card').dblclick();
+                await page.waitForFunction(() => !document.getElementById('journalSend').disabled);
                 const input = page.getByRole('textbox', { name: '消息' });
                 await input.fill(MESSAGE);
                 await input.press('Enter');
-                await page.getByText('记下了。', { exact: false }).waitFor();
+                await page.locator('#pages > .entry.hers', { hasText: '记下了。' }).waitFor({ timeout: 20000 });
                 assert.equal(await input.inputValue(), '');
+                assert.deepEqual(errors, []);
             } finally { await browser.close(); }
         } else {
             assert.equal((await chat(a, MESSAGE)).status, 200);

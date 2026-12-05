@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { findBrowser } from '../render-overlay.mjs';
+import { companionPage } from '../desktop-relay.mjs';
+
+const PET = new URL('../', import.meta.url);
+const KEY = 'alpha/template_alpha/1/hash/save-a/desktop';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+
+// Stand-in for desktop-relay.mjs: the real page (with the real body attributes), the binding check,
+// blocking /api/chat, /history and the named-life routes.
+async function startDeskRelay({ name = '小青 <花房>', entry = '', portrait = true, namedLife = false } = {}) {
+    const state = { chats: [], history: [], lifeCalls: [], switched: false, replyDelay: 400, nextId: 1, items: [], game: null };
+    const html = companionPage(await readFile(new URL('companion.html', PET), 'utf8'), {
+        name, bindingKey: KEY, entry, entryName: entry === 'probably-stolen' ? '深空当铺' : '桌面闲聊', figure: 'card', portrait,
+    });
+    const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); };
+    const server = createServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        const path = url.pathname;
+        if (req.method === 'GET' && path === '/companion') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(html); }
+        if (/^\/companion\/(app|model|stage)\.mjs$/.test(path)) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end(await readFile(new URL(path.slice(1), PET))); }
+        if (path === '/portrait' && portrait) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
+        const supplied = req.headers['x-companion-binding'];
+        if (state.switched ? supplied !== undefined : (supplied !== undefined && supplied !== KEY)) return json(res, 409, { error: '当前角色已切换，请重新打开浮窗。' });
+        if (path === '/api/status') return json(res, 200, { binding: {}, cl: { connected: true, memories: state.items.length, namedLife }, model: { mode: 'model', ready: true } });
+        if (path === '/history') {
+            const q = url.searchParams.get('q') ?? '';
+            return json(res, 200, { conversations: state.history.filter(row => !q || row.userText.includes(q) || row.assistantText.includes(q)).slice().reverse() });
+        }
+        let body = {};
+        if (req.method === 'POST') { let raw = ''; for await (const chunk of req) raw += chunk; body = JSON.parse(raw); }
+        if (path === '/api/chat' && req.method === 'POST') {
+            state.chats.push({ body, binding: supplied });
+            await new Promise(done => setTimeout(done, state.replyDelay));
+            const reply = `${name}记下了：${body.text}`;
+            state.history.push({ id: String(state.nextId++), userText: body.text, assistantText: reply, status: 'complete', createdAt: Date.now() });
+            const sharedItem = body.shareAs ? { id: 'item-' + state.nextId, kind: body.shareAs } : undefined;
+            if (sharedItem) state.items.push({ id: sharedItem.id, kind: body.shareAs, sourceWorld: entry, shared: true, text: body.text });
+            return json(res, 200, { reply, ...(sharedItem && { sharedItem }) });
+        }
+        if (path.startsWith('/api/life')) {
+            if (!namedLife) return json(res, 404, { error: '没有此接口。' });
+            state.lifeCalls.push({ path, body });
+            if (path === '/api/life' && req.method === 'GET') return json(res, 200, { items: state.items, ...(state.game && { game: state.game }) });
+            if (path === '/api/life/bind') { state.game = { ...state.game, bound: true, ready: true, canBind: true }; return json(res, 200, { game: state.game }); }
+            if (path === '/api/life/receipt') {
+                const event = state.game.events.find(row => row.eventId === body.eventId);
+                state.items.push({ id: 'receipt-1', kind: 'receipt', sourceWorld: entry, shared: false, text: '成交：' + event.summary });
+                return json(res, 200, { item: { id: 'receipt-1' } });
+            }
+        }
+        return json(res, 404, { error: '没有此接口。' });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    return { url: `http://127.0.0.1:${server.address().port}`, state, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+const FAKE_SHELL = () => {
+    window.__shellLog = [];
+    window.jingjingShell = { send: (command, value) => window.__shellLog.push([command, value]), onState() {}, onRequest() {} };
+};
+
+async function open(browser, relay) {
+    // Expanded shell window: the scene (740x700) plus the ring gutter beside and below her.
+    const page = await browser.newPage({ viewport: { width: 892, height: 780 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(FAKE_SHELL);
+    await page.goto(relay.url + '/companion?shell=1');
+    await page.waitForFunction(() => window.__companion && !document.getElementById('card').hidden);
+    await page.waitForFunction(() => !document.querySelector('#journalForm .send').disabled);
+    return { page, errors };
+}
+
+test('custom character companion: portrait card, blocking turns, journal, search and a switched binding', { timeout: 90000 }, async () => {
+    const relay = await startDeskRelay();
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    try {
+        const { page, errors } = await open(browser, relay);
+        // The relay told the page who it is: no Jingjing text or sprites, the pack's name and portrait on a card.
+        assert.equal(await page.title(), '小青 <花房> · 桌面闲聊');
+        assert.equal(await page.locator('body').getAttribute('data-binding'), KEY);
+        assert.equal(await page.locator('#cardName').textContent(), '小青 <花房>');
+        assert.equal(await page.locator('#cardImg').getAttribute('src'), '/portrait');
+        await page.waitForFunction(() => document.getElementById('cardImg').naturalWidth > 0);
+        assert.equal(await page.locator('#stage').isHidden(), true);
+        assert.equal(await page.locator('#tabs').isHidden(), true);
+        assert.equal(await page.locator('#shareToggle').isHidden(), true);
+        assert.doesNotMatch(await page.locator('body').innerText(), /鲸鲸/);
+
+        // Pointer over the card counts as a hit for per-pixel click-through; empty corners do not.
+        const box = await page.locator('#card').boundingBox();
+        await page.mouse.move(5, 5);
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        assert.deepEqual((await page.evaluate(() => window.__shellLog)).filter(([command]) => command === 'hit').map(([, value]) => value).slice(-2), [false, true]);
+
+        // Click the card, type, send: the echo and the thinking dots show at once, the reply is typed out after the POST.
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.locator('#composer:not(.closed) #input').waitFor();
+        await page.locator('#input').fill('今天花房的风有点大');
+        await page.locator('#input').press('Enter');
+        await page.locator('.bubble .echo', { hasText: '今天花房的风有点大' }).waitFor();
+        await page.locator('.bubble .dots').waitFor();
+        assert.equal(await page.locator('#input').inputValue(), '');
+        await page.locator('.bubble.latest .more').waitFor({ timeout: 20000 });
+        assert.match(await page.locator('.bubble.latest').innerText(), /小青 <花房>记下了：今天花房的风有点大/);
+        assert.deepEqual(relay.state.chats.map(row => [row.binding, row.body]), [[KEY, { text: '今天花房的风有点大' }]]);
+
+        // The journal reads the bound /history; search filters it.
+        await page.locator('.bubble.latest .more').click();
+        await page.locator('#pages .entry.mine', { hasText: '今天花房的风有点大' }).waitFor();
+        assert.match(await page.locator('#pages .hers').first().innerText(), /小青 <花房>/);
+        await page.locator('#journalInput').fill('第二句');
+        await page.locator('#journalInput').press('Enter');
+        await page.locator('#pages .entry.mine', { hasText: '第二句' }).waitFor({ timeout: 20000 });
+        await page.locator('#searchBtn').click();
+        await page.locator('#search').fill('第二');
+        await page.waitForFunction(() => document.querySelectorAll('#pages .entry.mine').length === 1);
+        assert.match(await page.locator('#pages').innerText(), /第二句/);
+
+        // Another character took the port: the page stops sending and says so.
+        relay.state.switched = true;
+        await page.locator('#journalInput').fill('不应送出');
+        await page.locator('#journalInput').press('Enter');
+        await page.locator('#jnotice', { hasText: '当前角色已切换' }).waitFor();
+        assert.equal(await page.locator('#journalForm .send').isDisabled(), true);
+        assert.equal(await page.locator('#journalInput').inputValue(), '不应送出');
+        assert.equal(relay.state.chats.length, 2);
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+        relay.close();
+    }
+});
+
+test('custom character without a portrait stands as an initial card', { timeout: 60000 }, async () => {
+    const relay = await startDeskRelay({ name: '小洛', portrait: false });
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    try {
+        const { page, errors } = await open(browser, relay);
+        assert.equal(await page.locator('#cardImg').isHidden(), true);
+        assert.equal(await page.locator('#cardInitial').textContent(), '小');
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+        relay.close();
+    }
+});
+
+test('named life: records tab, carried-over chips, marker registration and search', { timeout: 60000 }, async () => {
+    const relay = await startDeskRelay({ entry: 'desktop', namedLife: true });
+    relay.state.items.push(
+        { id: 'p1', kind: 'promise', sourceWorld: 'probably-stolen', shared: true, text: '周五把台灯送回柜台' },
+        { id: 'm1', kind: 'memory', sourceWorld: 'desktop', shared: false, text: '桌面上聊过的花房' },
+    );
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    try {
+        const { page, errors } = await open(browser, relay);
+        await page.locator('#shareToggle').waitFor();
+        assert.equal(await page.locator('#shareToggle').getAttribute('aria-label'), '把这条消息登记为可跨入口读取的标记');
+        // Registering from the compact composer: the bubble says so, the request carries shareAs, the toggle resets.
+        await page.evaluate(() => document.getElementById('openJournal').closest('form').classList.remove('closed'));
+        await page.locator('#shareToggle').click();
+        await page.locator('#input').fill('蓝色回形针是记号');
+        await page.locator('#input').press('Enter');
+        await page.locator('.bubble .echo.marked').waitFor();
+        await page.locator('.bubble.latest .more').waitFor({ timeout: 20000 });
+        assert.deepEqual(relay.state.chats.at(-1).body, { text: '蓝色回形针是记号', shareAs: 'marker' });
+        assert.equal(await page.locator('#shareToggle').getAttribute('aria-pressed'), 'false');
+
+        await page.evaluate(() => window.__companion.setSurface('expanded'));
+        await page.locator('#tabs').waitFor();
+        await page.locator('#tabLife').click();
+        await page.locator('#lifeItems li', { hasText: '周五把台灯送回柜台' }).waitFor();
+        const promise = page.locator('#lifeItems li', { hasText: '周五把台灯送回柜台' });
+        assert.equal(await promise.locator('.chip.promise').textContent(), '约定');
+        assert.equal(await promise.locator('.chip.origin').textContent(), '从当铺带回');
+        assert.equal(await page.locator('#lifeItems li', { hasText: '蓝色回形针是记号' }).locator('.chip.marker').textContent(), '标记');
+        assert.equal(await page.locator('#lifeItems li', { hasText: '花房' }).locator('.chip.origin').count(), 0);
+        assert.equal(await page.locator('#gameControls').isHidden(), true);
+        await page.locator('#searchBtn').click();
+        await page.locator('#search').fill('台灯');
+        await page.waitForFunction(() => document.querySelectorAll('#lifeItems li').length === 1);
+        await page.locator('#search').fill('没有的词');
+        await page.locator('#lifeItems li.empty').waitFor();
+        await page.locator('#tabDiary').click();
+        // The same search box now queries the diary.
+        await page.locator('#pages .empty', { hasText: '没有找到这句话' }).waitFor();
+        assert.equal(await page.locator('#lifePage').isHidden(), true);
+        // The journal checkbox and the compact toggle are one setting.
+        await page.locator('#shareNext').check();
+        assert.equal(await page.locator('#shareToggle').getAttribute('aria-pressed'), 'true');
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+        relay.close();
+    }
+});
+
+test('shop life: bind the running game and carry a confirmed receipt to the desktop', { timeout: 60000 }, async () => {
+    const relay = await startDeskRelay({ name: '鲸鲸', entry: 'probably-stolen', namedLife: true });
+    relay.state.game = { runId: 'run-7', saveSlot: 2, cash: 140, ready: true, bound: false, canBind: true, events: [] };
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    try {
+        const { page, errors } = await open(browser, relay);
+        assert.equal(await page.locator('#shareLabel').textContent(), '把这条消息登记为约定，允许桌面读回');
+        await page.evaluate(() => { window.__companion.setSurface('expanded'); });
+        await page.locator('#tabLife').click();
+        await page.locator('#gameScene', { hasText: '可关联游戏槽 2' }).waitFor();
+        await page.locator('#bindRun').click();
+        await page.locator('#gameScene', { hasText: '游戏槽 2 · 当前余额 140' }).waitFor();
+        assert.equal(await page.locator('#bindRun').isHidden(), true);
+        assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/bind').body, { runId: 'run-7' });
+        // A trade confirmed in the game shows up on the next poll.
+        relay.state.game.events = [{ eventId: 'ps-event:run-7:1', summary: '台灯 · 120' }];
+        await page.locator('#receipts option').waitFor({ state: 'attached', timeout: 25000 });
+        assert.equal(await page.locator('#carryReceipt').textContent(), '将所选成交带到桌面');
+        await page.locator('#carryReceipt').click();
+        await page.locator('#lifeItems li', { hasText: '成交：台灯 · 120' }).locator('.chip.receipt').waitFor();
+        assert.deepEqual(relay.state.lifeCalls.find(row => row.path === '/api/life/receipt').body, { eventId: 'ps-event:run-7:1' });
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+        relay.close();
+    }
+});

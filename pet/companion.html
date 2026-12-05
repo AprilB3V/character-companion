@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>鲸鲸</title>
+    <title>桌面伙伴</title>
     <style>
         /* CL paper-lab tokens (CL/design/tokens.css). The window itself is transparent: only she and her UI are drawn. */
         :root { --ink:#2b2d42; --ink-soft:#5c5f78; --tag:#9a917c; --paper:#fbf4e4; --dot:#e3d6b8; --card:#fffef8; --rule:#e3d5b8;
@@ -104,6 +104,43 @@
         .jfoot .send:disabled { opacity:.5; cursor:wait; }
         #jnotice { margin:0 12px 0 28px; }
 
+        /* ---- portrait card: custom characters without layered sprites ---- */
+        #card { position:absolute; left:50%; bottom:20px; width:156px; margin:0; padding:9px 9px 6px; transform:translateX(-50%) rotate(-2deg); background:var(--card); border:2.5px solid var(--ink); border-radius:10px; box-shadow:4px 4px 0 var(--ink); cursor:grab; touch-action:none; }
+        #card::before { content:""; position:absolute; top:-11px; left:50%; width:60px; height:18px; transform:translateX(-50%) rotate(3deg); background:var(--tape); opacity:.88; border:1.5px solid rgba(43,45,66,.25); }
+        #card .frame { position:relative; display:grid; place-items:center; width:100%; aspect-ratio:3/4; overflow:hidden; border:2px solid var(--ink); border-radius:6px; background:var(--glass) radial-gradient(var(--dot) 1.5px, transparent 1.5px) 0 0 / 14px 14px; }
+        #card img { width:100%; height:100%; display:block; object-fit:cover; object-position:50% 22%; pointer-events:none; -webkit-user-drag:none; }
+        #cardInitial { font:700 58px var(--hand); color:var(--ink); }
+        #card figcaption { margin-top:4px; display:flex; justify-content:center; align-items:center; gap:6px; font-weight:700; font-size:14px; white-space:nowrap; }
+        #card figcaption b { overflow:hidden; text-overflow:ellipsis; }
+        #card .offline { font-size:10.5px; font-weight:400; color:var(--ink-soft); padding:0 5px; border:1px dashed var(--tag); border-radius:4px; }
+        .card-dots { position:absolute; right:6px; top:6px; padding:0 7px; font-weight:800; letter-spacing:2px; color:var(--thought); background:var(--card); border:2px solid var(--ink); border-radius:999px; opacity:0; transition:opacity .2s; }
+        #card[data-state="thinking"] .card-dots, #card[data-state="listening"] .card-dots { opacity:1; }
+        #card.talking { animation:bob .32s ease-in-out infinite alternate; }
+        #card.hop { animation:hop .5s; }
+        @keyframes bob { to { transform:translateX(-50%) rotate(-2deg) translateY(-4px); } }
+        @keyframes hop { 40% { transform:translateX(-50%) rotate(1deg) translateY(-10px); } }
+        body.figure-card .name-tag { display:none; }
+        .echo.marked::before { content:"↩ 你（已登记）："; }
+
+        /* ---- book-edge tabs and the named-life drawer ---- */
+        .tabs { position:absolute; top:-29px; right:30px; display:flex; gap:4px; }
+        .tabs button { padding:2px 12px 7px; font-size:12px; font-weight:700; border:2.5px solid var(--ink); border-bottom:0; border-radius:8px 8px 0 0; background:var(--paper); }
+        .tabs button[aria-selected="true"] { background:var(--tape); }
+        .life-note { margin:12px 0 6px; font:13px/1.6 var(--hand); color:var(--ink-soft); }
+        .game { display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin:8px 0; padding:8px 10px; font-size:13px; background:var(--card); border:2px dashed var(--ink); border-radius:8px; }
+        .game select { max-width:100%; font:inherit; }
+        #lifeItems { list-style:none; margin:8px 0; padding:0; }
+        #lifeItems li { margin:8px 0; padding:6px 10px; font-size:13.5px; white-space:pre-wrap; overflow-wrap:anywhere; background:#fff; border:1.5px solid var(--rule); border-radius:4px; box-shadow:1px 2px 0 rgba(43,45,66,.12); }
+        #lifeItems li.empty { background:none; border:0; box-shadow:none; font:14px/1.8 var(--hand); color:var(--ink-soft); text-align:center; }
+        .chip { display:inline-block; margin-right:6px; padding:0 6px; font-size:11px; font-weight:700; border:1.5px solid var(--ink); border-radius:4px; background:var(--card); vertical-align:1px; }
+        .chip.promise { background:var(--tape); }
+        .chip.marker { background:var(--sky); }
+        .chip.receipt { background:#ffd9b8; }
+        .chip.origin { background:var(--glass); border-style:dashed; }
+        .share { display:flex; align-items:center; gap:6px; margin:0; padding:6px 12px 0 28px; font-size:12.5px; color:var(--ink-soft); background:var(--card); border-top:2.5px solid var(--ink); }
+        .share + .jfoot { border-top:0; }
+        #shareToggle[aria-pressed="true"] { background:var(--tape); }
+
         #radial { position:fixed; width:0; height:0; z-index:60; }
         #radial button { position:absolute; width:84px; height:32px; margin:-16px 0 0 -42px; font-size:13px; font-weight:600; border:2px solid var(--ink); border-radius:999px; background:var(--card); box-shadow:2px 2px 0 var(--ink); animation:fan .18s ease-out; }
         #radial::before { content:''; position:absolute; width:8px; height:8px; margin:-4px 0 0 -4px; border-radius:50%; background:var(--ink); opacity:.5; left:var(--cursor-x, 0); top:var(--cursor-y, 0); }
@@ -114,17 +151,32 @@
 <body>
     <div id="scene">
     <section id="journal" class="closed" aria-label="交换日记" aria-hidden="true">
+        <nav class="tabs" id="tabs" role="tablist" aria-label="日记分册" hidden>
+            <button type="button" role="tab" id="tabDiary" aria-selected="true">日记</button>
+            <button type="button" role="tab" id="tabLife" aria-selected="false">人生记录</button>
+        </nav>
         <header class="jhead">
-            <h1><span id="journalTitle">和鲸鲸的交换日记</span><small id="journalSub">写给她的话都会留在这里</small></h1>
+            <h1><span id="journalTitle">交换日记</span><small id="journalSub"></small></h1>
             <button class="ink-btn" id="searchBtn" type="button" aria-pressed="false" title="搜索日记">搜索</button>
             <button class="ink-btn" id="collapseBtn" type="button" title="Esc 或单击她也可以合上">合上</button>
         </header>
         <input id="search" type="search" placeholder="搜你或她写过的话" aria-label="搜索日记" hidden>
         <div class="pages" id="pages" aria-live="polite"></div>
+        <div class="pages" id="lifePage" role="region" aria-label="人生记录" hidden>
+            <p class="life-note" id="lifeNote"></p>
+            <div class="game" id="gameControls" hidden>
+                <span id="gameScene"></span>
+                <button class="ink-btn" type="button" id="bindRun" hidden>关联当前游戏到这段人生</button>
+                <label id="receiptChoice" hidden>已确认的成交 <select id="receipts"></select></label>
+                <button class="ink-btn" type="button" id="carryReceipt" hidden>将所选成交带到桌面</button>
+            </div>
+            <ul id="lifeItems" aria-label="本入口可见的记录"></ul>
+        </div>
         <p class="notice" id="jnotice" role="alert" hidden></p>
+        <label class="share" id="shareOption" hidden><input id="shareNext" type="checkbox"> <span id="shareLabel"></span></label>
         <form class="jfoot" id="journalForm" autocomplete="off">
-            <textarea id="journalInput" rows="1" maxlength="4000" placeholder="写给她…（Enter 交给她）" aria-label="写给她的话"></textarea>
-            <button class="send" type="submit">交给她</button>
+            <textarea id="journalInput" rows="1" maxlength="4000" aria-label="消息"></textarea>
+            <button class="send" id="journalSend" type="submit">交给她</button>
         </form>
     </section>
 
@@ -135,14 +187,16 @@
         <form id="composer" class="closed" autocomplete="off">
             <p class="notice" id="notice" role="alert" hidden></p>
             <div class="pill">
-                <input id="input" maxlength="4000" placeholder="跟她说…" aria-label="跟她说的话">
+                <input id="input" maxlength="4000" aria-label="跟角色说的话">
+                <button class="round" type="button" id="shareToggle" aria-pressed="false" hidden>🔖</button>
                 <button class="round" type="button" id="openJournal" title="摊开日记" aria-label="摊开日记">📖</button>
                 <button class="round send" type="submit" aria-label="发送">➤</button>
             </div>
         </form>
         <div id="loading" aria-hidden="true"></div>
         <canvas id="stage" aria-label="角色立绘：单击说话，双击摊开日记，右键更多"></canvas>
-        <span class="name-tag"><b id="name">鲸鲸</b><em id="mood"></em><span class="offline" id="offline" hidden>离线演示</span></span>
+        <figure id="card" hidden aria-label="角色卡：单击说话，双击摊开日记，右键更多"><div class="frame"><img id="cardImg" alt="" hidden><span id="cardInitial" hidden></span><span class="card-dots" aria-hidden="true">···</span></div><figcaption><b id="cardName"></b></figcaption></figure>
+        <span class="name-tag"><b id="name"></b><em id="mood"></em><span class="offline" id="offline" hidden>离线演示</span></span>
     </div>
     </div>
     <div id="radial" hidden></div>

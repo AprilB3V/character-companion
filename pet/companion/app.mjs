@@ -1,15 +1,29 @@
 // Companion desktop page: compact "buddy" (portrait + bubbles + composer) and expanded "journal" in one window.
-// Data comes only from the relay (/events, /history, /api/chat, /api/status); nothing here is mocked.
-import { createStage } from './stage.mjs';
+// Two relays serve it. The built-in Jingjing relay streams turns over /events. The custom-character desktop relay
+// (desktop-relay.mjs) marks <body data-desk="1"> with its binding and character; it has no event stream, so turns
+// are built here from the page's own /api/chat calls, and named lives add the 人生记录 tab (/api/life).
+// Data comes only from the relay; nothing here is mocked.
 import {
-    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, groupByDay, radialLayout, replyPlaceholder, RING_GUTTER, surfaceRequest,
+    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, filterLifeItems, groupByDay, lifeItemView,
+    radialLayout, replyPlaceholder, RING_GUTTER, shareKind, shareLabel, surfaceRequest,
 } from './model.mjs';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const NAME = params.get('name') || '鲸鲸';
-const BINDING = 'jingjing';
+const host = document.body.dataset;
+const DESK = host.desk === '1';
+const NAME = host.name || params.get('name') || '鲸鲸';
+const BINDING = host.binding || 'jingjing';
+const ENTRY = host.entry || '';
+const ENTRY_NAME = host.entryName || '';
+const SHOP = ENTRY === 'probably-stolen';
+// Layered sprites exist only for Jingjing; other packs stand as a portrait card (or an initial when they have none).
+const CARD = DESK && host.figure === 'card';
+const AVATAR = DESK ? (host.portrait === '1' ? '/portrait' : '') : '/assets/jingjing-avatar.png';
+const THEY = CARD ? 'TA' : '她';
+const HEADERS = { 'X-Companion-Binding': BINDING };
 const CHARS_PER_SECOND = 28;
+const SWITCHED = '当前角色已切换，请重新打开浮窗。';
 const shell = window.jingjingShell ?? null;
 
 const store = createTurnStore();
@@ -25,13 +39,29 @@ let historyRevision = 0;
 let sending = false;
 let modelReady = true;
 let lastHit = null;
+// Desktop relay only.
+let connected = !DESK;
+let switched = false;
+let namedLife = false;
+let tab = 'diary';
+let lifeItems = [];
+let lifeRevision = 0;
+let currentRun = null;
+let deskTurns = 0;
 
-document.title = NAME;
+if (!DESK) document.title = NAME;
 $('name').textContent = NAME;
 $('journalTitle').textContent = `和${NAME}的交换日记`;
+$('journalSub').textContent = `写给${THEY}的话都会留在这里`;
 $('input').placeholder = `跟${NAME}说…`;
-$('journalInput').placeholder = `写给${NAME}…（Enter 交给她）`;
-$('loading').style.backgroundImage = 'url(/assets/jingjing-avatar.png)';
+$('journalInput').placeholder = `写给${NAME}…（Enter 交给${THEY}）`;
+$('journalSend').textContent = `交给${THEY}`;
+$('loading').style.backgroundImage = AVATAR ? `url(${AVATAR})` : 'none';
+$('shareLabel').textContent = shareLabel(ENTRY);
+$('shareToggle').title = shareLabel(ENTRY);
+$('shareToggle').setAttribute('aria-label', shareLabel(ENTRY));
+$('lifeNote').textContent = `${ENTRY_NAME || '此入口'}能看到的记录：这里写下的，以及从另一入口带回的约定和标记。`;
+$('gameControls').hidden = !SHOP;
 applySide(side);
 
 // ---------- shell bridge (no-op in a plain browser tab) ----------
@@ -60,11 +90,40 @@ function reportHit(event) {
     if (!shell) return;
     const target = document.elementFromPoint(event.clientX, event.clientY);
     const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought'));
-    const overHer = stage ? stage.hit(event.clientX, event.clientY) : Boolean(target?.closest('#loading'));
+    const overHer = stage ? stage.hit(event.clientX, event.clientY) : Boolean(target?.closest('#loading, #card'));
     const hit = overUi || overHer;
     if (hit !== lastHit) { lastHit = hit; shell.send('hit', hit); }
 }
 document.addEventListener('mousemove', reportHit, { passive: true });
+
+// ---------- relay requests ----------
+async function call(path, body) {
+    const response = await fetch(path, {
+        cache: 'no-store', headers: { ...HEADERS, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    // The desktop relay answers 409 once another character or life owns the port: stop talking to it.
+    if (DESK && response.status === 409) markSwitched();
+    if (!response.ok) throw Object.assign(new Error(data.error || `${NAME}暂时没法回复。`), { status: response.status });
+    return data;
+}
+
+function markSwitched() {
+    if (switched) return;
+    switched = true;
+    historyRecords = [];
+    lifeItems = [];
+    renderJournal();
+    renderLife();
+    updateSendable();
+    showNotice(SWITCHED);
+}
+
+function updateSendable() {
+    const blocked = sending || switched || !connected;
+    for (const button of document.querySelectorAll('.send')) button.disabled = blocked;
+}
 
 // ---------- surfaces ----------
 function setSurface(mode, { fromShell = false, focus = true } = {}) {
@@ -77,7 +136,7 @@ function setSurface(mode, { fromShell = false, focus = true } = {}) {
     if (expanded) {
         openComposer(false);
         stage?.react('smug', 700);
-        refreshHistory({ toBottom: true });
+        if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
         if (focus) setTimeout(() => $('journalInput').focus(), 250);
     } else {
         renderBubbles();
@@ -110,7 +169,7 @@ function renderBubbles() {
     $('stack').replaceChildren(...turns.map((turn, index) => {
         const latest = index === turns.length - 1;
         const bubble = el('div', 'bubble' + (latest ? ' latest' : ' old') + (turn.proactive ? ' proactive' : '') + (turn.status === 'error' ? ' error' : ''));
-        if (turn.you && !turn.proactive) bubble.append(el('span', 'echo', turn.you));
+        if (turn.you && !turn.proactive) bubble.append(el('span', 'echo' + (turn.marked ? ' marked' : ''), turn.you));
         if (turn.proactive) bubble.append(el('span', 'tag-proactive', '她先开口'));
         const text = visibleText(turn);
         if (!text && ['waiting', 'thinking', 'streaming'].includes(turn.status)) bubble.append(el('span', 'dots', '···'));
@@ -174,9 +233,10 @@ function onRelayEvent(event) {
     if (event.type === 'thinking') { stage?.setState('thinking'); stage?.setEmotion('thinking'); }
     if (event.type === 'start' || event.type === 'end') {
         if (turn.emotion) { stage?.setEmotion(turn.emotion); setMood(turn.emotion); }
+        else if (DESK) { stage?.setState('idle'); stage?.setEmotion('neutral'); }
     }
     if (event.type === 'start' && turn.proactive) stage?.react('curious', 600);
-    if (['cancel', 'silent'].includes(event.type)) stage?.setState('idle');
+    if (['cancel', 'silent', 'error'].includes(event.type)) stage?.setState('idle');
     if (event.type === 'presentation' && turn.innerOS && surface === 'compact') showThought(turn.innerOS);
     if (['end', 'error', 'cancel', 'silent'].includes(event.type)) refreshHistory();
     startTyping();
@@ -206,45 +266,93 @@ function connectEvents() {
 
 // ---------- status ----------
 async function refreshStatus() {
+    if (switched) return;
     try {
-        const response = await fetch('/api/status', { headers: { 'X-Companion-Binding': BINDING }, cache: 'no-store' });
-        const status = await response.json();
+        const status = await call('/api/status');
         $('offline').hidden = status.model?.mode !== 'demo';
         modelReady = status.model ? Boolean(status.model.ready) : true;
-        const problem = !modelReady ? '还没有配置模型，先在设置里填好，再回来找她。'
+        if (DESK) {
+            connected = Boolean(status.cl?.connected);
+            setNamedLife(Boolean(status.cl?.namedLife));
+            $('journalSub').textContent = !connected ? `${NAME}离线` : status.model?.mode === 'demo' ? '离线演示 · 固定台词'
+                : `${ENTRY_NAME} · ${status.cl.memories ?? 0} 条记忆`;
+        }
+        const problem = !modelReady ? `还没有配置模型，先在设置里填好，再回来找${THEY}。`
             : status.cl && !status.cl.connected ? `暂时连不上${NAME}的记忆服务，稍后再试。` : '';
         showNotice(problem);
-    } catch {
-        showNotice(`暂时连不上${NAME}，稍后再试。`);
+    } catch (error) {
+        if (DESK) connected = false;
+        if (!switched) showNotice(`暂时连不上${NAME}，稍后再试。`);
+    } finally {
+        updateSendable();
     }
 }
 
 function showNotice(text) {
+    if (switched) text = SWITCHED;
     for (const id of ['notice', 'jnotice']) { $(id).textContent = text; $(id).hidden = !text; }
 }
 
 // ---------- sending ----------
+function sharing() {
+    return namedLife && $('shareNext').checked;
+}
+
+function setShare(on) {
+    $('shareNext').checked = on;
+    $('shareToggle').setAttribute('aria-pressed', String(on));
+}
+
+// Desktop relay: one blocking POST per turn. The echo and "thinking" show at once; the reply is typed out like a stream.
+async function deskTurn(text, share) {
+    const turn = `desk-${++deskTurns}`;
+    onRelayEvent({ type: 'user', turn, text, marked: share, at: Date.now() });
+    onRelayEvent({ type: 'thinking', turn, at: Date.now() });
+    try {
+        const reply = await call('/api/chat', { text, ...(share && { shareAs: shareKind(ENTRY) }) });
+        onRelayEvent({ type: 'start', turn, at: Date.now() });
+        onRelayEvent({ type: 'end', turn, text: reply.reply, at: Date.now() });
+        return reply;
+    } catch (error) {
+        onRelayEvent({ type: 'error', turn, text: error.message, at: Date.now() });
+        throw error;
+    }
+}
+
 async function send(text, input) {
     text = text.trim();
-    if (!text || sending) return;
+    if (!text || sending || switched || !connected) return;
     sending = true;
-    for (const button of document.querySelectorAll('.send')) button.disabled = true;
+    updateSendable();
+    const share = sharing();
     try {
-        const response = await fetch('/api/chat', {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Companion-Binding': BINDING },
-            body: JSON.stringify({ text, stream: true }),
-        });
-        const reply = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(reply.error || `${NAME}暂时没法回复。`);
-        // Only clear what was sent; anything typed meanwhile stays.
-        if (input.value.trim() === text) input.value = '';
+        if (DESK) {
+            // The reply takes the whole model call; the line is already in her bubble, so the box clears now.
+            if (input.value.trim() === text) input.value = '';
+            autoGrow();
+            try {
+                await deskTurn(text, share);
+            } catch (error) {
+                if (!input.value.trim()) input.value = text;
+                throw error;
+            }
+            if (share) setShare(false);
+            showNotice('');
+            refreshStatus();
+            if (share) refreshLife();
+        } else {
+            const reply = await call('/api/chat', { text, stream: true });
+            // Only clear what was sent; anything typed meanwhile stays.
+            if (input.value.trim() === text) input.value = '';
+            showNotice(reply.notice ?? '');
+        }
         autoGrow();
-        showNotice(reply.notice ?? '');
     } catch (error) {
         showNotice(error.message || `${NAME}暂时没法回复。`);
+        autoGrow();
     } finally {
         sending = false;
-        for (const button of document.querySelectorAll('.send')) button.disabled = false;
+        updateSendable();
     }
 }
 
@@ -263,17 +371,19 @@ function autoGrow() {
 $('journalInput').addEventListener('input', () => { autoGrow(); stage?.setState($('journalInput').value ? 'listening' : 'idle'); });
 $('input').addEventListener('focus', () => stage?.setState('listening'));
 $('input').addEventListener('blur', () => stage?.setState('idle'));
+$('shareNext').addEventListener('change', () => setShare($('shareNext').checked));
+$('shareToggle').onclick = () => setShare(!$('shareNext').checked);
 
 // ---------- journal ----------
 const pages = $('pages');
 const atBottom = () => pages.scrollTop + pages.clientHeight >= pages.scrollHeight - 30;
+const searchQuery = () => ($('search').hidden ? '' : $('search').value.trim());
 
 async function refreshHistory({ toBottom = false } = {}) {
-    if (surface !== 'expanded') return;
+    if (surface !== 'expanded' || switched) return;
     const revision = ++historyRevision;
     try {
-        const response = await fetch('/history?q=' + encodeURIComponent($('search').hidden ? '' : $('search').value.trim()), { cache: 'no-store' });
-        const { conversations } = await response.json();
+        const { conversations } = await call('/history?q=' + encodeURIComponent(searchQuery()));
         if (revision !== historyRevision) return;
         historyRecords = conversations ?? [];
         renderJournal({ toBottom });
@@ -299,7 +409,7 @@ function hersEntry(text, { proactive = false, innerOS = '', muted = false, live 
 function renderJournal({ toBottom = false } = {}) {
     const stick = toBottom || atBottom();
     const nodes = [];
-    const searching = !$('search').hidden && $('search').value.trim();
+    const searching = searchQuery();
     for (const day of groupByDay(historyRecords)) {
         nodes.push(el('div', 'day', day.label));
         for (const record of day.entries) {
@@ -316,7 +426,7 @@ function renderJournal({ toBottom = false } = {}) {
             else if (replyPlaceholder(record.status)) nodes.push(hersEntry(replyPlaceholder(record.status), { muted: true }));
         }
     }
-    if (!nodes.length) nodes.push(el('p', 'empty', searching ? '没有找到这句话。' : `日记还是空的。\n跟${NAME}说点什么，这里就会有第一页。`));
+    if (!nodes.length) nodes.push(el('p', 'empty', switched ? SWITCHED : searching ? '没有找到这句话。' : `日记还是空的。\n跟${NAME}说点什么，这里就会有第一页。`));
     const live = el('div', 'live');
     live.id = 'liveEntries';
     nodes.push(live);
@@ -336,7 +446,7 @@ function updateLiveEntry() {
         const nodes = [];
         if (turn.you && !turn.proactive) {
             const mine = el('div', 'entry mine');
-            mine.append(el('span', 'who', '你写'), turn.you);
+            mine.append(el('span', 'who', turn.marked ? '你写 · 已登记' : '你写'), turn.you);
             nodes.push(mine);
         }
         const text = visibleText(turn);
@@ -346,33 +456,113 @@ function updateLiveEntry() {
     if (stick) pages.scrollTop = pages.scrollHeight;
 }
 
+// ---------- book-edge tabs: the named life's records (desktop relay) ----------
+function setNamedLife(value) {
+    if (namedLife === value) return;
+    namedLife = value;
+    $('tabs').hidden = !value;
+    $('shareOption').hidden = !value;
+    $('shareToggle').hidden = !value;
+    if (!value) { setShare(false); if (tab === 'life') setTab('diary'); }
+}
+
+function setTab(next) {
+    tab = next === 'life' && namedLife ? 'life' : 'diary';
+    $('tabDiary').setAttribute('aria-selected', String(tab === 'diary'));
+    $('tabLife').setAttribute('aria-selected', String(tab === 'life'));
+    $('pages').hidden = tab !== 'diary';
+    $('lifePage').hidden = tab !== 'life';
+    $('search').placeholder = tab === 'life' ? '搜这段人生的记录' : `搜你或${THEY}写过的话`;
+    if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
+}
+$('tabDiary').onclick = () => setTab('diary');
+$('tabLife').onclick = () => setTab('life');
+
+async function refreshLife() {
+    if (!namedLife || switched || surface !== 'expanded' || tab !== 'life') return;
+    const revision = ++lifeRevision;
+    try {
+        const { items, game } = await call('/api/life');
+        if (revision !== lifeRevision) return;
+        lifeItems = items ?? [];
+        renderLife();
+        if (SHOP && game) renderGame(game);
+    } catch (error) {
+        showNotice(error.message);
+    }
+}
+
+function renderLife() {
+    const query = searchQuery();
+    const items = filterLifeItems(lifeItems, query);
+    $('lifeItems').replaceChildren(...(items.length ? items.map(item => {
+        const view = lifeItemView(item, ENTRY);
+        const li = el('li', 'life ' + view.kind);
+        li.append(el('span', 'chip ' + view.kind, view.label));
+        if (view.origin) li.append(el('span', 'chip origin', view.origin));
+        li.append(view.text);
+        return li;
+    }) : [el('li', 'empty', switched ? SWITCHED : query ? '没有找到这条记录。' : '这段人生在这里还没有可见的记录。')]));
+}
+
+function renderGame(game) {
+    currentRun = game.runId;
+    $('gameScene').textContent = game.bound && game.ready
+        ? `游戏槽 ${game.saveSlot} · 当前余额 ${game.cash}`
+        : game.canBind ? `可关联游戏槽 ${game.saveSlot}` : '当前人生没有可用的实时游戏现场';
+    $('bindRun').hidden = !game.canBind || game.bound;
+    const select = $('receipts');
+    const previous = select.value;
+    select.replaceChildren(...(game.events ?? []).map(event => new Option(event.summary, event.eventId)));
+    if ((game.events ?? []).some(event => event.eventId === previous)) select.value = previous;
+    $('receiptChoice').hidden = !game.events?.length;
+    $('carryReceipt').hidden = !game.events?.length;
+}
+
+async function gameAction(button, path, body) {
+    button.disabled = true;
+    try {
+        await call(path, body);
+        showNotice('');
+        await refreshLife();
+        refreshStatus();
+    } catch (error) { showNotice(error.message); }
+    finally { button.disabled = false; }
+}
+$('bindRun').onclick = event => gameAction(event.currentTarget, '/api/life/bind', { runId: currentRun });
+$('carryReceipt').onclick = event => gameAction(event.currentTarget, '/api/life/receipt', { eventId: $('receipts').value });
+
 let searchTimer = null;
 $('searchBtn').onclick = () => {
     const show = $('search').hidden;
     $('search').hidden = !show;
     $('searchBtn').setAttribute('aria-pressed', String(show));
     if (show) $('search').focus();
-    else { $('search').value = ''; refreshHistory({ toBottom: true }); }
+    else { $('search').value = ''; if (tab === 'life') renderLife(); else refreshHistory({ toBottom: true }); }
 };
-$('search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshHistory({ toBottom: true }), 250); });
+$('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    if (tab === 'life') return renderLife();
+    searchTimer = setTimeout(() => refreshHistory({ toBottom: true }), 250);
+});
 $('collapseBtn').onclick = () => setSurface('compact');
 $('openJournal').onclick = () => setSurface('expanded');
 $('badge').onclick = () => setSurface('expanded');
 
 // ---------- pointer on her: click talks, double-click opens the journal, drag moves the window ----------
-const canvas = $('stage');
+const figure = CARD ? $('card') : $('stage');
 let press = null;
 let clickTimer = null;
-canvas.addEventListener('pointerdown', event => {
+figure.addEventListener('pointerdown', event => {
     if (event.button !== 0 || (stage && !stage.hit(event.clientX, event.clientY))) return;
     press = { x: event.screenX, y: event.screenY, moved: false };
-    canvas.setPointerCapture(event.pointerId);
+    figure.setPointerCapture(event.pointerId);
     shell?.send('moveStart');
 });
-canvas.addEventListener('pointermove', event => {
+figure.addEventListener('pointermove', event => {
     if (press && Math.hypot(event.screenX - press.x, event.screenY - press.y) > 5) press.moved = true;
 });
-canvas.addEventListener('pointerup', event => {
+figure.addEventListener('pointerup', event => {
     if (!press) return;
     shell?.send('pointerEnd');
     const moved = press.moved || Math.hypot(event.screenX - press.x, event.screenY - press.y) > 5;
@@ -384,7 +574,7 @@ canvas.addEventListener('pointerup', event => {
         else { stage?.react('curious', 800); openComposer($('composer').classList.contains('closed')); }
     }, 230);
 });
-canvas.addEventListener('dblclick', event => {
+figure.addEventListener('dblclick', event => {
     if (stage && !stage.hit(event.clientX, event.clientY)) return;
     clearTimeout(clickTimer);
     setSurface(surface === 'expanded' ? 'compact' : 'expanded');
@@ -401,7 +591,7 @@ function ringArea() {
         bottom: Math.min(area.bottom, screen.availTop + screen.availHeight - screenY),
     };
 }
-canvas.addEventListener('contextmenu', event => {
+figure.addEventListener('contextmenu', event => {
     event.preventDefault();
     const items = [
         ['说话', () => { setSurface('compact'); openComposer(true); }],
@@ -441,16 +631,58 @@ document.addEventListener('keydown', event => {
     }
 });
 
+// ---------- figure: Jingjing's layered sprites, or a paper portrait card ----------
+function createCard(card) {
+    let talkTimer = null;
+    return {
+        setState(state) { card.dataset.state = state; },
+        // Custom packs carry no per-reply emotion, so the card keeps one face.
+        setEmotion() {},
+        talk(ms) {
+            card.classList.add('talking');
+            clearTimeout(talkTimer);
+            talkTimer = setTimeout(() => card.classList.remove('talking'), ms);
+        },
+        react() { card.classList.remove('hop'); void card.offsetWidth; card.classList.add('hop'); },
+        hit(x, y) {
+            const rect = card.getBoundingClientRect();
+            return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+        },
+    };
+}
+
+function showCard() {
+    document.body.classList.add('figure-card');
+    $('stage').hidden = true;
+    $('loading').hidden = true;
+    $('card').hidden = false;
+    $('cardName').textContent = NAME;
+    $('card').querySelector('figcaption').append($('offline'));
+    const initial = () => { $('cardImg').hidden = true; $('cardInitial').textContent = [...NAME][0] ?? '?'; $('cardInitial').hidden = false; };
+    if (AVATAR) {
+        $('cardImg').onerror = initial;
+        $('cardImg').src = AVATAR;
+        $('cardImg').hidden = false;
+    } else initial();
+    stage = createCard($('card'));
+}
+
 // ---------- start ----------
-connectEvents();
+if (!DESK) connectEvents();
 refreshStatus();
 setInterval(refreshStatus, 15000);
-try {
-    stage = await createStage(canvas);
-    $('loading').hidden = true;
-    stage.setEmotion('neutral');
-} catch {
-    // Portrait art failed to load: keep the avatar placeholder so she is still there to click.
-    $('loading').style.animation = 'none';
+// Receipts appear while the game runs; keep the open records page current.
+if (DESK) setInterval(() => { if (tab === 'life' && surface === 'expanded') refreshLife(); }, 10000);
+window.__companion = { store, setSurface, setTab, send: text => send(text, surface === 'expanded' ? $('journalInput') : $('input')) };
+if (CARD) showCard();
+else {
+    try {
+        const { createStage } = await import('./stage.mjs');
+        stage = await createStage($('stage'));
+        $('loading').hidden = true;
+        stage.setEmotion('neutral');
+    } catch {
+        // Portrait art failed to load: keep the avatar placeholder so she is still there to click.
+        $('loading').style.animation = 'none';
+    }
 }
-window.__companion = { store, setSurface, send: text => send(text, surface === 'expanded' ? $('journalInput') : $('input')) };

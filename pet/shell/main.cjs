@@ -1,4 +1,5 @@
-// Jingjing desktop overlay shell (Electron): transparent always-on-top window that loads the relay's /overlay page.
+// Desktop companion shell (Electron): transparent always-on-top window that loads the relay's /companion page
+// (built-in Jingjing and custom characters alike; JINGJING_LEGACY_OVERLAY=1 restores the old /overlay panel).
 // Unlike the pywebview window, per-pixel alpha works here, so the panel can be translucent while the portrait stays opaque.
 const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session } = require('electron');
 const fs = require('node:fs');
@@ -11,7 +12,7 @@ const RELAY_ORIGIN = process.env.JINGJING_RELAY_ORIGIN || 'http://127.0.0.1:8790
 const ELECTRON_DATA_DIR = process.env.JINGJING_ELECTRON_DATA || path.join(OVERLAY_DIR, 'electron-data');
 const STATE_PATH = path.join(ELECTRON_DATA_DIR, 'window-state.json');
 const CUSTOM_CHARACTER = Boolean(process.env.CL_COMPANION_PACK);
-const COMPANION = !CUSTOM_CHARACTER && process.env.JINGJING_LEGACY_OVERLAY !== '1';
+const COMPANION = process.env.JINGJING_LEGACY_OVERLAY !== '1';
 const BUDDY_SIZE = { width: 640, height: 560 };
 const CHARACTER_NAME = CUSTOM_CHARACTER ? process.env.CL_COMPANION_NAME || '桌面角色' : '鲸鲸';
 const DEFAULT_STATE = { width: 420, height: 520, x: null, y: null, compact: false, panelAlpha: 0.78, alwaysOnTop: true, clickThrough: false };

@@ -1,5 +1,6 @@
 // Pure state for the companion desktop page (no DOM, no I/O) so it can be unit-tested in Node.
-// Turns are rebuilt from the relay's /events stream; the journal is built from /history records.
+// Turns are rebuilt from the relay's /events stream (or, on the custom-character desktop relay, from the page's own
+// /api/chat calls); the journal is built from /history records and the named-life drawer from /api/life.
 
 // Events replayed on (re)connect that are older than this are history, not something to animate.
 export const REPLAY_GRACE_MS = 3000;
@@ -14,7 +15,7 @@ export function createTurnStore() {
 function ensureTurn(store, id, at) {
     let turn = store.turns.get(id);
     if (!turn) {
-        turn = { id, you: '', text: '', emotion: null, proactive: false, status: 'waiting', innerOS: '', at: at ?? 0, replayed: false };
+        turn = { id, you: '', text: '', emotion: null, proactive: false, status: 'waiting', innerOS: '', at: at ?? 0, replayed: false, marked: false };
         store.turns.set(id, turn);
         store.order.push(id);
     }
@@ -43,6 +44,7 @@ export function applyEvent(store, event, now = Date.now()) {
         case 'user':
             turn.you = typeof event.text === 'string' ? event.text : '';
             if (event.proactive) turn.proactive = true;
+            if (event.marked) turn.marked = true;
             break;
         case 'thinking':
             if (turn.status === 'waiting') turn.status = 'thinking';
@@ -186,4 +188,39 @@ export function radialLayout(count, point, area) {
         y: clamp(point.y, top + margin - minY, bottom - margin - maxY),
     };
     return { center, buttons: offsets.map(offset => ({ x: Math.round(offset.x), y: Math.round(offset.y) })) };
+}
+
+// ---------- named-life records (custom-character desktop relay only) ----------
+
+const WORLD_NAMES = Object.freeze({ desktop: '桌面', 'probably-stolen': '当铺' });
+const KIND_LABELS = Object.freeze({ promise: '约定', marker: '标记', receipt: '成交', memory: '聊天' });
+
+/** What the next message can be registered as at this entry: a promise in the shop, a marker on the desktop. */
+export function shareKind(entry) {
+    return entry === 'probably-stolen' ? 'promise' : 'marker';
+}
+
+export function shareLabel(entry) {
+    return entry === 'probably-stolen' ? '把这条消息登记为约定，允许桌面读回' : '把这条消息登记为可跨入口读取的标记';
+}
+
+/**
+ * Display data for one /api/life item: a kind chip, and an origin chip when it was carried over from the other entry
+ * (the "return" marker: a shop promise read on the desktop, or a desktop marker read back in the shop).
+ */
+export function lifeItemView(item, entry) {
+    const kind = Object.hasOwn(KIND_LABELS, item?.kind) ? item.kind : 'memory';
+    const world = item?.sourceWorld;
+    const carried = Boolean(world && entry && world !== entry);
+    return {
+        kind, label: KIND_LABELS[kind], text: String(item?.text ?? ''),
+        origin: carried ? `从${WORLD_NAMES[world] ?? '另一入口'}带回` : '',
+    };
+}
+
+/** Case-insensitive text filter for the life drawer; the journal's search box drives both pages. */
+export function filterLifeItems(items, query) {
+    const needle = String(query ?? '').trim().toLowerCase();
+    if (!needle) return [...items];
+    return items.filter(item => String(item?.text ?? '').toLowerCase().includes(needle));
 }
