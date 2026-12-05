@@ -397,11 +397,17 @@ canvas.addEventListener('contextmenu', event => {
     const { center, buttons } = radialLayout(items.length, { x: event.clientX, y: event.clientY }, { width: innerWidth, height: innerHeight });
     radial.style.left = center.x + 'px';
     radial.style.top = center.y + 'px';
+    // Dot marks where the user clicked (differs from the centre only when the ring was shifted off an edge).
+    radial.style.setProperty('--cursor-x', event.clientX - center.x + 'px');
+    radial.style.setProperty('--cursor-y', event.clientY - center.y + 'px');
     radial.replaceChildren(...items.map(([label, action], index) => {
         const button = el('button', '', label);
         button.type = 'button';
         button.style.left = buttons[index].x + 'px';
         button.style.top = buttons[index].y + 'px';
+        // Fan out from the centre of the ring.
+        button.style.setProperty('--from-x', -buttons[index].x + 'px');
+        button.style.setProperty('--from-y', -buttons[index].y + 'px');
         button.onclick = () => { radial.hidden = true; action(); };
         return button;
     }));

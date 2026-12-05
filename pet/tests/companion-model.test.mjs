@@ -114,3 +114,16 @@ test('radial menu buttons never overlap and stay inside the window, even at the 
         }
     }
 });
+
+test('radial menu is centred on the click point and symmetric when there is room', () => {
+    for (const count of [2, 3, 4]) {
+        const point = { x: 320, y: 280 };
+        const { center, buttons } = radialLayout(count, point, { width: 640, height: 560 });
+        assert.deepEqual(center, point);
+        assert.deepEqual(buttons[0], { x: 0, y: -RADIAL.radiusY }, 'first button straight above the cursor');
+        const sum = buttons.reduce((acc, item) => ({ x: acc.x + item.x, y: acc.y + item.y }), { x: 0, y: 0 });
+        assert.ok(Math.abs(sum.x) <= 1 && Math.abs(sum.y) <= 1, `ring of ${count} is balanced around the cursor`);
+        const mirrored = buttons.map(item => `${-item.x},${item.y}`).sort();
+        assert.deepEqual(mirrored, buttons.map(item => `${item.x},${item.y}`).sort(), `ring of ${count} is left-right symmetric`);
+    }
+});

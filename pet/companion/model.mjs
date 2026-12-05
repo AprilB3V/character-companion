@@ -147,15 +147,18 @@ export function surfaceRequest(mode) {
     return { mode, width: size.width, height: size.height, characterWidth: LAYOUT.character.width };
 }
 
-// Right-click ring: buttons spread over the half circle above the click point. The horizontal radius keeps the
-// two top buttons at least one button width apart, and the whole ring is shifted back inside the viewport.
-export const RADIAL = Object.freeze({ buttonWidth: 84, buttonHeight: 32, gap: 12, radiusY: 84, margin: 6 });
+// Right-click ring: buttons sit on an ellipse centred on the click point, first one at the top, then clockwise,
+// so the cursor stays in the middle of a symmetric ring. Radii keep neighbours one button apart; near a window edge
+// the whole ring shifts just enough to stay inside, keeping its shape.
+export const RADIAL = Object.freeze({ buttonWidth: 84, buttonHeight: 32, radiusX: 104, radiusY: 58, margin: 6 });
 
 export function radialLayout(count, point, viewport) {
-    const { buttonWidth, buttonHeight, gap, radiusY, margin } = RADIAL;
-    const radiusX = count > 1 ? Math.max(118, buttonWidth + gap) : 0;
-    const angles = Array.from({ length: count }, (_, index) => count > 1 ? Math.PI + index * Math.PI / (count - 1) : -Math.PI / 2);
-    const offsets = angles.map(angle => ({ x: Math.cos(angle) * radiusX, y: Math.sin(angle) * (count > 1 ? radiusY : 0) }));
+    const { buttonWidth, buttonHeight, radiusX, radiusY, margin } = RADIAL;
+    const offsets = Array.from({ length: count }, (_, index) => {
+        if (count === 1) return { x: 0, y: -radiusY };
+        const angle = -Math.PI / 2 + index * 2 * Math.PI / count;
+        return { x: Math.cos(angle) * radiusX, y: Math.sin(angle) * radiusY };
+    });
     const halfW = buttonWidth / 2;
     const halfH = buttonHeight / 2;
     const minX = Math.min(...offsets.map(item => item.x)) - halfW;

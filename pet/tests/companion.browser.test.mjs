@@ -97,7 +97,9 @@ test('companion page: bubbles from live events, journal from history, shell cont
 
         // Right-click ring: with the shell present all four buttons show, none overlap, all inside the window.
         const stageBox = await page.locator('#stage').boundingBox();
-        await page.mouse.click(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height * 0.45, { button: 'right' });
+        // Click where the whole ring fits so it must be centred on the cursor.
+        const click = { x: Math.round(Math.max(stageBox.x + 20, 170)), y: Math.round(stageBox.y + stageBox.height * 0.45) };
+        await page.mouse.click(click.x, click.y, { button: 'right' });
         // Measure after the pop-in animation (it starts at 60% scale and would hide overlaps).
         await page.waitForFunction(() => [...document.querySelectorAll('#radial button')].every(button => button.getAnimations().every(animation => animation.playState === 'finished')));
         const ring = await page.locator('#radial button').evaluateAll(buttons => buttons.map(button => {
@@ -105,6 +107,8 @@ test('companion page: bubbles from live events, journal from history, shell cont
             return { label: button.textContent, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         }));
         assert.deepEqual(ring.map(item => item.label), ['说话', '摊开日记', '更多…', '藏起来']);
+        const ringBox = { left: Math.min(...ring.map(item => item.left)), right: Math.max(...ring.map(item => item.right)), top: Math.min(...ring.map(item => item.top)), bottom: Math.max(...ring.map(item => item.bottom)) };
+        assert.ok(Math.abs((ringBox.left + ringBox.right) / 2 - click.x) <= 1.5 && Math.abs((ringBox.top + ringBox.bottom) / 2 - click.y) <= 1.5, `ring centred on the cursor: ${JSON.stringify({ ringBox, click })}`);
         for (const [index, a] of ring.entries()) {
             assert.ok(a.left >= 0 && a.top >= 0 && a.right <= 640 && a.bottom <= 560, `${a.label} stays inside the window`);
             for (const b of ring.slice(index + 1)) {
