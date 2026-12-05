@@ -85,7 +85,7 @@ export async function startDesktopRelay() {
         figure: sprites ? 'sprites' : 'card', portrait: Boolean(portrait),
     });
     const upstream = new URL(process.env.CL_URL ?? 'http://127.0.0.1:8787');
-    const port = Number(process.env.PORT ?? 8790);
+    let port = Number(process.env.PORT ?? 8790);
     let instance = null;
     const journal = game ? new TradeJournal(join(dataDir, 'trade-actions.sqlite')) : null;
     async function tradeAccess() {
@@ -230,7 +230,12 @@ export async function startDesktopRelay() {
             return send(res, 500, { error: '本地服务暂时不可用。' });
         }
     });
-    server.listen(port, '127.0.0.1', () => console.log(`Desktop companion ready at http://127.0.0.1:${port}/companion`));
+    server.listen(port, '127.0.0.1', () => {
+        // PORT=0 lets the OS pick a free port; the host check and trade grant use the bound one.
+        port = server.address().port;
+        process.env.PORT = String(port);
+        console.log(`Desktop companion ready at http://127.0.0.1:${port}/companion`);
+    });
     const poll = trader && setInterval(() => { void trader.poll().catch(error => console.error('Trade poll:', error.message)); }, 2000);
     poll?.unref?.();
     server.on('close', () => { clearInterval(poll); journal?.close(); store.close(); });

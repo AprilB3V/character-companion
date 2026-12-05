@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
 const PET = fileURLToPath(new URL('../', import.meta.url));
@@ -186,7 +187,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
     let browser, app, reader;
     try {
         const config = join(home, 'config.env');
-        const modelConfig = { DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + await listen(model),
+        const modelConfig = { DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + await listenSafe(model),
             DEEPSEEK_MODEL: 'cl027-loopback', DEEPSEEK_API_KEY: 'temporary-test-key', CHARACTERLIFE_API_TOKEN: 'temporary-menu-token' };
         await writeFile(config, Object.entries(modelConfig).map(([k, v]) => k + '=' + v).join('\n'));
         const reservations = [createServer(), createServer(), createServer()];

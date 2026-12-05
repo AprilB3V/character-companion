@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { listenSafeEndpoint } from './support/listen-safe.mjs';
 import { jingjingPackDirectory, loadCharacterCore } from '../launcher/character-core.mjs';
 import { createNamedLifeHost } from '../named-life-host.mjs';
 import { desktopOwnerSubject } from '../desktop-character.mjs';
@@ -33,10 +34,25 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
     const binding = { entry, characterId: 'jingjing', saveId };
     const guard = inspectNamedLifeOwner(dirname(dbPath), binding, core, desktopOwnerSubject(saveId));
     const runtime = openRuntime(dbPath, calls, thinkProvider);
-    let server;
-    try { server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
-        readerToken: entry === SHOP ? 'test-reader' : null, port: 0 }); } catch (error) { await runtime.close(); throw error; }
-    const { url } = await server.listen();
+    let server, url;
+    try {
+        ({ url } = await listenSafeEndpoint({
+            listen() {
+                server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
+                    readerToken: entry === SHOP ? 'test-reader' : null, port: 0 });
+                return server.listen();
+            },
+            async close() {
+                // Closing the named host also closes its journal. Recreate both on retry.
+                await server.close();
+                server = undefined;
+            },
+        }));
+    } catch (error) {
+        await server?.close().catch(() => {});
+        await runtime.close();
+        throw error;
+    }
     return {
         runtime, close: async () => { await server.close(); await runtime.close(); },
         call: async (path, { body, reader = false, token, id, signal } = {}) => {

@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, _electron as electron } from 'playwright-core';
+import { listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
 const PET = fileURLToPath(new URL('..', import.meta.url));
@@ -46,11 +47,8 @@ test('the live launcher creates and reopens a Studio pack and downloads public P
     const listeners = Array.from({ length: 3 }, () => createServer((req, res) => { res.writeHead(404); res.end(); }));
     let child, browser, shell;
     try {
-        const ports = await Promise.all(listeners.map(async server => {
-            server.listen(0, '127.0.0.1');
-            await once(server, 'listening');
-            return String(server.address().port);
-        }));
+        const ports = [];
+        for (const server of listeners) ports.push(String(await listenSafe(server)));
         const env = { ...process.env, CHARACTER_COMPANION_HOME: home, CHARACTER_COMPANION_CONFIG: join(home, 'missing.env'),
             PORT: ports[0], CHARACTERLIFE_PORT: ports[1], CHARACTERLIFE_CONSOLE_PORT: ports[2] };
         child = spawn(process.execPath, [join(PET, 'launcher-app.mjs'), '--no-window', '--no-overlay'], {

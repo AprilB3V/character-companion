@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 import test from 'node:test';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { listenSafeEndpoint } from './support/listen-safe.mjs';
+import { startService } from './support/services.mjs';
 const VENDOR = '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src';
 const { assembleRuntime, createApiServer } = await import(`${VENDOR}/api/index.ts`);
 const { MockProvider } = await import(`${VENDOR}/index.ts`);
@@ -37,8 +37,10 @@ class RecordingMain extends MockProvider {
     async complete(request) { this.requests.push(request); return super.complete(request); }
 }
 
-async function withStack(run) {
+async function withStack(t, run) {
+    const defer = createTestCleanup(t);
     const directory = await mkdtemp(join(tmpdir(), 'jingjing-proactive-'));
+    defer(() => rm(directory, { recursive: true, force: true }));
     const eventsDir = join(directory, 'game-events');
     const logDir = join(directory, 'proactive');
     await mkdir(eventsDir, { recursive: true });
@@ -50,27 +52,28 @@ async function withStack(run) {
     const runtime = assembleRuntime({ dbPath: ':memory:', worldId: WORLD, template: jingjingTemplate, provider: main, thinkProvider: thinker,
         world: { enabled: true, worldIds: [WORLD], acceptObservations: true, allowedVerbs: [], allowedTargets: [] },
         configureInstance: (instance, context) => new JingjingGameAdapter({ instance, ...context, knowledge }) });
+    defer(() => runtime.close());
     const api = createApiServer({ runtime, port: 0, token: TOKEN, logger: () => {}, stIdentityUserId: 'jingjing-video', world: { token: 'test-world-token-123456' } });
-    const { url } = await api.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
-    const relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-        env: { ...process.env, PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
+    const { url } = await listenSafeEndpoint(api);
+    defer(() => api.close());
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
             JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'), JINGJING_EVENT_LOG: join(directory, 'events.jsonl'),
             JINGJING_GAME_EVENTS_DIR: eventsDir, JINGJING_PROACTIVE_LOG_DIR: logDir,
             HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-        stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let errors = '';
-    relay.stderr.on('data', data => { errors += data; });
-    await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
-    const base = `http://127.0.0.1:${port}`;
+    defer(() => service.stop());
+    const base = service.origin;
     const events = [];
+    let collecting;
     const abort = new AbortController();
+    defer(async () => {
+        abort.abort();
+        await collecting;
+    });
     const stream = await fetch(base + '/events', { signal: abort.signal });
-    const collecting = (async () => {
+    collecting = (async () => {
         let buffer = '';
         const decoder = new TextDecoder();
         try {
@@ -97,31 +100,22 @@ async function withStack(run) {
         if (!names.length) return [];
         return (await readFile(join(logDir, names[0]), 'utf8')).trim().split('\n').filter(Boolean).map(text => JSON.parse(text));
     };
-    try {
-        // Let the relay's feed position itself at the end of the (empty) file before anything is published.
-        await sleep(1500);
-        const voice = speaking => fetch(base + '/api/presentation/voice', { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ speaking }) });
-        const say = async text => {
-            const response = await fetch(base + '/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ text, durationMs: 600, speechEndAt: Date.now() - 2500 }) });
-            assert.equal(response.status, 202);
-        };
-        await run({ events, waitFor, publish, decisions, thinker, main, base, voice, say });
-    } finally {
-        abort.abort();
-        await collecting;
-        if (relay.exitCode === null) { const exited = once(relay, 'exit'); relay.kill(); await exited; }
-        await api.close();
-        runtime.close();
-        await rm(directory, { recursive: true, force: true });
-    }
+    // Let the relay's feed position itself at the end of the (empty) file before anything is published.
+    await sleep(1500);
+    const voice = speaking => fetch(base + '/api/presentation/voice', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ speaking }) });
+    const say = async text => {
+        const response = await fetch(base + '/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text, durationMs: 600, speechEndAt: Date.now() - 2500 }) });
+        assert.equal(response.status, 202);
+    };
+    await run({ events, waitFor, publish, decisions, thinker, main, base, voice, say });
 }
 
 const sale = { importance: 0.7, type: 'transaction', payload: { kind: 'sell', item: '手表', price: 900, counterparty: '老张', profit: 600 } };
 
-test('after a sale she thinks on her own and speaks, marked as proactive; every stage is logged', { timeout: 40000 }, async () => {
-    await withStack(async ({ events, waitFor, publish, decisions, thinker, main }) => {
+test('after a sale she thinks on her own and speaks, marked as proactive; every stage is logged', { timeout: 40000 }, async t => {
+    await withStack(t, async ({ events, waitFor, publish, decisions, thinker, main }) => {
         thinker.script.push({ decision: 'reply', meant: '这单赚得多，想夸一句' });
         await publish(sale);
         await waitFor(list => list.some(event => event.type === 'end'));
@@ -140,8 +134,8 @@ test('after a sale she thinks on her own and speaks, marked as proactive; every 
 });
 
 for (const [tag, emotion] of [['scav:injury_minor', 'worried'], ['health:serious', 'crying']]) {
-    test(`a reply about ${tag} uses ${emotion} from speech start to finish`, { timeout: 40000 }, async () => {
-        await withStack(async ({ events, waitFor, publish, thinker }) => {
+    test(`a reply about ${tag} uses ${emotion} from speech start to finish`, { timeout: 40000 }, async t => {
+        await withStack(t, async ({ events, waitFor, publish, thinker }) => {
             thinker.script.push({ decision: 'reply', emotion: 'serious' });
             await publish({ type: 'action', importance: 1, payload: { type: tag, target: '店主受伤了' } });
             await waitFor(list => list.some(event => event.type === 'end'));
@@ -151,8 +145,8 @@ for (const [tag, emotion] of [['scav:injury_minor', 'worried'], ['health:serious
     });
 }
 
-test('when the thinker stays silent nothing is shown and the decision is logged', { timeout: 40000 }, async () => {
-    await withStack(async ({ events, waitFor, publish, decisions, main }) => {
+test('when the thinker stays silent nothing is shown and the decision is logged', { timeout: 40000 }, async t => {
+    await withStack(t, async ({ events, waitFor, publish, decisions, main }) => {
         await publish(sale);
         await waitFor(list => list.some(event => event.type === 'silent'));
         assert.equal(events.some(event => event.type === 'start'), false);
@@ -163,8 +157,8 @@ test('when the thinker stays silent nothing is shown and the decision is logged'
     });
 });
 
-test('the chime files are served', { timeout: 40000 }, async () => {
-    await withStack(async ({ base }) => {
+test('the chime files are served', { timeout: 40000 }, async t => {
+    await withStack(t, async ({ base }) => {
         for (const name of ['chime_proactive', 'chime_reply']) {
             const response = await fetch(`${base}/sfx/${name}.wav`);
             assert.equal(response.status, 200);
@@ -174,8 +168,8 @@ test('the chime files are served', { timeout: 40000 }, async () => {
     });
 });
 
-test('if the host starts talking while she thinks on her own, her line does not start; the next turn is told', { timeout: 40000 }, async () => {
-    await withStack(async ({ events, waitFor, publish, thinker, main, voice, say }) => {
+test('if the host starts talking while she thinks on her own, her line does not start; the next turn is told', { timeout: 40000 }, async t => {
+    await withStack(t, async ({ events, waitFor, publish, thinker, main, voice, say }) => {
         thinker.script.push({ decision: 'reply', delayMs: 1500 });
         await publish(sale);
         await waitFor(list => list.some(event => event.type === 'thinking'));
