@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>鲸鲸</title>
+    <style>
+        /* CL paper-lab tokens (CL/design/tokens.css). The window itself is transparent: only she and her UI are drawn. */
+        :root { --ink:#2b2d42; --ink-soft:#5c5f78; --tag:#9a917c; --paper:#fbf4e4; --dot:#e3d6b8; --card:#fffef8; --rule:#e3d5b8;
+            --orange:#f28c38; --action:#e9781f; --tape:#ffd23f; --sky:#8cd3f5; --thought:#8a63c9; --hair:#7c9be8; --glass:#ddf2fb; --danger:#d64545;
+            --font:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+            --hand:"LXGW WenKai",KaiTi,STKaiti,"Microsoft YaHei",sans-serif; --mono:Consolas,ui-monospace,monospace;
+            --char-w:270px; --char-h:320px; --journal-w:470px; --overlap:46px; }
+        * { box-sizing:border-box; }
+        [hidden] { display:none !important; }
+        html,body { margin:0; height:100%; overflow:hidden; background:transparent; }
+        body { color:var(--ink); font:15px/1.6 var(--font); user-select:none; }
+        button,input,textarea { font:inherit; color:inherit; }
+        button { cursor:pointer; }
+        :focus-visible { outline:3px solid var(--sky); outline-offset:2px; }
+
+        /* The scene is the window minus the shell's transparent gutter (outer side and bottom, kept for the right-click ring). */
+        #scene { position:absolute; top:0; left:0; right:var(--gutter-x, 0px); bottom:var(--gutter-y, 0px); }
+        body.side-left #scene { left:var(--gutter-x, 0px); right:0; }
+        /* Character stands on the scene's bottom edge, on the side the shell chose. */
+        #buddy { position:absolute; bottom:0; right:0; width:var(--char-w); height:var(--char-h); z-index:30; }
+        body.side-left #buddy { right:auto; left:0; }
+        #stage { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
+        #loading { position:absolute; left:50%; bottom:40px; transform:translateX(-50%); width:84px; height:84px; border-radius:50%; border:3px solid var(--ink); background:var(--card) center/cover; box-shadow:3px 3px 0 var(--ink); animation:breathe 1.6s ease-in-out infinite; }
+        @keyframes breathe { 50% { transform:translateX(-50%) scale(1.05); } }
+        .name-tag { position:absolute; left:50%; bottom:2px; transform:translate(-50%,6px); white-space:nowrap; padding:1px 10px; font-size:12px; border:2px solid var(--ink); border-radius:999px; background:var(--card); box-shadow:2px 2px 0 var(--ink); opacity:0; transition:opacity .2s, transform .2s; pointer-events:none; }
+        #buddy:hover .name-tag, body.expanded .name-tag, body.composing .name-tag { opacity:1; transform:translate(-50%,0); }
+        .name-tag em { font-style:normal; color:var(--ink-soft); margin-left:6px; }
+        .name-tag .offline { margin-left:6px; padding:0 5px; font-size:10.5px; color:var(--ink-soft); border:1px dashed var(--tag); border-radius:4px; }
+
+        /* ---- compact surface ---- */
+        #stack { position:absolute; bottom:calc(var(--char-h) - 30px); right:22px; width:330px; display:flex; flex-direction:column; align-items:flex-end; gap:8px; z-index:31; }
+        body.side-left #stack { right:auto; left:22px; align-items:flex-start; }
+        .bubble { position:relative; max-width:330px; padding:9px 14px 10px; background:var(--card); border:2.5px solid var(--ink); border-radius:16px; box-shadow:3px 3px 0 var(--ink); font-size:15px; line-height:1.6; user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; animation:pop .28s cubic-bezier(.3,1.6,.5,1); transition:opacity .4s, transform .4s; }
+        .bubble.latest::after { content:""; position:absolute; right:56px; bottom:-12px; width:18px; height:18px; background:var(--card); border-right:2.5px solid var(--ink); border-bottom:2.5px solid var(--ink); transform:rotate(45deg); }
+        body.side-left .bubble.latest::after { right:auto; left:56px; }
+        .bubble.old { opacity:.55; transform:scale(.92); font-size:13px; }
+        .bubble.old .echo, .bubble.old .more { display:none; }
+        .bubble.proactive { border-color:var(--action); }
+        .bubble.error { border-style:dashed; color:var(--danger); }
+        .echo { display:block; margin:-2px 0 3px; font-size:12px; color:var(--ink-soft); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .echo::before { content:"↩ 你："; }
+        .tag-proactive { display:inline-block; margin-right:6px; padding:0 6px; font-size:11px; color:#fff; background:var(--action); border-radius:4px; vertical-align:1px; }
+        .typing::after { content:"▍"; color:var(--orange); animation:blink .9s steps(1) infinite; }
+        .dots { letter-spacing:3px; color:var(--thought); font-weight:800; }
+        @keyframes blink { 50% { opacity:0; } }
+        @keyframes pop { from { opacity:0; transform:scale(.6) translateY(10px); } }
+        @keyframes fan { from { opacity:0; transform:translate(var(--from-x), var(--from-y)) scale(.4); } }
+        .more { display:block; margin-top:4px; font:12px var(--hand); color:var(--ink-soft); text-align:right; cursor:pointer; background:none; border:0; padding:0; width:100%; }
+        .more:hover { color:var(--action); }
+        #badge { position:absolute; bottom:calc(var(--char-h) - 46px); right:40px; z-index:31; padding:1px 10px; font-size:12px; font-weight:700; background:var(--tape); border:2px solid var(--ink); border-radius:999px; box-shadow:2px 2px 0 var(--ink); }
+        body.side-left #badge { right:auto; left:40px; }
+        #thought { position:absolute; bottom:calc(var(--char-h) - 120px); right:calc(var(--char-w) - 40px); width:170px; z-index:31; padding:7px 12px; font:13px/1.5 var(--hand); color:#4b3a6b; background:rgba(241,233,252,.97); border:2px dashed var(--thought); border-radius:20px; }
+        body.side-left #thought { right:auto; left:calc(var(--char-w) - 40px); }
+        #composer { position:absolute; right:calc(var(--char-w) - 24px); bottom:44px; width:340px; z-index:32; display:flex; flex-direction:column; gap:6px; align-items:flex-end; transition:opacity .18s, transform .18s; }
+        body.side-left #composer { right:auto; left:calc(var(--char-w) - 24px); align-items:flex-start; }
+        #composer.closed { opacity:0; transform:translateX(14px); pointer-events:none; }
+        body.side-left #composer.closed { transform:translateX(-14px); }
+        .pill { display:flex; align-items:center; gap:6px; width:100%; padding:5px 5px 5px 14px; background:var(--card); border:2.5px solid var(--ink); border-radius:999px; box-shadow:3px 3px 0 var(--ink); }
+        .pill input { flex:1; min-width:0; border:0; outline:0; background:transparent; font-size:14px; user-select:text; }
+        .round { width:32px; height:32px; flex:none; display:grid; place-items:center; padding:0; border:2px solid var(--ink); border-radius:50%; background:var(--card); font-size:14px; }
+        .round.send { background:var(--orange); color:#fff; }
+        .round:disabled { opacity:.5; cursor:wait; }
+        .notice { max-width:340px; padding:3px 10px; font-size:12px; color:var(--danger); background:var(--card); border:1.5px dashed var(--danger); border-radius:8px; }
+        body.expanded #stack, body.expanded #composer, body.expanded #badge, body.expanded #thought { display:none !important; }
+
+        /* ---- expanded surface: the journal she holds open beside her ---- */
+        #journal { position:absolute; bottom:6px; right:calc(var(--char-w) - var(--overlap)); width:var(--journal-w); height:min(660px, calc(100% - 12px)); z-index:20; display:flex; flex-direction:column;
+            background-color:var(--paper); background-image:radial-gradient(var(--dot) 2px, transparent 2px); background-size:24px 24px;
+            border:3px solid var(--ink); border-radius:6px 16px 16px 6px; box-shadow:4px 4px 0 var(--ink); transform-origin:100% 100%; transition:transform .3s cubic-bezier(.3,1.25,.5,1), opacity .18s; }
+        body.side-left #journal { right:auto; left:calc(var(--char-w) - var(--overlap)); transform-origin:0 100%; }
+        #journal.closed { transform:scale(.25); opacity:0; pointer-events:none; }
+        #journal::before { content:""; position:absolute; left:0; top:0; bottom:0; width:16px; background:var(--hair); border-right:3px solid var(--ink); border-radius:3px 0 0 3px; z-index:2; }
+        .jhead { display:flex; align-items:center; gap:8px; padding:10px 12px 8px 28px; border-bottom:2.5px solid var(--ink); background:var(--card); border-radius:0 13px 0 0; }
+        .jhead h1 { flex:1; margin:0; font-size:15px; min-width:0; }
+        .jhead h1 span { padding:0 .4em; background:linear-gradient(transparent 50%, var(--tape) 50%, var(--tape) 92%, transparent 92%); }
+        .jhead small { display:block; font:12px var(--hand); color:var(--ink-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .ink-btn { font-size:12px; font-weight:600; padding:2px 10px; border:2px solid var(--ink); border-radius:999px; background:var(--card); box-shadow:2px 2px 0 var(--ink); }
+        .ink-btn:hover { background:#fff6d6; }
+        .ink-btn[aria-pressed="true"] { background:var(--tape); }
+        #search { margin:8px 14px 0 30px; padding:5px 10px; border:2px solid var(--ink); border-radius:8px; background:#fff; font-size:13px; user-select:text; }
+        .pages { flex:1; min-height:0; overflow-y:auto; padding:4px 16px 24px 30px; user-select:text; scrollbar-width:thin; }
+        .day { margin:16px 0 6px; display:flex; align-items:baseline; gap:8px; font:700 14px var(--hand); }
+        .day::after { content:""; flex:1; border-bottom:2px dashed var(--rule); }
+        .entry { position:relative; margin:9px 0; }
+        .mine { margin-left:26%; padding:5px 11px; font-size:13.5px; background:#fff; border:1.5px solid var(--rule); border-radius:4px; box-shadow:1px 2px 0 rgba(43,45,66,.12); white-space:pre-wrap; overflow-wrap:anywhere; }
+        .mine .who { display:block; font-size:10.5px; color:var(--tag); }
+        .mine .who time { float:right; font:10px var(--mono); }
+        .hers { margin-right:24%; font:16px/1.75 var(--hand); color:#23305a; white-space:pre-wrap; overflow-wrap:anywhere; background:repeating-linear-gradient(transparent 0 27px, rgba(124,155,232,.25) 27px 28px); }
+        .hers .who { display:inline-block; margin-right:6px; padding:0 6px; font:700 11.5px var(--font); color:var(--ink); background:var(--tape); border-radius:3px; transform:rotate(-2deg); }
+        .hers.muted { color:var(--tag); font-size:14px; }
+        .hers .margin { position:absolute; left:100%; margin-left:6px; top:4px; width:29%; font:12px/1.45 var(--hand); color:var(--thought); transform:rotate(3deg); white-space:normal; }
+        .hers .margin::before { content:"✎ "; }
+        .proactive-note { display:block; font:11px var(--font); color:var(--action); }
+        .empty { margin:30px 0; text-align:center; font:15px/1.8 var(--hand); color:var(--ink-soft); }
+        .jfoot { display:flex; gap:8px; align-items:flex-end; padding:8px 12px 10px 28px; border-top:2.5px solid var(--ink); background:var(--card); border-radius:0 0 13px 0; }
+        .jfoot textarea { flex:1; min-height:38px; max-height:110px; resize:none; overflow-y:hidden; padding:7px 10px; font:14px/1.6 var(--font); border:2px solid var(--ink); border-radius:10px; background:#fff; outline:none; user-select:text; }
+        .jfoot .send { padding:6px 14px; font-weight:700; color:#fff; background:var(--orange); border:2.5px solid var(--ink); border-radius:999px; box-shadow:2px 2px 0 var(--ink); }
+        .jfoot .send:disabled { opacity:.5; cursor:wait; }
+        #jnotice { margin:0 12px 0 28px; }
+
+        #radial { position:fixed; width:0; height:0; z-index:60; }
+        #radial button { position:absolute; width:84px; height:32px; margin:-16px 0 0 -42px; font-size:13px; font-weight:600; border:2px solid var(--ink); border-radius:999px; background:var(--card); box-shadow:2px 2px 0 var(--ink); animation:fan .18s ease-out; }
+        #radial::before { content:''; position:absolute; width:8px; height:8px; margin:-4px 0 0 -4px; border-radius:50%; background:var(--ink); opacity:.5; left:var(--cursor-x, 0); top:var(--cursor-y, 0); }
+        #radial button:hover { background:var(--tape); }
+        @media (prefers-reduced-motion: reduce) { *,*::before,*::after { animation:none !important; transition:none !important; } }
+    </style>
+</head>
+<body>
+    <div id="scene">
+    <section id="journal" class="closed" aria-label="交换日记" aria-hidden="true">
+        <header class="jhead">
+            <h1><span id="journalTitle">和鲸鲸的交换日记</span><small id="journalSub">写给她的话都会留在这里</small></h1>
+            <button class="ink-btn" id="searchBtn" type="button" aria-pressed="false" title="搜索日记">搜索</button>
+            <button class="ink-btn" id="collapseBtn" type="button" title="Esc 或单击她也可以合上">合上</button>
+        </header>
+        <input id="search" type="search" placeholder="搜你或她写过的话" aria-label="搜索日记" hidden>
+        <div class="pages" id="pages" aria-live="polite"></div>
+        <p class="notice" id="jnotice" role="alert" hidden></p>
+        <form class="jfoot" id="journalForm" autocomplete="off">
+            <textarea id="journalInput" rows="1" maxlength="4000" placeholder="写给她…（Enter 交给她）" aria-label="写给她的话"></textarea>
+            <button class="send" type="submit">交给她</button>
+        </form>
+    </section>
+
+    <div id="buddy">
+        <div id="stack" aria-live="polite"></div>
+        <button id="badge" type="button" hidden></button>
+        <div id="thought" hidden></div>
+        <form id="composer" class="closed" autocomplete="off">
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <div class="pill">
+                <input id="input" maxlength="4000" placeholder="跟她说…" aria-label="跟她说的话">
+                <button class="round" type="button" id="openJournal" title="摊开日记" aria-label="摊开日记">📖</button>
+                <button class="round send" type="submit" aria-label="发送">➤</button>
+            </div>
+        </form>
+        <div id="loading" aria-hidden="true"></div>
+        <canvas id="stage" aria-label="角色立绘：单击说话，双击摊开日记，右键更多"></canvas>
+        <span class="name-tag"><b id="name">鲸鲸</b><em id="mood"></em><span class="offline" id="offline" hidden>离线演示</span></span>
+    </div>
+    </div>
+    <div id="radial" hidden></div>
+    <script type="module" src="/companion/app.mjs"></script>
+</body>
+</html>

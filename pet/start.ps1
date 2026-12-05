@@ -1,4 +1,4 @@
-param([switch]$NoWindow, [switch]$LegacyWindow, [switch]$Installed, [switch]$Demo)
+﻿param([switch]$NoWindow, [switch]$LegacyWindow, [switch]$Installed, [switch]$Demo)
 
 $ErrorActionPreference = 'Stop'
 $overlayDir = $PSScriptRoot
@@ -17,12 +17,13 @@ $asrPython = if ($env:JINGJING_ASR_PYTHON) { $env:JINGJING_ASR_PYTHON } else { J
 $windowPython = if ($env:JINGJING_WINDOW_PYTHON) { $env:JINGJING_WINDOW_PYTHON } else { 'pythonw.exe' }
 # Default window is the Electron shell (transparent panel, resize, tray); -LegacyWindow keeps the old pywebview window.
 $electronExe = Join-Path $overlayDir 'node_modules\electron\dist\electron.exe'
+$installData = $null
 $statePath = Join-Path $overlayDir 'running-processes.json'
 $logDir = $overlayDir
-$useSpeech = !$Installed
-$clPort = 8787
-$consolePort = 8788
-$relayPort = 8790
+$useSpeech = !$Installed -and $env:JINGJING_TEXT_ONLY -ne '1'
+$clPort = if ($env:CHARACTERLIFE_PORT) { [int]$env:CHARACTERLIFE_PORT } else { 8787 }
+$consolePort = if ($env:CHARACTERLIFE_CONSOLE_PORT) { [int]$env:CHARACTERLIFE_CONSOLE_PORT } else { 8788 }
+$relayPort = if ($env:PORT) { [int]$env:PORT } else { 8790 }
 $expectedId = 'jingjing'
 $expectedTemplate = 'jingjing'
 $custom = $env:CL_COMPANION_PACK -or $env:CL_COMPANION_CHARACTER_ID -or $env:CL_COMPANION_TEMPLATE_ID
@@ -63,37 +64,41 @@ if ($Installed) {
     }
     $homeMarker = '--companion-home="{0}"' -f $installData
     Remove-Item Env:HISTORY_DB -ErrorAction SilentlyContinue
-    if ($env:CHARACTERLIFE_PORT) { $clPort = [int]$env:CHARACTERLIFE_PORT }
-    if ($env:CHARACTERLIFE_CONSOLE_PORT) { $consolePort = [int]$env:CHARACTERLIFE_CONSOLE_PORT }
-    if ($env:PORT) { $relayPort = [int]$env:PORT }
-    $env:CHARACTERLIFE_PORT = "$clPort"
-    $env:CHARACTERLIFE_CONSOLE_PORT = "$consolePort"
-    $env:CHARACTERLIFE_CONSOLE_URL = "http://127.0.0.1:$consolePort"
-    $env:JINGJING_RELAY_ORIGIN = "http://127.0.0.1:$relayPort"
     $env:JINGJING_TEXT_ONLY = '1'
     Remove-Item Env:CHARACTERLIFE_API_TOKEN -ErrorAction SilentlyContinue
     if ($LegacyWindow) { throw 'The installed companion requires the Electron window.' }
     if (!$NoWindow -and !(Test-Path -LiteralPath $electronExe)) { throw 'Run install.cmd before starting the companion.' }
+} elseif ($Demo) {
+    $env:JINGJING_ALLOW_MOCK = '1'
+    $env:JINGJING_THINKING = '0'
 }
 if (!$custom -and !(Test-Path -LiteralPath (Join-Path $cohostDir 'examples/video-cohost/start-server.ts'))) { throw "Missing video cohost repository: $cohostDir" }
 $env:PYTHONUTF8 = '1'
 $env:NO_PROXY = 'localhost,127.0.0.1'
 $env:no_proxy = $env:NO_PROXY
 $env:PORT = "$relayPort"
+$env:CHARACTERLIFE_PORT = "$clPort"
+$env:CHARACTERLIFE_CONSOLE_PORT = "$consolePort"
+$env:CHARACTERLIFE_CONSOLE_URL = "http://127.0.0.1:$consolePort"
 $env:CL_URL = "http://127.0.0.1:$clPort"
 $relayUrl = "http://127.0.0.1:$relayPort"
+$env:JINGJING_RELAY_ORIGIN = $relayUrl
 $env:ASR_URL = 'http://127.0.0.1:8791'
 # User-level DEEPSEEK_* variables would override .env.video.local (node --env-file never overrides),
 # so drop them from this process; CL and the relay then read the video configuration file only.
 Remove-Item Env:DEEPSEEK_API_KEY, Env:DEEPSEEK_BASE_URL, Env:DEEPSEEK_MODEL -ErrorAction SilentlyContinue
 
 function Get-ListenerProcess($port) {
-    # Most ports are free on a fresh start. Only query the Windows process table for actual listeners.
+    # Most ports are free on a fresh start. netstat also works without access to the CIM provider.
     $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
-    if ($listeners.Port -notcontains [int]$port) { return $null }
-    $listener = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($listener) { return [int]$listener.OwningProcess }
-    return $null
+    if ($listeners.Port -notcontains [int]$port) { return }
+    $rows = & "$env:SystemRoot\System32\netstat.exe" -ano
+    if ($LASTEXITCODE -ne 0) { throw "Cannot inspect TCP port $port." }
+    # Listening endpoints have a remote port of zero in both IPv4 and IPv6 output.
+    $ownerIds = foreach ($row in $rows) {
+        if ($row -match "^\s*TCP\s+\S+:${port}\s+\S+:0\s+\S+\s+(\d+)\s*$") { [int]$Matches[1] }
+    }
+    $ownerIds | Sort-Object -Unique
 }
 
 function Wait-Service($url, $process, $seconds = 30) {
@@ -124,11 +129,6 @@ function Start-Background($executable, $arguments, $directory, $logName) {
     }
 }
 
-if (!(Test-Path -LiteralPath $envPath)) { throw 'Missing CL video configuration.' }
-New-Item -ItemType Directory -Path $logDir -Force | Out-Null
-if ($useSpeech -and !(Test-Path -LiteralPath $asrPython)) { throw 'Missing installed speech-recognition Python environment.' }
-$nodePath = (Get-Command node -ErrorAction Stop).Source
-$envFileArgument = '--env-file="{0}"' -f $envPath
 $transitionLock = Enter-CompanionLock $statePath
 $previousState = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 if ($Installed -and !$custom -and $env:CL_COMPANION_FROM_MENU -ne '1') {
@@ -148,6 +148,48 @@ trap {
     if ($transitionLock) { $transitionLock.ReleaseMutex(); $transitionLock.Dispose() }
     break
 }
+$roles = @('cl', 'relay', 'window')
+if (!$Installed) { $roles += 'asr' }
+$owned = @{}
+foreach ($role in $roles) {
+    $owned[$role] = Get-CompanionProcess $previousState $role $installData $overlayDir
+}
+$ownedIds = @($owned.Values | Where-Object { $_ } | ForEach-Object { $_.ProcessId })
+$services = @(
+    @{ role = 'cl'; port = $clPort; setting = 'CHARACTERLIFE_PORT' },
+    @{ role = 'cl'; port = $consolePort; setting = 'CHARACTERLIFE_CONSOLE_PORT' },
+    @{ role = 'relay'; port = $relayPort; setting = 'PORT' }
+)
+if ($useSpeech) { $services += @{ role = 'asr'; port = 8791; setting = 'JINGJING_TEXT_ONLY=1' } }
+$portSettings = @{}
+$changedPorts = $false
+if ($previousState.relayPort) {
+    $changedPorts = $previousState.relayPort -ne $relayPort -or $previousState.clPort -ne $clPort -or $previousState.consolePort -ne $consolePort
+} elseif ($previousState -and !$Installed) {
+    # Older source records used fixed ports; a surviving relay or window still points to them.
+    $changedPorts = $clPort -ne 8787 -or $consolePort -ne 8788 -or $relayPort -ne 8790
+}
+foreach ($service in $services) {
+    $port = $service.port
+    if ($port -lt 1 -or $port -gt 65535) { throw "请将 $($service.setting) 设为 1 到 65535 之间的端口号。" }
+    if ($portSettings.ContainsKey($port)) { throw "端口 $port 分配重复，请调整 $($portSettings[$port]) 或 $($service.setting)。" }
+    $portSettings[$port] = $service.setting
+    $listeners = @(Get-ListenerProcess $port)
+    foreach ($listener in $listeners) {
+        if ($ownedIds -notcontains $listener) {
+            $processName = (Get-Process -Id $listener -ErrorAction SilentlyContinue).ProcessName
+            throw "端口 $port 已由 $processName (PID $listener) 占用。请调整环境变量 $($service.setting) 后重试。"
+        }
+    }
+    $details = $owned[$service.role]
+    if ($details -and $listeners -notcontains $details.ProcessId) { $changedPorts = $true }
+}
+if (!(Test-Path -LiteralPath $envPath)) { throw 'Missing CL video configuration.' }
+if ($useSpeech -and !(Test-Path -LiteralPath $asrPython)) { throw 'Missing installed speech-recognition Python environment.' }
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+$nodePath = (Get-Command node -ErrorAction Stop).Source
+$envFileArgument = '--env-file="{0}"' -f $envPath
+$restart = $changedPorts
 if ($Installed) {
     Get-ChildItem Env: | Where-Object Name -like 'CHARACTERLIFE_THINK_*' | ForEach-Object {
         Remove-Item -LiteralPath ('Env:' + $_.Name)
@@ -160,60 +202,35 @@ if ($Installed) {
     }
     $modelStatus = $modelStatusJson | ConvertFrom-Json
     $configHash = Get-CompanionFileHash $envPath
-    $owned = @{}
-    foreach ($role in @('cl', 'relay', 'window')) {
-        $owned[$role] = Get-CompanionProcess $previousState $role $installData $overlayDir
-    }
-    $changedPorts = $previousState.relayPort -and ($previousState.relayPort -ne $relayPort -or $previousState.clPort -ne $clPort -or $previousState.consolePort -ne $consolePort)
-    foreach ($service in @(
-        @{ name = 'cl'; port = $clPort },
-        @{ name = 'relay'; port = $relayPort }
-    )) {
-        $listener = Get-ListenerProcess $service.port
-        $details = $owned[$service.name]
-        if ($listener -and (!$details -or $details.ProcessId -ne $listener)) {
-            throw "Port $($service.port) is already in use. Stop the existing service and try again."
-        }
-        if ($details -and $details.ProcessId -ne $listener) { $changedPorts = $true }
-    }
-    $consoleListener = Get-ListenerProcess $consolePort
-    if ($consoleListener -and $consoleListener -ne (Get-ListenerProcess $clPort)) {
-        throw "Port $consolePort is already in use. Stop the existing service and try again."
-    }
     $previousId = if ($previousState.characterId) { $previousState.characterId } else { 'jingjing' }
-    if ($previousState -and ($changedPorts -or $previousId -cne $expectedId -or $previousState.packHash -ne $packHash -or
-            $previousState.saveId -cne $env:CL_COMPANION_SAVE_ID -or
-            $previousState.entry -cne $entry -or
-            $previousState.configHash -ne $configHash -or $previousState.modelMode -ne $modelStatus.mode)) {
-        foreach ($role in @('window', 'relay', 'cl')) { Stop-CompanionProcess $owned[$role] }
-        $owned = @{}
-    }
-    foreach ($role in @('cl', 'relay', 'window')) {
-        if ($owned[$role]) {
-            foreach ($suffix in @('', 'StartedAt', 'Scoped')) { $state[$role + $suffix] = $previousState.($role + $suffix) }
-        }
-    }
+    $restart = $restart -or $previousId -cne $expectedId -or $previousState.packHash -ne $packHash -or
+        $previousState.saveId -cne $env:CL_COMPANION_SAVE_ID -or $previousState.entry -cne $entry -or
+        $previousState.configHash -ne $configHash -or $previousState.modelMode -ne $modelStatus.mode
     $state.installed = $true
     $state.dataRoot = $installData
     $state.characterId = $expectedId
     $state.saveId = $env:CL_COMPANION_SAVE_ID
     $state.entry = $entry
     $state.packHash = $packHash
-    $state.relayPort = $relayPort
-    $state.clPort = $clPort
-    $state.consolePort = $consolePort
     $state.configHash = $configHash
     $state.modelMode = $modelStatus.mode
 } else {
     $state.devRoot = $overlayDir
-    foreach ($rolePort in @(@('cl', $clPort), @('relay', $relayPort), @('asr', 8791))) {
-        $listener = Get-ListenerProcess $rolePort[1]
-        if (!$listener) { continue }
-        $role = $rolePort[0]
-        $prior = Get-CompanionProcess $previousState $role $null $overlayDir
-        if (!$prior -or $prior.ProcessId -ne $listener) { throw "Debug port $($rolePort[1]) belongs to another process." }
-        $state[$role] = $listener
-        $state[$role + 'StartedAt'] = $previousState.($role + 'StartedAt')
+    $state.textOnly = !$useSpeech
+    $state.demo = $env:JINGJING_ALLOW_MOCK -eq '1'
+    $restart = $restart -or $state.demo -ne [bool]$previousState.demo -or $state.textOnly -ne [bool]$previousState.textOnly
+}
+if ($previousState -and $restart) {
+    foreach ($role in @('window', 'relay', 'cl', 'asr')) { Stop-CompanionProcess $owned[$role] }
+    $owned = @{}
+}
+$state.relayPort = $relayPort
+$state.clPort = $clPort
+$state.consolePort = $consolePort
+foreach ($role in $roles) {
+    if ($owned[$role]) {
+        foreach ($suffix in @('', 'StartedAt')) { $state[$role + $suffix] = $previousState.($role + $suffix) }
+        if ($Installed) { $state[$role + 'Scoped'] = $previousState.($role + 'Scoped') }
     }
 }
 
@@ -253,7 +270,7 @@ if ($Installed -and ($health.cl.character.id -cne $expectedTemplate -or ($custom
 }
 if ($custom) { $env:CL_COMPANION_NAME = $health.cl.character.name }
 
-$existingWindow = if ($Installed) { $owned.window } else { Get-CompanionProcess $previousState 'window' $null $overlayDir }
+$existingWindow = $owned.window
 if ($existingWindow) { $state.window = $existingWindow.ProcessId; $state.windowStartedAt = $existingWindow.CreationDate.ToUniversalTime().ToString('o') }
 if (!$NoWindow -and !$state.window) {
     # This is the requested visible interactive overlay, not a background helper.
