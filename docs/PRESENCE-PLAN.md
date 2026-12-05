@@ -48,3 +48,4 @@
 - 2026-12-05：CX-20 全量回归无合并引入的新失败（报告 `apps/team-dev/runs/codex-pool/CX-20-regression.md`）；补嵌套 Core 联接后 9 个未验证文件 35/35 通过；`editor-launcher`（Electron 启动）、`console-management`（QQ 菜单）与基线分支同败。
 - 2026-12-05：口吻对比重放（`docs/voice-ab-2026-12-05.md`）：QQ 同配置（Gemini + 非自然口吻 + 风格学习）最好；自然口吻只把最新一句包成【】块，Gemini 会误判用户在套模板。桌面默认改为与 QQ 同口吻；VideoCohost `fd9ea8a` 开启风格学习；实机桌面数据目录放入与 QQ 相同的 `model-settings.json`（Gemini）。
 - 2026-12-06：负责人决定废弃自然口吻。Core m1 撤回 `bf66a51`/`551d595`（`a7f7380`，DECISIONS §30），提示词回到 `b6081a8`；伴侣删去 `JINGJING_NATURAL_VOICE` 开关、命名人生的 voice 透传与鲸鲸样句，两项集成测试恢复严格的来源断言。
+- 2026-12-06：更正——`fd9ea8a` 只改了 cohost 的 `start-server.ts`，启动器带角色包时走 `pet/desktop-character.mjs`，风格学习此前并未生效（C 组也没用上）；`c09eb53` 补上。DeepSeek 补测（QQ 口吻）：D 无风格学习空回 2/15，D' 有风格学习空回 4/15；空回全部是 deepseek-flash 开推理 + JSON 模式时正文为空白、答案写在推理里（turn 15 整段 JSON 都在 reasoning），推理草稿本身质量不错。下一步先修 DS 空回（重试/关 JSON 模式/从推理中取回），再重测。
