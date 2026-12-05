@@ -160,10 +160,9 @@ async function readManifests(dir, fileName, validate) {
     return { items, problems };
 }
 
-export async function loadCatalog(root, home = companionHome()) {
+/** Bundled and user plugin roots with the release allowlist; shared by the catalog and the mod manager. */
+export async function pluginRoots(root, home = companionHome()) {
     const directory = join(root, 'plugins', 'bundled');
-    const userRoot = join(home, 'plugins');
-    const legacyRoot = join(home, 'characters');
     const problems = [];
     let allow = {};
     try {
@@ -173,8 +172,26 @@ export async function loadCatalog(root, home = companionHome()) {
         allow = {};
         if (error.code !== 'ENOENT' || existsSync(directory)) problems.push({ file: directory, errors: [error.message] });
     }
+    return { directory, allow, userRoot: join(home, 'plugins'), legacyRoot: join(home, 'characters'), problems };
+}
+
+/** Plugin IDs the player switched off in the mod manager. Official bundled plugins cannot be disabled. */
+export async function disabledPlugins(home = companionHome()) {
+    try {
+        const raw = JSON.parse(await readFile(join(home, 'launcher', 'mods.json'), 'utf8'));
+        return new Set(Array.isArray(raw?.disabled) ? raw.disabled.filter(id => typeof id === 'string' && !id.startsWith('cl.')) : []);
+    } catch {
+        return new Set();
+    }
+}
+
+export async function loadCatalog(root, home = companionHome(), { includeDisabled = false } = {}) {
+    const { directory, allow, userRoot, legacyRoot, problems } = await pluginRoots(root, home);
     const { scanPlugins } = await loadPluginCore();
-    const catalog = await scanPlugins(userRoot, legacyRoot, { bundled: { root: directory, allow } });
+    const scanned = await scanPlugins(userRoot, legacyRoot, { bundled: { root: directory, allow } });
+    const disabled = includeDisabled ? new Set() : await disabledPlugins(home);
+    const catalog = { ...scanned, characters: scanned.characters.filter(item => !disabled.has(item.pluginId)),
+        worlds: scanned.worlds.filter(item => !disabled.has(item.pluginId)) };
     const inside = (base, dir) => {
         const path = relative(base, dir);
         return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);

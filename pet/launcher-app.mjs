@@ -19,6 +19,7 @@ import { qqServices } from './launcher/qq-services.mjs';
 import { loadCharacterCore } from './launcher/character-core.mjs';
 import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
+import { createModStore, MAX_PACKAGE_BYTES } from './launcher/mod-store.mjs';
 import { loadCatalog, settingValues, worldEntryIssue, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
 import { checkWorld, READER_URL } from './launcher/checks.mjs';
 import { createBridge, installProfile } from './launcher/dsh-bridge.mjs';
@@ -42,10 +43,13 @@ const FIRST_LOAD_MS = 10 * 60_000;
 const MAX_BODY = 16 * 1024;
 const MAX_DRAFT_BODY = 12 * 1024 * 1024; // An 8 MiB SillyTavern card, base64-encoded inside JSON.
 const MAX_SAVE_BODY = 512 * 1024;
+const MAX_MOD_BODY = Math.ceil(MAX_PACKAGE_BYTES * 4 / 3) + 4 * 1024 * 1024; // base64 plus JSON paths.
 const EDITOR_ASSETS = new Map([
     ['editor.mjs', 'text/javascript; charset=utf-8'],
     ['personality-points.mjs', 'text/javascript; charset=utf-8'],
     ['editor.css', 'text/css; charset=utf-8'],
+    ['mods.mjs', 'text/javascript; charset=utf-8'],
+    ['mods.css', 'text/css; charset=utf-8'],
 ]);
 const PORTRAIT_TYPES = new Map([['.png', 'image/png'], ['.webp', 'image/webp'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg']]);
 
@@ -166,6 +170,8 @@ const session = createSession({
     stop: ({ includeKernel }) => runPowerShell(join(HERE, 'stop.ps1'), ['-Installed', ...(includeKernel ? ['-IncludeCl'] : [])], { cwd: ROOT, timeoutMs: 60_000 }),
 });
 
+const mods = createModStore({ root: ROOT, home: INSTALL_DIR, activeSession: async () => (await session.status()).active });
+
 function originalShopUrl(view) {
     const { active, ports } = view;
     return active?.worldId === 'probably-stolen' && active.characterId === 'jingjing' && !active.saveId && ports
@@ -264,7 +270,7 @@ function tokenOk(given) {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start']);
+const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start', '/api/mods/install', '/api/mods/uninstall', '/api/mods/enable']);
 
 async function withLauncherWrite(operation) {
     // Browser launchers can run in separate processes for the same player. Hold one OS-backed lock from read to final state write.
@@ -329,6 +335,13 @@ const routes = {
     'POST /api/open-settings': async () => ({ ok: true, view: 'management' }),
     'POST /api/open-reader': async () => { detached('rundll32.exe', ['url.dll,FileProtocolHandler', READER_URL]); return { ok: true }; },
     'POST /api/open-logs': async () => { await mkdir(LOG_DIR, { recursive: true }); detached('explorer.exe', [LOG_DIR]); return { ok: true }; },
+    'GET /api/mods': () => mods.list(),
+    'POST /api/mods/stage': body => mods.stage(body),
+    'POST /api/mods/cancel': body => mods.cancel(String(body.stageId ?? '')),
+    'POST /api/mods/install': body => mods.install(String(body.stageId ?? '')),
+    'POST /api/mods/enable': body => mods.setEnabled(body.id, body.enabled === true),
+    'POST /api/mods/uninstall': body => mods.uninstall(body.id),
+    'POST /api/mods/open-folder': async () => { detached('explorer.exe', [await mods.folder()]); return { ok: true }; },
     'POST /api/heartbeat': async () => ({ ok: true }),
     'POST /api/close': async () => { setTimeout(shutdown, 200); return { ok: true }; },
 };
@@ -422,7 +435,8 @@ const server = createServer(async (req, res) => {
     try {
         if (long) busy = true;
         const limit = url.pathname === '/api/characters/draft' ? MAX_DRAFT_BODY
-            : url.pathname === '/api/characters/save' ? MAX_SAVE_BODY : MAX_BODY;
+            : url.pathname === '/api/characters/save' ? MAX_SAVE_BODY
+                : url.pathname === '/api/mods/stage' ? MAX_MOD_BODY : MAX_BODY;
         const body = req.method === 'POST' ? await readJson(req, limit) : {};
         const result = long ? await withLauncherWrite(() => handler(body)) : await handler(body);
         send(res, 200, result);

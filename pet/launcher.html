@@ -124,11 +124,13 @@
 
     footer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 10px 16px 14px; font-size: 13px; color: var(--cl-ink-soft); }
     .pill { padding: 1px 12px; border-radius: 999px; border: 2px solid var(--cl-ink); background: var(--cl-card); }
+    button.pill { font: inherit; color: inherit; cursor: pointer; }
     .pill.ok { background: var(--cl-mint); }
     .pill.bad { background: #ffc9c0; }
     kbd { font-family: var(--cl-font-mono); font-size: 12px; border: 1.5px solid var(--cl-ink-soft); border-radius: 4px; padding: 0 4px; background: var(--cl-card); }
 </style>
 <link rel="stylesheet" href="/launcher/editor.css">
+<link rel="stylesheet" href="/launcher/mods.css">
 </head>
 <body>
 <main>
@@ -151,7 +153,10 @@
                 <button class="btn" id="worldsBtn">世界一览</button>
                 <button class="btn" id="settingsBtn">管理后台 · QQ</button>
             </div>
-            <button class="btn" id="nativeBtn">原生 DSH 工作区</button>
+            <div class="menu-row">
+                <button class="btn" id="modsBtn">模组<span class="badge" id="modsBadge" hidden></span></button>
+                <button class="btn" id="nativeBtn">原生 DSH 工作区</button>
+            </div>
             <button class="btn" id="quitBtn">退出启动器</button>
         </div>
     </section>
@@ -171,6 +176,31 @@
         </div>
         <div id="managementNotice" role="status"></div>
         <button class="btn" id="refreshManagement">刷新运行状态</button>
+    </section>
+    <section id="mods" class="view" aria-labelledby="modsTitle">
+        <div class="head">
+            <div>
+                <div class="crumbs">主界面 / 模组</div>
+                <h2 id="modsTitle" tabindex="-1">模组</h2>
+                <p class="sub">角色和世界都以模组的形式装进来，开关一下就能启用或停用。</p>
+            </div>
+            <div class="mods-tools"><button class="btn" id="modOpenFolder">打开模组文件夹</button></div>
+        </div>
+        <div class="mod-drop">
+            <span class="glyph" aria-hidden="true">＋</span>
+            <span class="hand">把模组文件夹或 .zip 拖进窗口就能安装<small>装之前会先给你看里面有什么。</small></span>
+            <button type="button" class="btn" id="modPickFolder">选择文件夹…</button>
+            <button type="button" class="btn" id="modPickZip">选择 .zip…</button>
+            <input type="file" id="modFolderInput" webkitdirectory hidden>
+            <input type="file" id="modZipInput" accept=".zip,application/zip" hidden>
+        </div>
+        <div id="modNotice" role="status" aria-live="polite"></div>
+        <div class="mod-filters" id="modFilters" role="group" aria-label="筛选"></div>
+        <div class="mods-layout">
+            <ul class="mod-list" id="modList" aria-label="已安装的模组"></ul>
+            <aside class="mod-detail" id="modDetail" aria-live="polite"></aside>
+        </div>
+        <div class="bar"><button class="btn" data-back>← 返回 <kbd>Esc</kbd></button></div>
     </section>
     <section id="native" class="view" aria-labelledby="nativeTitle">
         <div class="head"><h2 id="nativeTitle">原生 DSH 工作区</h2><button class="btn" data-back>返回</button></div>
@@ -313,6 +343,9 @@
 
 <footer id="status" aria-live="polite"></footer>
 
+<div id="modDropOverlay" aria-hidden="true"><div class="box"><div class="big">松开，安装模组</div><small>文件夹或 .zip 都可以</small></div></div>
+<dialog id="modDialog" class="mod-dialog" aria-labelledby="modDialogTitle"></dialog>
+
 <div id="busy" role="status" aria-live="assertive">
     <div class="box"><div class="hand" id="busyText">正在进入<span class="dots"></span></div><p class="sub" style="font-size:14px">首次启动可能要半分钟。</p></div>
 </div>
@@ -320,6 +353,7 @@
 <script type="module">
 import { createCharacterEditor, nameInitial } from '/launcher/editor.mjs';
 import { PRESETS, makeTuning, personalitySeed } from '/launcher/personality-points.mjs';
+import { createModManager } from '/launcher/mods.mjs';
 
 const PAGE_SESSION = '__SESSION_TOKEN__';
 const $ = id => document.getElementById(id);
@@ -368,7 +402,7 @@ function show(view) {
         home: $('continueBtn').hidden ? $('startBtn') : $('continueBtn'),
         characters: document.querySelector('#charGrid .selected:not(:disabled)') ?? document.querySelector('#charGrid .card:not(:disabled)'),
         worlds: document.querySelector('#worldGrid .selected:not(:disabled)') ?? document.querySelector('#worldGrid .card:not(:disabled)'),
-        characterEditor: $('edTitle'), native: $('nativeName'), management: $('managementTitle'),
+        characterEditor: $('edTitle'), native: $('nativeName'), management: $('managementTitle'), mods: $('modsTitle'),
     }[view];
     focusTarget?.focus();
 }
@@ -549,7 +583,7 @@ function renderStatus() {
         el('span', { class: `pill ${session.running ? 'ok' : ''}` }, session.running ? `${character(session.active?.characterId)?.name ?? '角色'}运行中` : '角色未运行'),
     ];
     if (session.ports && session.ports.relay !== 8790) pills.push(el('span', { class: 'pill', title: '默认端口被其他程序占用，已自动换用' }, `端口 ${session.ports.relay}`));
-    if (problems) pills.push(el('span', { class: 'pill bad' }, `${problems} 个清单文件无效`));
+    if (problems) pills.push(el('button', { class: 'pill bad', title: '打开模组管理查看', onclick: () => modManager.open() }, `${problems} 个模组或清单需要处理`));
     pills.push(el('button', { class: 'link', onclick: () => api('/api/open-logs', {}) }, '日志目录'));
     $('status').replaceChildren(...pills);
 }
@@ -733,6 +767,10 @@ $('nativeBtn').addEventListener('click', async () => {
 });
 $('leaveBridgeBtn').addEventListener('click', () => run('正在退出聊天桥', '/api/leave-bridge', {}, $('homeNotice')));
 $('settingsBtn').addEventListener('click', openSettings);
+const modManager = createModManager({ api, el, notice, $, showView: show, onChanged: refresh,
+    goCharacters: () => { show('characters'); } });
+$('modsBtn').addEventListener('click', () => modManager.open());
+modManager.load();
 $('quitBtn').addEventListener('click', async () => { await api('/api/close', {}); window.close(); document.body.replaceChildren(el('main', {}, el('p', { class: 'sub' }, '启动器已关闭，可以关掉这个页面。'))); });
 $('toWorldsBtn').addEventListener('click', toWorlds);
 $('editCharBtn').addEventListener('click', () => {
@@ -744,7 +782,7 @@ $('enterBtn').addEventListener('click', () => enter());
 for (const button of document.querySelectorAll('[data-back]')) button.addEventListener('click', back);
 
 document.addEventListener('keydown', event => {
-    if ($('busy').classList.contains('show')) return;
+    if ($('busy').classList.contains('show') || modManager.dialogOpen()) return;
     if (event.isComposing) return;
     if (event.key === 'Escape' && state.view !== 'home') { event.preventDefault(); back(); return; }
     // Enter confirms the current selection; on a focused card it also selects that card first.
@@ -761,7 +799,7 @@ document.addEventListener('keydown', event => {
 setInterval(() => api('/api/heartbeat', {}), 30_000);
 window.addEventListener('focus', refresh);
 setInterval(() => { if (document.visibilityState === 'visible' && !$('busy').classList.contains('show')) refresh(); }, 8_000);
-refresh().then(() => { if (location.hash === '#management') openSettings(); });
+refresh().then(() => { if (location.hash === '#management') openSettings(); if (location.hash === '#mods') modManager.open(); });
 </script>
 </body>
 </html>

@@ -13,6 +13,8 @@ const PAGE_FILES = {
     '/launcher/editor.mjs': ['../launcher/editor.mjs', 'text/javascript'],
     '/launcher/editor.css': ['../launcher/editor.css', 'text/css'],
     '/launcher/personality-points.mjs': ['../launcher/personality-points.mjs', 'text/javascript'],
+    '/launcher/mods.mjs': ['../launcher/mods.mjs', 'text/javascript'],
+    '/launcher/mods.css': ['../launcher/mods.css', 'text/css'],
 };
 
 function manifest(name) {
@@ -50,6 +52,7 @@ function createFixture() {
             switch (path) {
                 case '/api/catalog': return this.catalog();
                 case '/api/heartbeat': return { ok: true };
+                case '/api/mods': return { mods: [], studio: [], problems: [], folder: '' };
                 case '/api/characters/draft':
                     this.lastDraft = body;
                     return { ok: true, manifest: manifest(body.name || (body.kind === 'import' ? '旧卡' : '新角色')),
