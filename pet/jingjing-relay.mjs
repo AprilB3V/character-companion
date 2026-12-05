@@ -1005,7 +1005,7 @@ function isLoopbackHost(host) {
 const server = http.createServer(async (req, res) => {
   const path = req.url.split('?')[0]
   if (!isLoopbackHost(req.headers.host)) return sendJson(res, 403, { error: '只接受本机访问。' })
-  if (req.headers['x-companion-binding'] && req.headers['x-companion-binding'] !== 'jingjing') return sendJson(res, 409, { error: '当前角色已切换，请重新打开浮窗。' })
+  if (req.headers['x-companion-binding'] && req.headers['x-companion-binding'] !== 'jingjing') return sendJson(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' })
   if (await servePresentation(req, res)) return
   if (path.startsWith('/api/')) {
     try { return await handleLocalApi(req, res, path) } catch {

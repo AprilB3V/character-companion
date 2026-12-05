@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    RADIAL, REPLAY_GRACE_MS, RING_GUTTER, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
+    RADIAL, REPLAY_GRACE_MS, RING_GUTTER, applyEvent, bubbleTurns, createTurnStore, dayLabel, filterLifeItems, groupByDay, lifeItemView, radialLayout,
+    replyPlaceholder, shareKind, shareLabel, surfaceRequest,
 } from '../companion/model.mjs';
 
 const NOW = new Date(2026, 11, 5, 21, 30).getTime();
@@ -140,4 +141,33 @@ test('the ring gutter is enough to centre the ring on any point of her, and scre
     const clipped = radialLayout(4, { x: 640, y: 300 }, { left: 0, top: 0, right: 640, bottom: area.height });
     assert.equal(clipped.center.x, 640 - RING_GUTTER.x);
     assert.equal(clipped.center.y, 300);
+});
+
+test('desktop registration stays pending until the relay confirms a shared item', () => {
+    const store = createTurnStore();
+    for (const [id, reply, expected] of [
+        [1, { type: 'end', sharedItem: { id: 'promise-1' } }, 'marked'],
+        [2, { type: 'end' }, ''],
+        [3, { type: 'error' }, ''],
+    ]) {
+        const turn = applyEvent(store, { type: 'user', turn: id, text: '约好周五', shareRequested: true });
+        assert.equal(turn.registration, 'pending');
+        applyEvent(store, { ...reply, turn: id });
+        assert.equal(turn.registration, expected);
+    }
+});
+
+test('life items: share kind per entry, kind chips, carried-over origin and search', () => {
+    assert.equal(shareKind('probably-stolen'), 'promise');
+    assert.equal(shareKind('desktop'), 'marker');
+    assert.match(shareLabel('probably-stolen'), /约定/);
+    assert.match(shareLabel('desktop'), /标记/);
+    assert.deepEqual(lifeItemView({ kind: 'promise', sourceWorld: 'probably-stolen', text: '周五还灯' }, 'desktop'),
+        { kind: 'promise', label: '约定', text: '周五还灯', origin: '从当铺带回' });
+    assert.deepEqual(lifeItemView({ kind: 'marker', sourceWorld: 'desktop', text: '蓝色回形针' }, 'probably-stolen').origin, '从桌面带回');
+    assert.equal(lifeItemView({ kind: 'receipt', sourceWorld: 'probably-stolen', text: '台灯' }, 'probably-stolen').origin, '');
+    assert.equal(lifeItemView({ kind: 'weird', text: 1 }, 'desktop').label, '聊天');
+    const items = [{ text: 'Blue Clip' }, { text: '台灯' }];
+    assert.deepEqual(filterLifeItems(items, ' blue '), [items[0]]);
+    assert.deepEqual(filterLifeItems(items, ''), items);
 });

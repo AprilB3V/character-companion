@@ -34,6 +34,8 @@ async function listen(server) {
 async function modelFixture(req, res) {
     let text = '';
     for await (const chunk of req) text += chunk;
+    // Reachability probes reach the base URL as bodiless GETs; only chat completions carry messages.
+    if (req.method !== 'POST' || !text) { res.writeHead(404); return res.end(); }
     const { messages } = JSON.parse(text);
     const context = messages.map(message => message.content).join('\n');
     MODEL_REQUESTS.push(context);

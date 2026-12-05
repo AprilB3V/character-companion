@@ -88,8 +88,35 @@ test('deduplicates forwarded hit transitions, honors pointer capture, manual ove
     assert.deepEqual(runtime.mouse, [true, false, true, false, true]);
 });
 
-test('legacy and custom routes keep their old sizing and ignore new commands', async () => {
-    for (const env of [{ JINGJING_LEGACY_OVERLAY: '1' }, { CL_COMPANION_PACK: 'example' }]) {
+test('custom characters use the companion page too', async () => {
+    const runtime = await shell({ CL_COMPANION_PACK: 'example', CL_COMPANION_NAME: '小青' });
+    assert.equal(new URL(runtime.url).pathname + new URL(runtime.url).search, '/companion?shell=1');
+    assert.equal(runtime.options.resizable, false);
+    assert.equal(runtime.options.title, '小青');
+    assert.ok(runtime.menu.some(item => item.label === '摊开日记'));
+    runtime.send('surface', { mode: 'expanded', width: 740, height: 700, characterWidth: 270 });
+    assert.deepEqual(runtime.win.getBounds(), { x: 1036, y: 276, width: 740, height: 700 });
+});
+
+test('surface rejects invalid gutter on either axis and lets a valid margin extend beyond the work area', async () => {
+    const runtime = await shell();
+    const initial = runtime.win.getBounds();
+    const expanded = { mode: 'expanded', width: 1000, height: 700, characterWidth: 180, gutterX: 0, gutterY: 0 };
+    for (const axis of ['gutterX', 'gutterY']) {
+        for (const value of [401, 400.1, -1, NaN, Infinity, '100', null, undefined]) {
+            runtime.send('surface', { ...expanded, [axis]: value });
+            assert.deepEqual(runtime.win.getBounds(), initial, `${axis}=${value}`);
+            assert.equal(runtime.menu.find(item => item.label === '摊开日记').checked, false);
+        }
+    }
+    runtime.send('surface', expanded);
+    assert.deepEqual(runtime.win.getBounds(), { x: 776, y: 276, width: 1000, height: 700 });
+    runtime.send('surface', { ...expanded, gutterX: 400, gutterY: 400 });
+    assert.deepEqual(runtime.win.getBounds(), { x: 1176, y: 676, width: 1000, height: 700 });
+});
+
+test('legacy routes keep their old sizing and ignore new commands', async () => {
+    for (const env of [{ JINGJING_LEGACY_OVERLAY: '1' }, { JINGJING_LEGACY_OVERLAY: '1', CL_COMPANION_PACK: 'example' }]) {
         const runtime = await shell(env);
         assert.equal(new URL(runtime.url).pathname, '/overlay');
         assert.equal(runtime.options.resizable, true);
