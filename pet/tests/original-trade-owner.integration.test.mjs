@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { fork, spawn } from 'node:child_process';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 import { jingjingTemplate } from '../../vendor/CharacterLife-VideoCohost/examples/characters/jingjing.ts';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 import { createSave } from '../launcher/instance-saves.mjs';
@@ -85,15 +85,6 @@ async function writeJson(path, value) {
     await rename(pending, path);
 }
 
-async function availablePort() {
-    const socket = createServer();
-    socket.listen(0, '127.0.0.1');
-    await once(socket, 'listening');
-    const { port } = socket.address();
-    await new Promise(resolve => socket.close(resolve));
-    return port;
-}
-
 if (process.argv[2] === '--life-service') {
     await serveLife(process.argv[3], Number(process.argv[4]));
 } else test('live pawnshop command and receipt stay with their authorized save, service and game run', { timeout: 90000 }, async t => {
@@ -105,9 +96,11 @@ if (process.argv[2] === '--life-service') {
     const commandPath = join(readerDir, 'command.json');
     const resultPath = join(readerDir, 'command-result.json');
     const settingsPath = join(home, 'session.json');
-    const port = await availablePort();
-    const relayUrl = 'http://127.0.0.1:' + port;
+    // The first relay binds port 0 itself; restarts reuse its port, as the launcher does.
+    let port = 0;
+    let relayUrl;
     let relay;
+    let lastSettings = [];
     let a;
     let b;
     let scene;
@@ -118,16 +111,12 @@ if (process.argv[2] === '--life-service') {
     });
 
     async function stopRelay() {
-        if (!relay) return;
-        if (relay.exitCode === null && relay.signalCode === null) {
-            const done = once(relay, 'exit');
-            relay.kill();
-            await done;
-        }
+        await relay?.stop();
         relay = null;
     }
 
     async function settings(enabled, saveId) {
+        lastSettings = [enabled, saveId];
         const active = { worldId: 'probably-stolen', characterId: 'jingjing', ...(saveId && { saveId }) };
         await writeJson(settingsPath, { active, ports: { relay: port }, settings: { 'probably-stolen': { 'game-actions': enabled },
             ...(saveId && { ['probably-stolen/' + saveId]: { 'game-actions': enabled } }) } });
@@ -148,9 +137,9 @@ if (process.argv[2] === '--life-service') {
 
     async function connect(life, dbPath = life.dbPath, token = TOKEN) {
         await stopRelay();
-        relay = spawn(process.execPath, [fileURLToPath(new URL('../jingjing-relay.mjs', import.meta.url))], {
-            windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
-                PORT: String(port), CL_URL: life.url, CHARACTERLIFE_VIDEO_DB: dbPath, CHARACTERLIFE_API_TOKEN: token,
+        const start = relayPort => startService('jingjing-relay.mjs', {
+            env: { ...process.env,
+                PORT: String(relayPort), CL_URL: life.url, CHARACTERLIFE_VIDEO_DB: dbPath, CHARACTERLIFE_API_TOKEN: token,
                 CHARACTER_COMPANION_HOME: home, JINGJING_DATA_DIR: relayDir, JINGJING_GAME_STATE_PATH: statePath,
                 JINGJING_WORLD_TOKEN: WORLD_TOKEN, CL_TRADE_SETTINGS_PATH: settingsPath, JINGJING_GAME_ACTIONS: '0',
                 JINGJING_ALLOW_MOCK: '1', JINGJING_PROACTIVE: '0', JINGJING_TEXT_ONLY: '0', DEEPSEEK_API_KEY: '',
@@ -158,11 +147,19 @@ if (process.argv[2] === '--life-service') {
                 ASR_GLOSSARY_PATH: join(relayDir, 'glossary.json'),
             },
         });
-        let stderr = '';
-        relay.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(code => {
-            throw new Error('Relay exited ' + code + ' ' + stderr);
-        })]);
+        try {
+            relay = await start(port);
+        } catch (error) {
+            // Another process took the released port while the relay restarted: move to a fresh one.
+            if (port === 0 || error.code !== 'EADDRINUSE') throw error;
+            relay = await start(0);
+        }
+        if (relay.port !== port) {
+            // The grant file names the relay port, so publish the new address before any decision.
+            port = relay.port;
+            relayUrl = relay.origin;
+            await settings(...lastSettings);
+        }
         await trades();
     }
 

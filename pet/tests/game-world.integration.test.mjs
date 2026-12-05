@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 import { assembleRuntime } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/api/runtime-factory.ts';
 import { createApiServer } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/api/server.ts';
 import { MockProvider } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/conversation/providers/mock.ts';
@@ -24,10 +22,6 @@ test('game file -> relay -> real CL world route -> model context, without fabric
     const api = createApiServer({ runtime, port: 0, token: 'test-chat-token-123456', logger: () => {},
         stIdentityUserId: 'jingjing-video', world: { token: 'test-world-token-123456' } });
     const { url } = await api.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
     let relay;
     try {
         const session = await fetch(url + '/v1/sessions', { method: 'POST',
@@ -40,16 +34,15 @@ test('game file -> relay -> real CL world route -> model context, without fabric
             tradeProtocol: 2, eventSequence: 1, events: [{ id: 'fixture-game:1', runId: '2:run-2', actor: 'external',
                 type: 'item_bought', itemId: 'lamp', itemName: '台灯', amount: 120, at: Date.now() }] };
         await writeFile(statePath, JSON.stringify(snapshot));
-        relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
+        // The relay binds port 0 itself; its ready line reports the real port.
+        const service = await startService('relay.mjs', {
+            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
                 JINGJING_WORLD_TOKEN: 'test-world-token-123456', JINGJING_GAME_STATE_PATH: statePath,
                 CHARACTER_COMPANION_HOME: directory, CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_DATA_DIR: directory,
                 HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-            stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let errors = '';
-        relay.stderr.on('data', data => { errors += data; });
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
+        relay = service.child;
+        const port = service.port;
         const base = `http://127.0.0.1:${port}`;
         const deadline = Date.now() + 6000;
         while (runtime.world.observations(instanceId).length === 0 && Date.now() < deadline) {

@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { KERNEL_READY, startService } from './support/services.mjs';
 
 async function waitFor(url, child, errors) {
     const deadline = Date.now() + 12000;
@@ -36,35 +35,27 @@ test('the installed kernel routes Jingjing prompts to the configured gateway', {
         response.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
     });
     await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
-    const reservations = [http.createServer(), http.createServer(), http.createServer()];
-    for (const server of reservations) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const [kernelPort, consolePort, relayPort] = reservations.map(server => server.address().port);
-    for (const server of reservations) await new Promise(resolve => server.close(resolve));
+    // Kernel, console and relay bind port 0 themselves; ready lines report the real ports.
     const env = {
         ...process.env,
         CHARACTERLIFE_API_TOKEN: 'test-chat-token', CHARACTERLIFE_VIDEO_DB: join(directory, 'kernel.db'),
-        CHARACTERLIFE_PORT: String(kernelPort), CHARACTERLIFE_CONSOLE_PORT: String(consolePort),
+        CHARACTERLIFE_PORT: '0', CHARACTERLIFE_CONSOLE_PORT: '0',
         JINGJING_OVERLAY_DIR: directory, JINGJING_DATA_DIR: join(directory, 'data'),
         JINGJING_KNOWLEDGE_PATH: fileURLToPath(new URL('../knowledge/Probably-Stolen-鲸鲸知识库-v2.md', import.meta.url)),
         JINGJING_ALLOW_MOCK: '0', JINGJING_TEXT_ONLY: '1', JINGJING_THINKING: '0', JINGJING_PROACTIVE: '0',
         DEEPSEEK_API_KEY: 'test-model-key', DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + gateway.address().port,
-        DEEPSEEK_MODEL: 'test-gateway-model', PORT: String(relayPort), CL_URL: 'http://127.0.0.1:' + kernelPort,
+        DEEPSEEK_MODEL: 'test-gateway-model', PORT: '0',
         JINGJING_GAME_STATE_PATH: join(directory, 'no-game.json'), FRONTEND_HISTORY_DIR: join(directory, 'empty'),
     };
-    const children = [];
-    let errors = '';
-    const start = name => {
-        const child = spawn(process.execPath, [fileURLToPath(new URL('../' + name, import.meta.url))], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-        child.stderr.on('data', chunk => { errors += chunk; });
-        children.push(child);
-        return child;
-    };
+    const services = [];
     try {
-        const kernel = start('kernel-server.mjs');
-        await waitFor(env.CL_URL + '/healthz', kernel, () => errors);
-        const relay = start('relay.mjs');
-        const baseUrl = 'http://127.0.0.1:' + relayPort;
-        const status = await waitFor(baseUrl + '/api/status', relay, () => errors);
+        const kernel = await startService('kernel-server.mjs', { env, ready: KERNEL_READY });
+        services.push(kernel);
+        await waitFor(kernel.origin + '/healthz', kernel.child, kernel.output);
+        const relay = await startService('relay.mjs', { env: { ...env, CL_URL: kernel.origin } });
+        services.push(relay);
+        const baseUrl = relay.origin;
+        const status = await waitFor(baseUrl + '/api/status', relay.child, relay.output);
         assert.equal(status.cl.character.id, 'jingjing');
         assert.equal(status.model.mode, 'model');
         assert.equal(status.model.model, 'test-gateway-model');
@@ -84,13 +75,7 @@ test('the installed kernel routes Jingjing prompts to the configured gateway', {
         assert.ok(JSON.stringify(calls[0]).includes('鲸鲸'));
         assert.ok(!JSON.stringify(calls[0]).includes('沈知微'));
     } finally {
-        for (const child of children.reverse()) {
-            if (child.exitCode === null) {
-                const exited = once(child, 'exit');
-                child.kill();
-                await exited;
-            }
-        }
+        for (const service of services.reverse()) await service.stop();
         await new Promise(resolve => gateway.close(resolve));
         assert.ok(directory.startsWith(join(tmpdir(), 'jingjing-model-route-')));
         await rm(directory, { recursive: true, force: true });

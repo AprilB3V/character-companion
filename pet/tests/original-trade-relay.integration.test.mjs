@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 
 const QUESTION = '刚才是谁买了台灯？';
@@ -82,11 +82,8 @@ test('original relay checks all public chat formats and both overlay reply paths
         } else { frame({ type: 'end', ...native }); res.end(); }
     });
     await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-    const reserve = http.createServer();
-    await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
-    const port = reserve.address().port;
-    await new Promise(resolve => reserve.close(resolve));
-    const base = 'http://127.0.0.1:' + port;
+    // The relay binds port 0 itself; the grant file is rewritten with the real port once it is known.
+    let port = 0;
     const settingsPath = join(directory, 'settings.json');
     const setSettings = enabled => writeFile(settingsPath, JSON.stringify({ active: { worldId: 'probably-stolen', characterId: 'jingjing' },
         ports: { relay: port }, settings: { 'probably-stolen': { 'game-actions': enabled } } }));
@@ -108,21 +105,24 @@ test('original relay checks all public chat formats and both overlay reply paths
             return result;
         };
         syncBuiltinESMExports();`);
-    const relay = spawn(process.execPath, ['--import', pathToFileURL(hookPath).href, fileURLToPath(new URL('../jingjing-relay.mjs', import.meta.url))], {
-        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, PORT: String(port), CL_URL: 'http://127.0.0.1:' + upstream.address().port, CHARACTERLIFE_API_TOKEN: 'owner',
+    const service = await startService('jingjing-relay.mjs', {
+        execArgv: ['--import', pathToFileURL(hookPath).href],
+        env: { ...process.env, PORT: '0', CL_URL: 'http://127.0.0.1:' + upstream.address().port, CHARACTERLIFE_API_TOKEN: 'owner',
             CHARACTER_COMPANION_HOME: directory, JINGJING_GAME_STATE_PATH: statePath, JINGJING_DATA_DIR: directory, FRONTEND_HISTORY_DIR: join(directory, 'empty'),
             JINGJING_PROACTIVE: '0', JINGJING_WORLD_TOKEN: 'world', CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_THINKING: '1',
             CL_TRADE_SETTINGS_PATH: settingsPath, JINGJING_ALLOW_MOCK: '0', DEEPSEEK_API_KEY: 'isolated-test',
             DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + upstream.address().port, JINGJING_GAME_ACTIONS: '0' },
     });
+    const relay = service.child;
+    const base = service.origin;
+    port = service.port;
+    await setSettings(false);
     const post = (path, input, token = 'owner') => fetch(base + path, { method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-request-id': 'keep-me' }, body: JSON.stringify(input) });
     const events = [];
     const controller = new AbortController();
     let collecting;
     try {
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error('Relay failed to start'); })]);
         const response = await fetch(base + '/events?presentation=1', { signal: controller.signal });
         collecting = (async () => {
             const decoder = new TextDecoder();

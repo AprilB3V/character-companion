@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -30,23 +29,16 @@ async function withRelay(run, { firstReplyDelayMs = 0, replyFor = () => '好的�
         response.end(JSON.stringify({ reply: replyFor(message.text) }));
     });
     await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
 
-    const relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: `http://127.0.0.1:${upstream.address().port}`,
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: `http://127.0.0.1:${upstream.address().port}`,
             HISTORY_DB: join(tempDir, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(tempDir, 'empty'),
             MIC_SETTINGS_PATH: join(tempDir, 'microphone.json'), JINGJING_WORLD_TOKEN: '',
             CHARACTERLIFE_API_TOKEN: 'test-only-token', ASR_URL: `http://127.0.0.1:${upstream.address().port}` },
-        stdio: ['ignore', 'pipe', 'pipe'],
     });
-    await Promise.race([
-        once(relay.stdout, 'data'),
-        once(relay, 'exit').then(([code]) => { throw new Error(`Relay exited ${code}`); }),
-    ]);
-    const baseUrl = `http://127.0.0.1:${port}`;
+    const relay = service.child;
+    const baseUrl = service.origin;
 
     // Collect SSE events in the background.
     const events = [];

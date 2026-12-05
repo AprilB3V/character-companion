@@ -66,7 +66,7 @@ export async function startDesktopRelay() {
     const page = (await readFile(new URL('./desktop-overlay.html', import.meta.url), 'utf8'))
         .replace(/__(?:CHARACTER_NAME|BINDING|PORTRAIT|ENTRY|ENTRY_NAME)__/g, token => replacements[token]);
     const upstream = new URL(process.env.CL_URL ?? 'http://127.0.0.1:8787');
-    const port = Number(process.env.PORT ?? 8790);
+    let port = Number(process.env.PORT ?? 8790);
     let instance = null;
     const journal = game ? new TradeJournal(join(dataDir, 'trade-actions.sqlite')) : null;
     async function tradeAccess() {
@@ -205,7 +205,12 @@ export async function startDesktopRelay() {
             return send(res, 500, { error: '本地服务暂时不可用。' });
         }
     });
-    server.listen(port, '127.0.0.1', () => console.log(`Desktop overlay ready at http://127.0.0.1:${port}/overlay`));
+    server.listen(port, '127.0.0.1', () => {
+        // PORT=0 lets the OS pick a free port; the host check and trade grant use the bound one.
+        port = server.address().port;
+        process.env.PORT = String(port);
+        console.log(`Desktop overlay ready at http://127.0.0.1:${port}/overlay`);
+    });
     const poll = trader && setInterval(() => { void trader.poll().catch(error => console.error('Trade poll:', error.message)); }, 2000);
     poll?.unref?.();
     server.on('close', () => { clearInterval(poll); journal?.close(); store.close(); });

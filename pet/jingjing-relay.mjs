@@ -1059,10 +1059,13 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
+  // PORT=0 lets the OS pick a free port; report and publish the bound one.
+  const { port } = server.address()
+  process.env.PORT = String(port)
   console.log(`鲸鲸浮窗中转已启动`)
-  console.log(`  语音前端的 LLM 地址填：http://127.0.0.1:${PORT}/v1   （token 不变）`)
-  console.log(`  浮窗页面：           http://127.0.0.1:${PORT}/overlay`)
-  console.log(`  测试一条消息：       http://127.0.0.1:${PORT}/demo`)
+  console.log(`  语音前端的 LLM 地址填：http://127.0.0.1:${port}/v1   （token 不变）`)
+  console.log(`  浮窗页面：           http://127.0.0.1:${port}/overlay`)
+  console.log(`  测试一条消息：       http://127.0.0.1:${port}/demo`)
   console.log(`  转发到 CL：          ${UPSTREAM.origin}`)
 })
 

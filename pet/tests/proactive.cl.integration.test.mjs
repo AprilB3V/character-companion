@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 const VENDOR = '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src';
 const { assembleRuntime, createApiServer } = await import(`${VENDOR}/api/index.ts`);
 const { MockProvider } = await import(`${VENDOR}/index.ts`);
@@ -52,20 +51,15 @@ async function withStack(run) {
         configureInstance: (instance, context) => new JingjingGameAdapter({ instance, ...context, knowledge }) });
     const api = createApiServer({ runtime, port: 0, token: TOKEN, logger: () => {}, stIdentityUserId: 'jingjing-video', world: { token: 'test-world-token-123456' } });
     const { url } = await api.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
-    const relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-        env: { ...process.env, PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
             JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'), JINGJING_EVENT_LOG: join(directory, 'events.jsonl'),
             JINGJING_GAME_EVENTS_DIR: eventsDir, JINGJING_PROACTIVE_LOG_DIR: logDir,
             HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-        stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let errors = '';
-    relay.stderr.on('data', data => { errors += data; });
-    await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
+    const relay = service.child;
+    const port = service.port;
     const base = `http://127.0.0.1:${port}`;
     const events = [];
     const abort = new AbortController();

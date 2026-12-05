@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 // Use the kernel copy the cohost adapter itself imports (vendor submodule), so both share one module instance.
 const VENDOR = '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src';
 const { assembleRuntime, createApiServer } = await import(`${VENDOR}/api/index.ts`);
@@ -32,10 +32,6 @@ test('overlay director hotkey -> relay -> owner console -> season director', { t
     const { url } = await api.listen();
     const ownerConsole = createConsoleServer({ runtime, token: CONSOLE_TOKEN, port: 0 });
     const consoleAddress = await ownerConsole.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
     let relay;
     try {
         const session = await fetch(url + '/v1/sessions', { method: 'POST',
@@ -52,16 +48,16 @@ test('overlay director hotkey -> relay -> owner console -> season director', { t
         await runtime.runtimeManager.syncWorld(instanceId);
         assert.deepEqual(adapter.season.state().progress.map(item => item.beatId), ['W0']);
 
-        relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
+        // The relay binds port 0 itself; its ready line reports the real port.
+
+        const service = await startService('relay.mjs', {
+            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
                 CHARACTERLIFE_CONSOLE_URL: consoleAddress.url, CHARACTERLIFE_CONSOLE_TOKEN: CONSOLE_TOKEN,
                 JINGJING_WORLD_TOKEN: '', JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'),
                 HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-            stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let errors = '';
-        relay.stderr.on('data', data => { errors += data; });
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
+        relay = service.child;
+        const port = service.port;
         const base = `http://127.0.0.1:${port}`;
         const press = (event, headers = {}) => fetch(base + '/api/director', { method: 'POST',
             headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ event }) });

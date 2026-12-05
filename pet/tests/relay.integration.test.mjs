@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 
 test('relay forwards replies, saves history across restarts, and keeps demos out of records', { timeout: 20000 }, async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'jingjing-relay-'));
@@ -54,34 +52,21 @@ test('relay forwards replies, saves history across restarts, and keeps demos out
         }
     });
     await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
     let relay;
+    let baseUrl;
     async function startRelay() {
-        relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: `http://127.0.0.1:${upstream.address().port}`,
+        // Each start binds a fresh port; history and settings persist in tempDir.
+        relay = await startService('relay.mjs', {
+            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: `http://127.0.0.1:${upstream.address().port}`,
                 HISTORY_DB: join(tempDir, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(tempDir, 'empty'),
                 MIC_SETTINGS_PATH: join(tempDir, 'microphone.json'), JINGJING_WORLD_TOKEN: '',
                 CHARACTERLIFE_API_TOKEN: 'test-only-token', ASR_URL: `http://127.0.0.1:${upstream.address().port}` },
-            stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let errors = '';
-        relay.stderr.on('data', chunk => { errors += chunk; });
-        await Promise.race([
-            once(relay.stdout, 'data'),
-            once(relay, 'exit').then(([code]) => { throw new Error(`Relay exited ${code}: ${errors}`); }),
-        ]);
+        baseUrl = relay.origin;
     }
     async function stopRelay() {
-        if (relay && relay.exitCode === null) {
-            const exited = once(relay, 'exit');
-            relay.kill();
-            await exited;
-        }
+        await relay?.stop();
     }
-    const baseUrl = `http://127.0.0.1:${port}`;
     try {
         await startRelay();
         const avatar = await fetch(baseUrl + '/assets/jingjing-avatar.png');

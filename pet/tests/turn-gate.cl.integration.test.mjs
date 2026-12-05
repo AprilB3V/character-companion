@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 import test from 'node:test';
+import { startService } from './support/services.mjs';
 import { assembleRuntime } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/api/runtime-factory.ts';
 import { createApiServer } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/api/server.ts';
 import { MockProvider } from '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src/conversation/providers/mock.ts';
@@ -32,21 +30,16 @@ test('an interrupted reply is committed once in real CL, and the follow-up sends
     const runtime = assembleRuntime({ dbPath: ':memory:', worldId: 'world_jingjing_video', provider });
     const api = createApiServer({ runtime, port: 0, token: 'test-chat-token-123456', logger: () => {}, stIdentityUserId: 'jingjing-video' });
     const { url } = await api.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
     let relay;
     try {
-        relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
+        // The relay binds port 0 itself; its ready line reports the real port.
+        const service = await startService('relay.mjs', {
+            env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: 'test-chat-token-123456',
                 JINGJING_WORLD_TOKEN: '', JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'),
                 HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-            stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let errors = '';
-        relay.stderr.on('data', data => { errors += data; });
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
+        relay = service.child;
+        const port = service.port;
         const base = `http://127.0.0.1:${port}`;
         const say = text => fetch(base + '/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ text, durationMs: 600 }) });
