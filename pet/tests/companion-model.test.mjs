@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    REPLAY_GRACE_MS, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, replyPlaceholder, surfaceRequest,
+    RADIAL, REPLAY_GRACE_MS, applyEvent, bubbleTurns, createTurnStore, dayLabel, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
 } from '../companion/model.mjs';
 
 const NOW = new Date(2026, 11, 5, 21, 30).getTime();
@@ -92,4 +92,25 @@ test('placeholders and surface requests', () => {
     assert.equal(replyPlaceholder('complete'), '');
     assert.deepEqual(surfaceRequest('expanded'), { mode: 'expanded', width: 740, height: 700, characterWidth: 270 });
     assert.deepEqual(surfaceRequest('anything'), { mode: 'compact', width: 640, height: 560, characterWidth: 270 });
+});
+
+test('radial menu buttons never overlap and stay inside the window, even at the edges', () => {
+    const { buttonWidth: width, buttonHeight: height } = RADIAL;
+    const viewport = { width: 640, height: 560 };
+    for (const count of [2, 3, 4]) {
+        for (const point of [{ x: 320, y: 280 }, { x: 5, y: 5 }, { x: 635, y: 5 }, { x: 5, y: 555 }, { x: 635, y: 555 }]) {
+            const { center, buttons } = radialLayout(count, point, viewport);
+            const rects = buttons.map(({ x, y }) => ({ left: center.x + x - width / 2, top: center.y + y - height / 2 }));
+            for (const rect of rects) {
+                assert.ok(rect.left >= 0 && rect.left + width <= viewport.width, `inside horizontally (${count} at ${point.x},${point.y})`);
+                assert.ok(rect.top >= 0 && rect.top + height <= viewport.height, `inside vertically (${count} at ${point.x},${point.y})`);
+            }
+            for (let a = 0; a < rects.length; a++) {
+                for (let b = a + 1; b < rects.length; b++) {
+                    const apart = Math.abs(rects[a].left - rects[b].left) >= width || Math.abs(rects[a].top - rects[b].top) >= height;
+                    assert.ok(apart, `buttons ${a} and ${b} overlap with ${count} items at ${point.x},${point.y}`);
+                }
+            }
+        }
+    }
 });

@@ -95,6 +95,25 @@ test('companion page: bubbles from live events, journal from history, shell cont
         const hits = await page.evaluate(() => window.__shellLog.filter(([command]) => command === 'hit').map(([, value]) => value));
         assert.deepEqual(hits.slice(-2), [false, true]);
 
+        // Right-click ring: with the shell present all four buttons show, none overlap, all inside the window.
+        const stageBox = await page.locator('#stage').boundingBox();
+        await page.mouse.click(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height * 0.45, { button: 'right' });
+        // Measure after the pop-in animation (it starts at 60% scale and would hide overlaps).
+        await page.waitForFunction(() => [...document.querySelectorAll('#radial button')].every(button => button.getAnimations().every(animation => animation.playState === 'finished')));
+        const ring = await page.locator('#radial button').evaluateAll(buttons => buttons.map(button => {
+            const rect = button.getBoundingClientRect();
+            return { label: button.textContent, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        }));
+        assert.deepEqual(ring.map(item => item.label), ['说话', '摊开日记', '更多…', '藏起来']);
+        for (const [index, a] of ring.entries()) {
+            assert.ok(a.left >= 0 && a.top >= 0 && a.right <= 640 && a.bottom <= 560, `${a.label} stays inside the window`);
+            for (const b of ring.slice(index + 1)) {
+                assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${a.label} and ${b.label} overlap`);
+            }
+        }
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#radial').isHidden(), true);
+
         // Opening the journal asks the shell for the expanded size and renders history by day.
         relay.state.history = [
             { id: 'a', userText: '今天有点累', assistantText: '又熬夜了吧？早点睡。', status: 'complete', createdAt: Date.now() - 1000, source: 'relay' },

@@ -2,7 +2,7 @@
 // Data comes only from the relay (/events, /history, /api/chat, /api/status); nothing here is mocked.
 import { createStage } from './stage.mjs';
 import {
-    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, groupByDay, replyPlaceholder, surfaceRequest,
+    BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, groupByDay, radialLayout, replyPlaceholder, surfaceRequest,
 } from './model.mjs';
 
 const $ = id => document.getElementById(id);
@@ -394,16 +394,14 @@ canvas.addEventListener('contextmenu', event => {
         ...(shell ? [['更多…', () => shell.send('menu')], ['藏起来', () => shell.send('hide')]] : []),
     ];
     const radial = $('radial');
-    radial.style.left = event.clientX + 'px';
-    radial.style.top = event.clientY + 'px';
-    const spread = Math.PI * 0.75;
-    const startAngle = side === 'right' ? Math.PI + Math.PI / 8 : -Math.PI / 8 - spread;
+    const { center, buttons } = radialLayout(items.length, { x: event.clientX, y: event.clientY }, { width: innerWidth, height: innerHeight });
+    radial.style.left = center.x + 'px';
+    radial.style.top = center.y + 'px';
     radial.replaceChildren(...items.map(([label, action], index) => {
-        const angle = startAngle + (items.length > 1 ? index * spread / (items.length - 1) : 0);
         const button = el('button', '', label);
         button.type = 'button';
-        button.style.left = Math.cos(angle) * 96 + 'px';
-        button.style.top = Math.sin(angle) * 76 + 'px';
+        button.style.left = buttons[index].x + 'px';
+        button.style.top = buttons[index].y + 'px';
         button.onclick = () => { radial.hidden = true; action(); };
         return button;
     }));

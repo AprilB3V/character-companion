@@ -146,3 +146,26 @@ export function surfaceRequest(mode) {
     const size = LAYOUT[mode];
     return { mode, width: size.width, height: size.height, characterWidth: LAYOUT.character.width };
 }
+
+// Right-click ring: buttons spread over the half circle above the click point. The horizontal radius keeps the
+// two top buttons at least one button width apart, and the whole ring is shifted back inside the viewport.
+export const RADIAL = Object.freeze({ buttonWidth: 84, buttonHeight: 32, gap: 12, radiusY: 84, margin: 6 });
+
+export function radialLayout(count, point, viewport) {
+    const { buttonWidth, buttonHeight, gap, radiusY, margin } = RADIAL;
+    const radiusX = count > 1 ? Math.max(118, buttonWidth + gap) : 0;
+    const angles = Array.from({ length: count }, (_, index) => count > 1 ? Math.PI + index * Math.PI / (count - 1) : -Math.PI / 2);
+    const offsets = angles.map(angle => ({ x: Math.cos(angle) * radiusX, y: Math.sin(angle) * (count > 1 ? radiusY : 0) }));
+    const halfW = buttonWidth / 2;
+    const halfH = buttonHeight / 2;
+    const minX = Math.min(...offsets.map(item => item.x)) - halfW;
+    const maxX = Math.max(...offsets.map(item => item.x)) + halfW;
+    const minY = Math.min(...offsets.map(item => item.y)) - halfH;
+    const maxY = Math.max(...offsets.map(item => item.y)) + halfH;
+    const clamp = (value, low, high) => low > high ? (low + high) / 2 : Math.min(high, Math.max(low, value));
+    const center = {
+        x: clamp(point.x, margin - minX, viewport.width - margin - maxX),
+        y: clamp(point.y, margin - minY, viewport.height - margin - maxY),
+    };
+    return { center, buttons: offsets.map(offset => ({ x: Math.round(offset.x), y: Math.round(offset.y) })) };
+}
