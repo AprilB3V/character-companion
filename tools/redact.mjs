@@ -126,6 +126,8 @@ export function findReleaseFindings(path, source, local) {
         if (path === 'plugins/bundled.allow.json' && rule === 'long-secret') return !(/^[a-f0-9]{64}$/.test(value) && new RegExp(String.raw`"cl\.[a-z0-9.-]+"\s*:\s*"` + value + '"').test(source))
         if (rule !== 'key-assignment') return true
         if (module === 'studio/server') return value !== 'token=${token'
+        // A redaction pattern named after what it catches, not a credential.
+        if (module === 'api/web-search') return !/^CONTACT_OR_SECRET\s*=\s*\//.test(value)
         if (module === 'console/model-api' || module === 'conversation/providers/model-settings') {
             return value !== "'CHARACTERLIFE_MODEL_API_KEY' : 'DEEPSEEK_API_KEY'"
         }
