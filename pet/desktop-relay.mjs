@@ -232,7 +232,8 @@ export async function startDesktopRelay() {
                     : { runId: null, capturedAt: null, cash: null, mode };
                 await request('/v1/companion/scene', projection, undefined, readerToken);
             }
-            const result = await request('/v1/messages', { text, ...(shareAs && { shareAs }) }, id);
+            const screen = observer && await observer.screenContext(body.observing === true).catch(() => null);
+            const result = await request('/v1/messages', { text, ...(shareAs && { shareAs }), ...(screen && { screen }) }, id);
             if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Missing reply.');
             store.save({ ...record, assistantText: result.reply, status: 'complete' });
             return send(res, 200, { reply: result.reply, state: result.state, replySource: result.replySource,

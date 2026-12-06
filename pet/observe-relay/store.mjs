@@ -16,6 +16,36 @@ const CATEGORY_LABELS = {
     meeting: '开会', chat: '聊天', office: '处理文档', other: '使用应用',
 };
 
+const APP_NAMES = {
+    chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', brave: 'Brave', opera: 'Opera', code: 'VS Code',
+    claude: 'Claude', explorer: '文件资源管理器', notepad: '记事本', winword: 'Word', excel: 'Excel', powerpnt: 'PowerPoint',
+    wps: 'WPS', obsidian: 'Obsidian', notion: 'Notion', steam: 'Steam', bilibili: '哔哩哔哩', potplayermini64: 'PotPlayer',
+};
+const BROWSER_SUFFIX = /\s+[-–—]\s+(?:Google Chrome|Microsoft​? Edge|Mozilla Firefox|Brave|Opera|Visual Studio Code|Claude)$/u;
+const CJK = '\\u3400-\\u9fff\\uf900-\\ufaff\\u3000-\\u303f\\uff00-\\uffef';
+
+// "chrome.exe" -> "Chrome": the summary is read by the character, not by a log parser.
+export function appLabel(app) {
+    if (typeof app !== 'string' || !app) return null;
+    const key = app.replace(/\.exe$/iu, '');
+    return APP_NAMES[key.toLowerCase()] ?? key;
+}
+
+// Windows OCR separates CJK characters with spaces and picks up toolbar fragments.
+// Join the characters again and keep only tokens that carry some text.
+export function cleanOcr(value, limit = 60) {
+    if (typeof value !== 'string') return null;
+    const joined = value.replace(new RegExp('([' + CJK + '])\\s+(?=[' + CJK + '])', 'gu'), '$1');
+    const tokens = joined.split(/\s+/u).filter(token => {
+        const cjk = (token.match(new RegExp('[\\u3400-\\u9fff]', 'gu')) ?? []).length;
+        const word = (token.match(/[A-Za-z0-9]/gu) ?? []).length;
+        return cjk >= 2 || word >= 3 || (cjk >= 1 && word >= 1);
+    });
+    const seen = new Set();
+    const kept = tokens.filter(token => !seen.has(token) && seen.add(token));
+    return Array.from(kept.join(' ')).slice(0, limit).join('') || null;
+}
+
 // Free text is never a transport for an image, including provider output and skipped reasons.
 function textOnly(value, limit) {
     if (typeof value !== 'string' || /data\s*:/iu.test(value)) return null;
@@ -33,10 +63,12 @@ function makeRow(observation) {
         ? observation.category : 'other';
     const app = skipped ? null : textOnly(observation.app, 128);
     const title = skipped ? null : textOnly(observation.title, 256);
-    const ocr = skipped ? null : textOnly(observation.ocr, 32);
-    const details = [title && textOnly(title, 40), ocr && !title?.includes(ocr) && ocr].filter(Boolean).join('，');
+    const shortTitle = title && textOnly(title.replace(BROWSER_SUFFIX, ''), 40);
+    const ocr = skipped ? null : cleanOcr(observation.ocr);
+    const label = appLabel(app);
     const summary = skipped ? (category === 'chat' ? '在聊天' : null)
-        : textOnly('主人正在' + (app ? ' ' + app + ' 里' : '') + CATEGORY_LABELS[category] + (details ? '，' + details : ''), 80);
+        : textOnly('主人在' + (label ? ' ' + label + ' 里' : '') + CATEGORY_LABELS[category]
+            + (shortTitle ? '：' + shortTitle : '') + (ocr ? '；窗口上的字：' + ocr : ''), 120);
     return {
         v: 1, id, at: new Date(at).toISOString(), app, category, title,
         tier: !skipped && ['window', 'diff', 'ocr'].includes(observation.tier) ? observation.tier : null,
