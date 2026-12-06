@@ -216,3 +216,17 @@ test('a reopened relay settles ignored feedback once and a later click replaces 
     assert.equal((await fx.api.store.loadBudget()).intervalMin, 16);
     assert.equal((await fx.api.store.get(row.id)).feedback, 'ok');
 });
+
+test('only the first look of a session asks the host to let her speak', async t => {
+    const fx = await fixture(t);
+    assert.equal((await fx.api.observe(fx.row({ visionAllowed: false }))).wantImage, false);
+    await nextTurn();
+    assert.equal(fx.calls[0].input.first, true);
+    await fx.finish(0, { silent: true });
+    fx.advance(6 * 60_000);
+    await fx.api.observe(fx.row({ visionAllowed: false }));
+    await nextTurn();
+    assert.equal(fx.calls.length, 2);
+    assert.equal(fx.calls[1].input.first, undefined);
+    await fx.finish(1, { silent: true });
+});

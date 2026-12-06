@@ -15,6 +15,8 @@ export function createObserver({ dataDir, character, conversations, capabilities
     let quietNow = false;
     let quietRevision = 0;
     let closed = false;
+    // The first look of a session should be noticeable: the host may let her speak on it.
+    let firstLook = true;
 
     // Serialize budget reservations and journal mutations, leaving model I/O outside the queue.
     function serial(work) {
@@ -114,7 +116,8 @@ export function createObserver({ dataDir, character, conversations, capabilities
                 active = null;
                 return false;
             }
-            const outcome = think({ text: row.summary, interests, ...(image && { image }) }, task.controller.signal);
+            const outcome = think({ text: row.summary, interests, ...(image && { image }), ...(firstLook && { first: true }) }, task.controller.signal);
+            firstLook = false;
             background(outcome.catch(() => null).then(result => serial(async () => {
                 try { await finish(task, result); } finally { active = null; }
             })));

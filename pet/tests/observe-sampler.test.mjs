@@ -65,27 +65,23 @@ test('PowerShell worker environments omit the relay token with Windows variable-
     assert.deepEqual(samplerEnv.workerEnvironment({ Jingjing_Observe_Token: 'dummy', PATH: 'local' }), { PATH: 'local' });
 });
 
-test('local OCR pipes image bytes on stdin and handles unavailable language packs or invalid output', async () => {
+test('local OCR goes through the shared worker and tolerates missing engines or replies', async () => {
     const png = Buffer.from([137, 80, 78, 71]);
-    for (const [output, expected] of [['{"text":"sample"}', 'sample'], ['null', null], ['?', null]]) {
-        const result = await ocr.recognizeText(png, {
-            platform: 'win32',
-            run(command, args, options, done) {
-                assert.equal(command, 'powershell.exe');
-                assert.equal(args.at(-1).split(/[\\/]/).at(-1), 'ocr.ps1');
-                assert.equal(options.windowsHide, true);
-                const stdin = new PassThrough();
-                stdin.once('data', chunk => assert.deepEqual(chunk, png));
-                stdin.once('finish', () => done(null, output));
-                return { stdin };
+    for (const [reply, expected] of [[{ text: 'sample' }, 'sample'], [{ text: null }, null], [null, null]]) {
+        const worker = {
+            async request(op, data, options) {
+                assert.equal(op, 'ocr');
+                assert.equal(data.png, png.toString('base64'));
+                assert.equal(options.timeoutMs, 9000);
+                return reply;
             },
-        });
-        assert.equal(result, expected);
+        };
+        assert.equal(await ocr.recognizeText(png, { platform: 'win32', worker }), expected);
     }
 });
 
 test('cancellation or unsupported platforms skip OCR', async () => {
     for (const options of [{ platform: 'linux' }, { platform: 'win32', signal: AbortSignal.abort() }]) {
-        assert.equal(await ocr.recognizeText(Buffer.of(1), { ...options, run: assert.fail }), null);
+        assert.equal(await ocr.recognizeText(Buffer.of(1), { ...options, worker: { request: assert.fail } }), null);
     }
 });

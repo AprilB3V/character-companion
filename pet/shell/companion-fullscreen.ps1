@@ -130,43 +130,8 @@ function Get-ProcessInfo([uint32]$foregroundId) {
     return @{ processName = $names[0]; parentNames = @($names | Select-Object -Skip 1) }
 }
 
-if ($Observe) {
-    try {
-        Add-Type -AssemblyName WindowsBase,UIAutomationTypes,UIAutomationClient
-        $references = @([System.Windows.Automation.AutomationElement].Assembly.Location,
-            [System.Windows.Automation.AutomationProperty].Assembly.Location, [System.Windows.DependencyObject].Assembly.Location)
-        Add-Type -ReferencedAssemblies $references -TypeDefinition @'
-using System.Threading.Tasks;
-using System.Windows.Automation;
-
-public static class CompanionFocus
-{
-    private static Task<bool?> pending;
-
-    private static bool? Query()
-    {
-        try {
-            var focused = AutomationElement.FocusedElement;
-            if (focused == null) return null;
-            var value = focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true);
-            return value as bool?;
-        } catch {
-            return null;
-        }
-    }
-
-    public static bool? Read()
-    {
-        // A blocked accessibility provider gets at most one worker and never delays L0 indefinitely.
-        if (pending != null && !pending.IsCompleted) return null;
-        pending = Task.Run(new System.Func<bool?>(Query));
-        return pending.Wait(500) ? pending.Result : null;
-    }
-}
-'@
-        $canQueryFocus = $true
-    } catch { $canQueryFocus = $false }
-}
+# The password-field check runs in the observe worker right before a capture, never per sample:
+# UI Automation calls into the foreground app and can stutter games and editors.
 
 $lastId = $null
 while ($true) {
@@ -179,10 +144,7 @@ while ($true) {
                 $lastId = $sample.processId
             }
             $isPassword = $null
-            if ($canQueryFocus) {
-                $isPassword = [CompanionFocus]::Read()
-            }
-            # UI Automation and process lookups may outlast a tab or foreground change.
+            # Process lookups may outlast a tab or foreground change.
             $current = [CompanionForeground]::Read($true)
             if ($null -ne $current -and $current.windowId -eq $sample.windowId -and
                 $current.processId -eq $sample.processId -and $current.title -ceq $sample.title) {
