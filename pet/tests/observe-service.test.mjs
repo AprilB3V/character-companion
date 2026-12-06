@@ -246,3 +246,10 @@ test('chat turns get the screen state and only recent looks', async t => {
     assert.match(context.recent[1], /^\d\d:\d\d 主人在 Chrome 里.*：闲鱼；窗口上的字：闲鱼搜索$/u);
     assert.ok(!JSON.stringify(context).includes('旧文档') && !JSON.stringify(context).includes('private'));
 });
+
+test('OCR noise does not count as text when deciding whether to look at the frame', async t => {
+    const wordy = await fixture(t);
+    assert.equal((await wordy.api.observe(wordy.row({ ocr: '设计文档修改草稿'.repeat(6) }))).wantImage, false);
+    const noisy = await fixture(t);
+    assert.equal((await noisy.api.observe(noisy.row({ ocr: 'x ◎ 9 Q · 1 | '.repeat(12) }))).wantImage, true);
+});

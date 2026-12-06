@@ -1,6 +1,6 @@
 import { BUBBLE_HOLD_MS, dayKey } from '../companion/model.mjs';
 import { applyFeedback, assessBudget, recordSpeech, recordThink, rollBudget } from './budget.mjs';
-import { ObservationStore } from './store.mjs';
+import { ObservationStore, cleanOcr } from './store.mjs';
 import { observeError, readObservation, validFrameImage } from './input.mjs';
 
 const FRAME_WINDOW_MS = 10_000;
@@ -35,7 +35,8 @@ export function createObserver({ dataDir, character, conversations, capabilities
         return rollBudget(await store.loadBudget(), now());
     }
     function assess(state, observation) {
-        return assessBudget(state, { ...observation, now: now(), replying: chatting > 0 || Boolean(active) || quietNow, lastChatAt });
+        // Toolbar fragments are not text: a window whose OCR is mostly noise still counts as sparse and may get a frame.
+        return assessBudget(state, { ...observation, ocr: cleanOcr(observation.ocr), now: now(), replying: chatting > 0 || Boolean(active) || quietNow, lastChatAt });
     }
     async function feedback(turn, value) {
         const row = await store.get(turn);

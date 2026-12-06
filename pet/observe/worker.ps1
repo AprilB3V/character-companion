@@ -128,7 +128,7 @@ function Invoke-Capture($request) {
     $left = [int]$request.left; $top = [int]$request.top; $right = [int]$request.right; $bottom = [int]$request.bottom
     $width = [int]$request.width; $height = [int]$request.height
     $windowId = [long]$request.windowId
-    if ($width -le 0 -or $height -le 0 -or $width -gt 1280 -or $height -gt 1280 -or $right -le $left -or $bottom -le $top) {
+    if ($width -le 0 -or $height -le 0 -or $width -gt 4096 -or $height -gt 4096 -or $right -le $left -or $bottom -le $top) {
         return @{ reason = 'invalid' }
     }
     if (![ObserveWorkerMonitor]::Matches($windowId, $left, $top, $right, $bottom)) { return @{ reason = 'moved' } }
