@@ -87,9 +87,9 @@ test('captures through the shared worker with the physical monitor rectangle', a
     const signal = new AbortController().signal;
     const target = { monitor, windowId: '123' };
     assert.equal(await capture(target, false, signal), image);
-    assert.deepEqual(calls[0], ['capture', { windowId: '123', ...monitor, width: 1920, height: 1080 }]);
+    assert.deepEqual(calls[0], ['capture', { windowId: '123', ...monitor, width: 1920, height: 1080, ownPid: process.pid }]);
     assert.equal(await capture(target, true, signal), image);
-    assert.deepEqual(calls[1][1], { windowId: '123', ...monitor, width: 64, height: 36 });
+    assert.deepEqual(calls[1][1], { windowId: '123', ...monitor, width: 64, height: 36, ownPid: process.pid });
     assert.deepEqual(await capture(target, false, signal), { password: true });
     assert.equal(await capture(target, false, signal), null);
     assert.equal(await capture(target, false, signal), null);
@@ -622,4 +622,36 @@ test('the authenticated SSE subscriber handles split events, reconnects, and sto
         assert.equal(options.signal.aborted, true);
         assert.equal(options.redirect, 'error');
     }
+});
+
+test('a window behind her own is observed like any other window and captured in behind mode', async t => {
+    const targets = [];
+    const h = harness({
+        capture: async target => {
+            targets.push(target);
+            return fakeImage(12);
+        },
+    });
+    t.after(h.observe.reset);
+    // She is in front; the sampler reports the editor behind her.
+    await h.tick(0, { behindOwn: true });
+    const task = h.tick(10_000);
+    await flush();
+    await h.tick(12_000);
+    await flush();
+    await h.tick(14_000);
+    await task;
+    const reported = h.requests.filter(request => request.url.endsWith('/api/observe'));
+    assert.equal(reported.length, 1);
+    assert.equal(reported[0].body.skipped, undefined);
+    assert.equal(reported[0].body.app, 'Code.exe');
+    assert.ok(targets.length > 0 && targets.every(target => target.behindOwn === true && target.windowId === '123'));
+
+    // The gate still applies to the window behind her: a chat app there is skipped, never captured.
+    const chat = harness({ capture: async target => { targets.push(target); return fakeImage(12); } });
+    const before = targets.length;
+    await chat.tick(0, { behindOwn: true, processName: 'QQ.exe', title: 'private' });
+    await chat.tick(10_000, { behindOwn: true, processName: 'QQ.exe', title: 'private' });
+    assert.equal(targets.length, before);
+    assert.ok(chat.requests.every(request => request.body.skipped === '在聊天' || request.body.category === 'chat'));
 });

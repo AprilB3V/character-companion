@@ -30,10 +30,11 @@ test('only an observation subscriber enables foreground metadata on the shared s
     const samples = [];
     const { args, child, events, stop } = watch(sample => samples.push(sample));
     assert.ok(args.includes('-Observe'));
+    assert.equal(args[args.indexOf('-OwnPid') + 1], String(process.pid));
     for (const sample of [windowSample, { ...windowSample, isPassword: true }, { ...windowSample, processId: process.pid }]) {
         child.stdout.write(JSON.stringify(sample) + '\r\n');
     }
-    assert.deepEqual(samples[0], { ...windowSample, fullscreen: true });
+    assert.deepEqual(samples[0], { ...windowSample, behindOwn: false, fullscreen: true });
     assert.equal(samples[1].isPassword, true);
     assert.equal(samples[2].processId, process.pid);
     assert.deepEqual(events, [true]);
@@ -84,4 +85,16 @@ test('cancellation or unsupported platforms skip OCR', async () => {
     for (const options of [{ platform: 'linux' }, { platform: 'win32', signal: AbortSignal.abort() }]) {
         assert.equal(await ocr.recognizeText(Buffer.of(1), { ...options, worker: { request: assert.fail } }), null);
     }
+});
+
+test('a window reported behind her is observed but never toggles the fullscreen mini mode', () => {
+    const samples = [];
+    const { child, events, stop } = watch(sample => samples.push(sample));
+    child.stdout.write(JSON.stringify({ ...windowSample, behindOwn: true }) + '\n');
+    assert.equal(samples[0].behindOwn, true);
+    assert.equal(samples[0].fullscreen, true);
+    assert.deepEqual(events, []);
+    child.stdout.write(JSON.stringify({ ...windowSample, behindOwn: 'yes' }) + '\n');
+    assert.equal(samples[1], null);
+    stop();
 });

@@ -307,12 +307,12 @@ function createObservePipeline({
         // A skipped run needs no window handle or fingerprint of its private title. A title change alone
         // (tabs, playback time, unsaved markers) keeps the observation going; the gate still sees every title.
         const key = gate.skipped ? JSON.stringify(gate) : digest(JSON.stringify([raw.windowId, raw.processId, raw.processName, raw.className,
-            raw.monitor, raw.isPassword, gate.category, gate.visionAllowed, gate.quiet]));
+            raw.monitor, raw.isPassword, raw.behindOwn === true, gate.category, gate.visionAllowed, gate.quiet]));
         if (current?.key !== key) {
             current?.controller.abort();
             current = {
                 key, token, policy, gate,
-                target: gate.skipped ? null : { windowId: raw.windowId, monitor: raw.monitor },
+                target: gate.skipped ? null : { windowId: raw.windowId, monitor: raw.monitor, behindOwn: raw.behindOwn === true },
                 controller: new AbortController(), busy: false, confirm: new Set(),
                 change: 0, hasDiff: false, diffPending: false
             };

@@ -41,7 +41,7 @@ function encodeJpeg(image) {
     return null;
 }
 
-function createCapture({ nativeImage, worker }) {
+function createCapture({ nativeImage, worker, ownPid = process.pid }) {
     // The worker returns blocked focus checks separately from other capture failures.
     return async (target, small, signal) => {
         const { monitor, windowId } = target ?? {};
@@ -53,6 +53,7 @@ function createCapture({ nativeImage, worker }) {
         const reply = await worker.request('capture', {
             windowId, left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom, ...size,
             ...(target.foreground && { foreground: target.foreground }),
+            ownPid, ...(target.behindOwn === true && { behindOwn: true }),
         }, { signal, timeoutMs: 5000 });
         if (signal?.aborted || !reply) return null;
         if (reply.reason === 'password') return { password: true };

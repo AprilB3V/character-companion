@@ -10,8 +10,10 @@ function validRect(rect) {
         && rect.right > rect.left && rect.bottom > rect.top;
 }
 
-// null means no observation. Clicking our own tray or window should not end a fullscreen session.
+// null means no observation. Clicking our own tray or window should not end a fullscreen session,
+// including when the observe sampler reports the window behind ours.
 function fullscreenOf(sample, ownProcessId) {
+    if (sample?.behindOwn === true) return null;
     if (!Number.isInteger(sample?.processId) || sample.processId <= 0 || sample.processId === ownProcessId
         || typeof sample.className !== 'string' || !sample.className) return null;
     if (DESKTOP_CLASSES.has(sample.className)) return false;
@@ -26,17 +28,19 @@ function parseFullscreenSample(line, ownProcessId) {
 }
 
 function observationOf(sample) {
-    const fullscreen = fullscreenOf(sample);
+    const fullscreen = fullscreenOf({ ...sample, behindOwn: false });
     if (fullscreen === null || !validRect(sample.bounds) || !validRect(sample.monitor)
         || typeof sample.windowId !== 'string' || !sample.windowId
         || typeof sample.processName !== 'string' || !sample.processName || typeof sample.title !== 'string'
         || !(sample.isPassword === null || typeof sample.isPassword === 'boolean')
-        || !Array.isArray(sample.parentNames) || !sample.parentNames.every(name => typeof name === 'string')) return null;
-    return { ...sample, fullscreen };
+        || !Array.isArray(sample.parentNames) || !sample.parentNames.every(name => typeof name === 'string')
+        || !(sample.behindOwn === undefined || typeof sample.behindOwn === 'boolean')) return null;
+    return { ...sample, behindOwn: sample.behindOwn === true, fullscreen };
 }
 
 function watchFullscreen(onChange, {
     platform = process.platform, spawnProcess = spawn, initiallyActive = false, onSample, sampleTimeoutMs = 4500,
+    ownPid = process.pid,
 } = {}) {
     // A restarted automatic mini must still restore if the foreground sampler is unavailable.
     function unavailable() {
@@ -48,7 +52,8 @@ function watchFullscreen(onChange, {
     let child;
     try {
         child = spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-            '-File', path.join(__dirname, 'companion-fullscreen.ps1'), ...(onSample ? ['-Observe'] : [])], {
+            '-File', path.join(__dirname, 'companion-fullscreen.ps1'),
+            ...(onSample ? ['-Observe', '-OwnPid', String(ownPid)] : [])], {
             windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: workerEnvironment(),
         });
     } catch { return unavailable(); }
