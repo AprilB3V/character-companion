@@ -1,6 +1,6 @@
 # 步 2 屏幕观察 v1 · 负责人验收清单
 
-> 2026-12-06。代码在 `feat/presence`（`9e78b69`，含卡顿修复 `ddcb393`、“她知道自己能看屏幕” `30f3d45`），设计见 [screen-observe-v1.md](screen-observe-v1.md)。
+> 2026-12-06。代码在 `feat/presence`（`083cf1d`，含卡顿修复 `ddcb393`、“她知道自己能看屏幕” `30f3d45`、原分辨率 OCR `807d004`），设计见 [screen-observe-v1.md](screen-observe-v1.md)。
 > 用**独立测试实例**验收，不碰日常在用的 `_wt-cc-x1` 鲸鲸：测试数据目录 `%LOCALAPPDATA%\Temp\cl-observe-verify`（新建的空白人生“观察验收”，模型配置拷自日常实例），端口 8797/8798/8799。
 
 ## 启动 / 停止（PowerShell）
@@ -11,7 +11,11 @@ $env:CHARACTER_COMPANION_HOME="$env:LOCALAPPDATA\Temp\cl-observe-verify"; $env:P
 
 停止：同一个窗口里把最后的 `start.ps1` 换成 `stop.ps1` 再跑一次（停后 Core 若仍占 8797，结束命令行含 `cl-observe-verify` 的 node 进程即可）。
 
-**每次更新后要先停再启**：在跑的测试实例还是旧代码，停掉后用上面的命令重开才是新版。
+**每次更新后要先停再启，而且要连内核一起停**：`stop.ps1` 不会停 8797 上的内核，`start.ps1` 看到 8797 有进程就直接复用，于是内核一直是旧代码（12-06 复验就是这样：中继新、内核还是 14:04 的旧进程）。停完再结束测试实例的 node 进程（只匹配 `cl-observe-verify`，不会碰日常 8787 那份）：
+
+```powershell
+Get-CimInstance Win32_Process | ? { $_.CommandLine -match 'cl-observe-verify' -and $_.Name -eq 'node.exe' } | % { Stop-Process -Id $_.ProcessId }
+```
 
 ## 清单
 
@@ -38,6 +42,14 @@ $env:CHARACTER_COMPANION_HOME="$env:LOCALAPPDATA\Temp\cl-observe-verify"; $env:P
 **整体感受**：开口时机、是否像在看着你、有没有让你觉得被监视。记下来给我。
 
 ## 自动测试与已验证
+
+### 12-06 第二次复验：内核没重启 + OCR 乱码（`807d004`）
+
+- 复验时 8797 内核仍是 14:04 的进程，`30f3d45` 的 host 部分（聊天能力说明、“你看了一眼”、首眼必说）没加载；只有中继和摘要是新的。18:18 连内核一起重启后，第一眼即开口：“这回好像能瞄到点了，你前面开着 ChatGPT……”。
+- OCR 乱码的原因是先把 150% 缩放的截图缩到 1280 再识别。合成图对比（不读真实屏幕）：1280 宽基本是乱码，2560/2880 宽几乎全对，耗时 100–150 ms。现按物理分辨率识别（上限 4096），发给识图模型的 JPEG 仍缩到 1280。实机仍有个别错字（如“现金流”识成“现全流”），属 Windows OCR 本身的误差。
+- 识图走当前激活的模型档案（测试实例是 Gemini gemini-3.8-flash），不是 `.env` 里的 DeepSeek。原设计只在识别出的字少于 40 个或视频/游戏/其他类才要图；以前乱码字数多，所以一次图都没要。现在按清理后的字数判断，工具栏碎片不算字。
+- 相关测试 131/131。
+
 
 ### 12-06 复验后：“她还是说看不到屏幕”（`30f3d45`）
 
