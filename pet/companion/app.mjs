@@ -1,7 +1,5 @@
 // The companion window hosts the mini whale, the compact buddy and the expanded journal.
-// Two relays serve it. The built-in Jingjing relay streams turns over /events. The custom-character desktop relay
-// (desktop-relay.mjs) marks <body data-desk="1"> with its binding and character; it has no event stream, so turns
-// are built here from the page's own /api/chat calls, and named lives add the 人生记录 tab (/api/life).
+// Both relays stream events. The desktop relay also uses the page's blocking /api/chat for player-initiated turns.
 // Data comes only from the relay; nothing here is mocked.
 import {
     BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, filterLifeItems, groupByDay, lifeItemView,
@@ -46,6 +44,7 @@ let miniTimer = null;
 let clickTimer = null;
 let statusOnline = false;
 let eventsOnline = DESK;
+let eventSource = null;
 // Desktop relay only.
 let connected = !DESK;
 let switched = false;
@@ -55,6 +54,10 @@ let lifeItems = [];
 let lifeRevision = 0;
 let currentRun = null;
 let deskTurns = 0;
+let consentFromMini = false;
+const observationJournal = DESK ? (await import('./observation-journal.mjs')).createObservationJournal({
+    call, shell, isActive: () => namedLife && !switched && surface === 'expanded' && tab === 'observe',
+}) : null;
 
 if (!DESK) document.title = NAME;
 $('name').textContent = NAME;
@@ -87,16 +90,43 @@ if (shell) {
             refreshMiniHit();
         }
         if (typeof state.clickThrough === 'boolean') clickThrough = state.clickThrough;
+        if (DESK && state.observe) {
+            const { enabled, consented, paused, looking } = state.observe;
+            for (const eye of [$('buddyEye'), $('miniEye')]) {
+                eye.hidden = !(enabled && consented);
+                eye.classList.toggle('paused', Boolean(paused));
+                eye.classList.toggle('looking', Boolean(looking && !paused));
+                eye.title = paused ? '观察已暂停' : looking ? '正在发送截图' : '正在观察屏幕';
+                eye.setAttribute('aria-label', eye.title);
+            }
+            if (consented && $('observeConsent').open) $('observeConsent').close();
+        }
     });
     shell.onRequest?.(request => {
         if (request === 'expand') setSurface('expanded');
         if (request === 'collapse') setSurface('compact');
+        if (DESK && request === 'observeConsent' && !switched && !$('observeConsent').open) {
+            consentFromMini = surface === 'mini';
+            if (consentFromMini) setSurface('compact', { focus: false });
+            $('observeConsent').showModal();
+        }
     });
     // The shell window carries a transparent gutter beside and below her so the ring can open around the cursor.
     document.body.style.setProperty('--gutter-x', RING_GUTTER.x + 'px');
     document.body.style.setProperty('--gutter-y', RING_GUTTER.y + 'px');
     shell.send('state');
 }
+
+function answerConsent(value) {
+    if (!$('observeConsent').open || switched) return;
+    $('observeConsent').close();
+    shell?.send('observeConsent', value);
+    if (consentFromMini) setSurface('mini', { focus: false });
+    consentFromMini = false;
+}
+$('consentYes').onclick = () => answerConsent(true);
+$('consentNo').onclick = () => answerConsent(false);
+$('observeConsent').oncancel = event => { event.preventDefault(); answerConsent(false); };
 
 // Per-pixel click-through: tell the shell whether the pointer is over her or over any UI.
 function reportHit(x, y) {
@@ -106,7 +136,7 @@ function reportHit(x, y) {
     if (surface === 'mini') {
         hit = Boolean(target?.closest('#miniWhale, #miniBubble'));
     } else {
-        const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought'));
+        const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought, .observe-dialog[open]'));
         const overHer = stage ? stage.hit(x, y) : Boolean(target?.closest('#loading, #card'));
         hit = overUi || overHer;
     }
@@ -122,10 +152,10 @@ function refreshMiniHit() {
 window.addEventListener('resize', () => { if (surface === 'mini') refreshMiniHit(); });
 
 // ---------- relay requests ----------
-async function call(path, body) {
+async function call(path, body, method = body ? 'POST' : 'GET') {
     const response = await fetch(path, {
         cache: 'no-store', headers: { ...HEADERS, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-        ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+        method, ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const data = await response.json().catch(() => ({}));
     if (response.status === 409 && data.code === 'binding-switched') markSwitched();
@@ -136,6 +166,9 @@ async function call(path, body) {
 function markSwitched() {
     if (switched) return;
     switched = true;
+    eventSource?.close();
+    observationJournal?.reset();
+    if ($('observeConsent').open) $('observeConsent').close();
     updateMiniOffline();
     historyRevision++;
     lifeRevision++;
@@ -181,8 +214,8 @@ function setSurface(mode, { fromShell = false, focus = true } = {}) {
     } else if (expanded) {
         openComposer(false);
         stage?.react('smug', 700);
-        if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
-        if (focus) setTimeout(() => { if (surface === 'expanded') $('journalInput').focus(); }, 250);
+        refreshTab();
+        if (focus) setTimeout(() => { if (surface === 'expanded' && tab !== 'observe') $('journalInput').focus(); }, 250);
     } else {
         renderBubbles();
         armCollapse();
@@ -208,6 +241,38 @@ function visibleText(turn) {
     return [...turn.text].slice(0, shown.get(turn.id) ?? 0).join('');
 }
 
+async function giveFeedback(turn, value) {
+    if (!DESK || !turn?.proactive || switched || turn.feedback) return;
+    turn.feedback = 'pending';
+    turn.feedbackError = false;
+    renderBubbles();
+    try {
+        await call('/api/observe/feedback', { turn: turn.id, value });
+        turn.feedback = value;
+    } catch {
+        turn.feedback = null;
+        turn.feedbackError = true;
+    }
+    renderBubbles();
+}
+
+function feedbackControls(turn) {
+    const row = el('div', 'feedback');
+    if (['ok', 'hush'].includes(turn.feedback)) {
+        row.textContent = turn.feedback === 'ok' ? '你应了一声。' : '她会安静一会儿。';
+    } else {
+        for (const [value, label] of [['ok', '嗯'], ['hush', '先别说']]) {
+            const button = el('button', 'ink-btn', label);
+            button.type = 'button';
+            button.disabled = switched || turn.feedback === 'pending';
+            button.onclick = () => giveFeedback(turn, value);
+            row.append(button);
+        }
+        if (turn.feedbackError) row.append('没记下来，请再试一次。');
+    }
+    return row;
+}
+
 function renderBubbles() {
     if (surface !== 'compact') return;
     const turns = bubbleTurns(store);
@@ -219,10 +284,17 @@ function renderBubbles() {
         const text = visibleText(turn);
         if (!text && ['waiting', 'thinking', 'streaming'].includes(turn.status)) bubble.append(el('span', 'dots', '···'));
         else bubble.append(el('span', (shown.get(turn.id) ?? 0) < [...turn.text].length || turn.status === 'streaming' ? 'typing' : '', text));
+        if (DESK && turn.proactive && turn.status === 'done') bubble.append(feedbackControls(turn));
         if (latest && turn.status === 'done' && (shown.get(turn.id) ?? 0) >= [...turn.text].length) {
             const more = el('button', 'more', '已写进日记 · 摊开看 📖');
             more.type = 'button';
-            more.onclick = () => setSurface('expanded');
+            more.onclick = () => {
+                if (DESK && turn.proactive) {
+                    giveFeedback(turn, 'ok');
+                    setTab('diary');
+                }
+                setSurface('expanded');
+            };
             bubble.append(more);
         }
         return bubble;
@@ -274,7 +346,10 @@ function updateMiniReply(type, turn) {
     clearTimeout(miniTimer);
     miniTimer = setTimeout(() => showMiniBubble(false), BUBBLE_HOLD_MS);
 }
-$('miniBubble').onclick = () => setSurface('compact');
+$('miniBubble').onclick = () => {
+    if (DESK && miniUnread?.proactive) giveFeedback(miniUnread, 'ok');
+    setSurface('compact');
+};
 
 // Reveal streamed text at a readable pace; the mouth moves while characters are still coming out.
 function tickTyping() {
@@ -297,8 +372,6 @@ function tickTyping() {
         typingTimer = setTimeout(tickTyping, 1000 / CHARS_PER_SECOND);
     } else {
         typingTimer = null;
-        renderBubbles();
-        updateLiveEntry();
     }
 }
 const startTyping = () => { if (!typingTimer) typingTimer = setTimeout(tickTyping, 1000 / CHARS_PER_SECOND); };
@@ -338,10 +411,12 @@ function setMood(emotion) {
 }
 
 function connectEvents() {
-    const source = new EventSource('/events?presentation=1');
+    const source = new EventSource(DESK ? '/events?binding=' + encodeURIComponent(BINDING) : '/events?presentation=1');
+    eventSource = source;
     source.onopen = () => { eventsOnline = true; updateMiniOffline(); };
     source.onerror = () => { eventsOnline = false; updateMiniOffline(); };
     source.onmessage = message => {
+        if (switched) return;
         try { onRelayEvent(JSON.parse(message.data)); } catch { /* malformed frame */ }
     };
     // EventSource reconnects by itself (retry: 2000 from the relay) and resumes from Last-Event-ID.
@@ -556,20 +631,33 @@ function setNamedLife(value) {
     $('tabs').hidden = !value;
     $('shareOption').hidden = !value;
     $('shareToggle').hidden = !value;
-    if (!value) { setShare(false); if (tab === 'life') setTab('diary'); }
+    if (!value) { setShare(false); if (tab !== 'diary') setTab('diary'); }
+}
+
+function refreshTab() {
+    if (tab === 'observe') observationJournal?.refresh();
+    else if (tab === 'life') refreshLife();
+    else refreshHistory({ toBottom: true });
 }
 
 function setTab(next) {
-    tab = next === 'life' && namedLife ? 'life' : 'diary';
+    tab = namedLife && ['life', 'observe'].includes(next) ? next : 'diary';
     $('tabDiary').setAttribute('aria-selected', String(tab === 'diary'));
     $('tabLife').setAttribute('aria-selected', String(tab === 'life'));
+    $('tabObserve').setAttribute('aria-selected', String(tab === 'observe'));
     $('pages').hidden = tab !== 'diary';
     $('lifePage').hidden = tab !== 'life';
+    $('observePage').hidden = tab !== 'observe';
+    $('journalForm').hidden = tab === 'observe';
+    $('shareOption').hidden = !namedLife || tab === 'observe';
+    $('searchBtn').hidden = tab === 'observe';
+    $('search').hidden = tab === 'observe' || $('searchBtn').getAttribute('aria-pressed') !== 'true';
     $('search').placeholder = tab === 'life' ? '搜搜以前聊过的' : `搜你或${THEY}写过的话`;
-    if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
+    refreshTab();
 }
 $('tabDiary').onclick = () => setTab('diary');
 $('tabLife').onclick = () => setTab('life');
+$('tabObserve').onclick = () => setTab('observe');
 
 async function refreshLife() {
     if (!namedLife || switched || surface !== 'expanded' || tab !== 'life') return;
@@ -732,12 +820,13 @@ figure.addEventListener('contextmenu', event => {
 });
 document.addEventListener('pointerdown', event => { if (!event.target.closest('#radial')) $('radial').hidden = true; });
 document.addEventListener('keydown', event => {
+    if (document.querySelector('.observe-dialog[open]')) return;
     if (event.key === 'Escape') {
         if (!$('radial').hidden) $('radial').hidden = true;
         else if (surface === 'expanded') setSurface('compact');
         else openComposer(false);
     }
-    if (event.key === '/' && !event.target.closest('input, textarea')) {
+    if (event.key === '/' && !(surface === 'expanded' && tab === 'observe') && !event.target.closest('input, textarea')) {
         event.preventDefault();
         if (surface === 'expanded') $('journalInput').focus(); else openComposer(true);
     }
@@ -780,11 +869,13 @@ function showCard() {
 }
 
 // ---------- start ----------
-if (!DESK) connectEvents();
+connectEvents();
 refreshStatus();
 setInterval(refreshStatus, 15000);
 // Receipts appear while the game runs; keep the open records page current.
-if (DESK) setInterval(() => { if (tab === 'life' && surface === 'expanded') refreshLife(); }, 10000);
+if (DESK) setInterval(() => {
+    if (surface === 'expanded' && tab !== 'diary') refreshTab();
+}, 10000);
 window.__companion = { store, setSurface, setTab, send: text => send(text, surface === 'expanded' ? $('journalInput') : $('input')) };
 if (CARD) showCard();
 else {

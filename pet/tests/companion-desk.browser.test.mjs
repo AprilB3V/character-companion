@@ -15,6 +15,12 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // blocking /api/chat, /history and the named-life routes.
 async function startDeskRelay(t, { name = '小青 <花房>', entry = '', portrait = true, namedLife = false } = {}) {
     const state = { chats: [], history: [], lifeCalls: [], switched: false, replyDelay: 400, nextId: 1, items: [], game: null };
+    const streams = new Set();
+    state.observations = [];
+    state.dreams = [];
+    state.interests = [];
+    state.feedback = [];
+    state.deletions = [];
     const html = companionPage(await readFile(new URL('companion.html', PET), 'utf8'), {
         name, bindingKey: KEY, entry, entryName: entry === 'probably-stolen' ? '深空当铺' : '桌面闲聊', figure: 'card', portrait,
     });
@@ -23,9 +29,17 @@ async function startDeskRelay(t, { name = '小青 <花房>', entry = '', portrai
         const url = new URL(req.url, 'http://127.0.0.1');
         const path = url.pathname;
         if (req.method === 'GET' && path === '/companion') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(html); }
-        if (/^\/companion\/(app|model|stage)\.mjs$/.test(path)) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end(await readFile(new URL(path.slice(1), PET))); }
+        if (/^\/companion\/(app|model|stage|observation-journal)\.mjs$/.test(path)) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end(await readFile(new URL(path.slice(1), PET))); }
         if (path === '/portrait' && portrait) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
         const supplied = req.headers['x-companion-binding'];
+        if (path === '/events') {
+            if (url.searchParams.get('binding') !== KEY || state.switched) return json(res, 409, { code: 'binding-switched' });
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.write(': connected\n\n');
+            streams.add(res);
+            res.on('close', () => streams.delete(res));
+            return;
+        }
         if (state.switched ? supplied !== undefined : (supplied !== undefined && supplied !== KEY)) return json(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' });
         if (path === '/api/status') return json(res, 200, { binding: {}, cl: { connected: true, memories: state.items.length, namedLife }, model: { mode: 'model', ready: true } });
         if (path === '/history') {
@@ -34,6 +48,24 @@ async function startDeskRelay(t, { name = '小青 <花房>', entry = '', portrai
         }
         let body = {};
         if (req.method === 'POST') { let raw = ''; for await (const chunk of req) raw += chunk; body = JSON.parse(raw); }
+        if (path.startsWith('/api/observe/')) {
+            if (supplied !== KEY) return json(res, 403, {});
+            if (path.endsWith('/feedback') && req.method === 'POST') {
+                state.feedback.push(body);
+                return json(res, 200, { ok: true });
+            }
+            if (path.endsWith('/log') && req.method === 'DELETE') {
+                const { all, id, day } = Object.fromEntries(url.searchParams);
+                state.deletions.push(Object.fromEntries(url.searchParams));
+                state.observations = state.observations.filter(item => !all && item.id !== id && item.at.slice(0, 10) !== day);
+                state.dreams = state.dreams.filter(item => !all && item.id !== id);
+                state.interests = state.interests.filter(item => !all && 'interest:' + item.tag !== id);
+                return json(res, 200, { ok: true });
+            }
+            if (path.endsWith('/log')) return json(res, 200, { entries: state.observations.filter(item => item.at.startsWith(url.searchParams.get('day'))) });
+            if (path.endsWith('/dream')) return json(res, 200, { entries: state.dreams });
+            if (path.endsWith('/interests')) return json(res, 200, { interests: state.interests, counts: { images: 1, thinks: 3 } });
+        }
         if (path === '/api/chat' && req.method === 'POST') {
             state.chats.push({ body, binding: supplied });
             await new Promise(done => setTimeout(done, state.replyDelay));
@@ -65,12 +97,20 @@ async function startDeskRelay(t, { name = '小青 <花房>', entry = '', portrai
         server.close(resolve);
         server.closeAllConnections();
     }));
-    return { url: `http://127.0.0.1:${server.address().port}`, state };
+    const emit = event => {
+        assert.ok(streams.size, 'the bound event stream is connected');
+        for (const stream of streams) stream.write('data: ' + JSON.stringify({ at: Date.now(), ...event }) + '\n\n');
+    };
+    return { url: `http://127.0.0.1:${server.address().port}`, state, emit };
 }
 
 const FAKE_SHELL = () => {
     window.__shellLog = [];
-    window.jingjingShell = { send: (command, value) => window.__shellLog.push([command, value]), onState() {}, onRequest() {} };
+    window.jingjingShell = {
+        send: (command, value) => window.__shellLog.push([command, value]),
+        onState(callback) { window.__shellState = callback; },
+        onRequest(callback) { window.__shellRequest = callback; },
+    };
 };
 
 async function open(t, relay) {
@@ -125,10 +165,14 @@ test('custom character companion: portrait card, blocking turns, journal, search
     assert.match(await page.locator('#pages .hers').first().innerText(), /小青 <花房>/);
     await page.locator('#journalInput').fill('第二句');
     await page.locator('#journalInput').press('Enter');
-    await page.locator('#pages .entry.mine', { hasText: '第二句' }).waitFor({ timeout: 20000 });
+    // Wait for the saved entry, since the live echo appears before /api/chat has finished.
+    await page.locator('#pages > .entry.mine', { hasText: '第二句' }).waitFor({ timeout: 20000 });
     await page.locator('#searchBtn').click();
     await page.locator('#search').fill('第二');
-    await page.waitForFunction(() => document.querySelectorAll('#pages .entry.mine').length === 1);
+    await page.waitForFunction(() => {
+        const results = document.querySelectorAll('#pages .entry.mine');
+        return results.length === 1 && results[0].textContent.includes('第二句');
+    });
     assert.match(await page.locator('#pages').innerText(), /第二句/);
 
     // Another character took the port: the page stops sending and says so.
@@ -147,6 +191,109 @@ test('custom character without a portrait stands as an initial card', { timeout:
     const { page, errors } = await open(t, relay);
     assert.equal(await page.locator('#cardImg').isHidden(), true);
     assert.equal(await page.locator('#cardInitial').textContent(), '小');
+    assert.deepEqual(errors, []);
+});
+
+test('screen observation: explicit consent, eye state, bound proactive bubbles and feedback', { timeout: 60000 }, async t => {
+    const relay = await startDeskRelay(t, { entry: 'desktop', namedLife: true });
+    const { page, errors } = await open(t, relay);
+    const state = observe => page.evaluate(observe => window.__shellState({ observe }), observe);
+    const requestConsent = () => page.evaluate(() => window.__shellRequest('observeConsent'));
+    const eye = page.locator('#buddyEye');
+    await state({ enabled: true, consented: false });
+    assert.equal(await eye.isHidden(), true);
+    await page.evaluate(() => window.__shellState({ surface: 'mini' }));
+    await requestConsent();
+    const card = page.getByRole('dialog', { name: '可以看看你的屏幕吗？' });
+    await card.waitFor();
+    assert.match(await card.innerText(), /默认也不会发送/);
+    assert.match(await card.innerText(), /Ctrl\+Alt\+O/);
+    await card.getByRole('button', { name: '算了' }).click();
+    await page.locator('#miniWhale').waitFor();
+    await requestConsent();
+    await card.getByRole('button', { name: '同意' }).click();
+    assert.deepEqual(await page.evaluate(() => window.__shellLog.filter(([key]) => key === 'observeConsent')), [
+        ['observeConsent', false], ['observeConsent', true],
+    ]);
+    await state({ enabled: true, consented: true, paused: false, looking: true });
+    await page.locator('#miniEye.looking[aria-label="正在发送截图"]').waitFor();
+    await state({ enabled: true, consented: true, paused: true, looking: false });
+    await page.locator('#miniEye.paused[aria-label="观察已暂停"]').waitFor();
+    await page.evaluate(() => window.__shellState({ surface: 'compact' }));
+    await eye.waitFor();
+    assert.equal(await eye.getAttribute('aria-label'), '观察已暂停');
+    await state({ enabled: true, consented: true, paused: false, looking: false });
+    assert.equal(await eye.getAttribute('aria-label'), '正在观察屏幕');
+
+    const emit = (turn, text) => {
+        relay.emit({ type: 'start', turn, proactive: true });
+        relay.emit({ type: 'end', turn, proactive: true, text });
+    };
+    for (const [turn, text, label] of [['obs-a', '要歇一会儿吗？', '嗯'], ['obs-b', '看起来是新游戏。', '先别说']]) {
+        emit(turn, text);
+        const bubble = page.locator('#stack .latest.proactive');
+        await bubble.locator('.more').waitFor();
+        assert.match(await bubble.innerText(), /她先开口/);
+        assert.equal(await bubble.getByText(text, { exact: true }).count(), 1);
+        await bubble.getByRole('button', { name: label, exact: true }).click();
+        await bubble.locator('.feedback button').first().waitFor({ state: 'detached' });
+    }
+    await page.evaluate(() => window.__shellState({ surface: 'mini' }));
+    emit('obs-c', '花开啦。');
+    await page.locator('#miniBubble.proactive').click();
+    await page.locator('#stack .latest .feedback', { hasText: '你应了一声' }).waitFor();
+    assert.deepEqual(relay.state.feedback, [
+        { turn: 'obs-a', value: 'ok' }, { turn: 'obs-b', value: 'hush' }, { turn: 'obs-c', value: 'ok' },
+    ]);
+    await state({ enabled: false, consented: true });
+    assert.equal(await eye.isHidden(), true);
+    assert.deepEqual(errors, []);
+});
+
+test('observation journal shows local-day entries newest first and confirms deletions', { timeout: 60000 }, async t => {
+    const relay = await startDeskRelay(t, { entry: 'desktop', namedLife: true });
+    const day = '2025-01-12';
+    relay.state.observations.push(
+        { id: 'first', at: day + 'T10:00:00', category: 'coding', summary: '正在写设计文档' },
+        { id: 'second', at: day + 'T11:00:00', category: 'private', skipped: '密码窗口' },
+    );
+    relay.state.dreams.push({ id: 'dream', at: '2025-01-01T12:00:00', category: 'office', summary: '整理了画册' });
+    relay.state.interests.push({ tag: '手绘', weight: 2 });
+    const { page, errors } = await open(t, relay);
+    await page.evaluate(() => window.__shellRequest('expand'));
+    await page.getByRole('tab', { name: '她看到的' }).click();
+    await page.locator('#observeDay').fill(day);
+    const log = page.locator('#observeLog');
+    await log.getByText('正在写设计文档', { exact: false }).waitFor();
+    assert.match(await log.locator('li').first().innerText(), /跳过：密码窗口/);
+    const dream = page.locator('#observeDream');
+    const tags = page.locator('#observeTags');
+    assert.match(await dream.innerText(), /整理了画册/);
+    assert.match(await tags.innerText(), /手绘/);
+    assert.equal(await page.locator('#observeCounts').innerText(), '今天看图 1 次 / 思考 3 次');
+    await log.getByRole('button', { name: '删除这条观察' }).first().click();
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    assert.deepEqual(relay.state.deletions, []);
+    await log.getByRole('button', { name: '删除这条观察' }).first().click();
+    const confirm = page.getByRole('button', { name: '确认删除' });
+    await confirm.click();
+    await page.waitForFunction(() => document.querySelectorAll('#observeLog li').length === 1);
+    assert.match(await log.innerText(), /正在写设计文档/);
+    await page.getByRole('button', { name: '清空当天' }).click();
+    await confirm.click();
+    await log.locator('.empty').waitFor();
+    for (const section of [tags, dream]) {
+        await section.getByRole('button').click();
+        await confirm.click();
+        await section.locator('.empty').waitFor();
+    }
+    await page.getByRole('button', { name: '清空全部' }).click();
+    assert.match(await page.locator('#deleteDetail').innerText(), /所有日期.*梦境和兴趣标签/);
+    await Promise.all([
+        page.waitForResponse(response => response.url().includes('/api/observe/log?all=1') && response.request().method() === 'DELETE'),
+        confirm.click(),
+    ]);
+    assert.deepEqual(relay.state.deletions, [{ id: 'second' }, { day }, { id: 'interest:手绘' }, { id: 'dream' }, { all: '1' }]);
     assert.deepEqual(errors, []);
 });
 
