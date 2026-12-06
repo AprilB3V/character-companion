@@ -4,8 +4,13 @@ const { gateSample, redactOcr } = require('./privacy.cjs');
 const { recognizeText } = require('./ocr.cjs');
 
 const REPORT_INTERVAL = 20_000;
+const DWELL_MS = 10_000;
+const SKIP_REPORT_INTERVAL = 5_000;
+const RETRY_MS = 10_000;
 const DIFF_INTERVAL = 60_000;
 const FRAME_TTL = 10_000;
+// Her own window and the owner console are part of the conversation, not something she observes.
+const OWN_SKIP = '伙伴或主人后台';
 
 function digest(value) {
     return createHash('sha256').update(value).digest('hex');
@@ -21,8 +26,9 @@ function localOrigin(origin) {
 }
 
 function createObservePipeline({
-    desktopCapturer, screen, nativeImage, relayOrigin, getSettings, getToken, onLooking = () => {},
-    capture = createCapture({ desktopCapturer, screen, nativeImage }), recognize = recognizeText,
+    nativeImage, worker, relayOrigin, getSettings, getToken, onLooking = () => {},
+    capture = createCapture({ nativeImage, worker }),
+    recognize = (png, options) => recognizeText(png, { ...options, worker }),
     fetchImpl = globalThis.fetch, now = Date.now
 }) {
     const origin = localOrigin(relayOrigin);
@@ -34,6 +40,9 @@ function createObservePipeline({
     let lastSkipReason = null;
     const pendingSkips = new Map();
     let lastReport = -Infinity;
+    let lastSkipReport = -Infinity;
+    let lastCapture = -Infinity;
+    let retryAt = -Infinity;
     let lookingTimer = null;
 
     function stopLooking() {
@@ -49,8 +58,21 @@ function createObservePipeline({
         previousGray = null;
         appName = null;
         lastSkipReason = null;
+        lastCapture = -Infinity;
+        retryAt = -Infinity;
         pendingSkips.clear();
         stopLooking();
+    }
+
+    function glance() {
+        stopLooking();
+        onLooking(true);
+        lookingTimer = setTimeout(stopLooking, 1500);
+    }
+
+    function queueSkip(gate) {
+        if (pendingSkips.has(gate.skipped)) return;
+        pendingSkips.set(gate.skipped, { v: 1, id: randomUUID(), at: new Date(now()).toISOString(), ...gate });
     }
 
     function valid(context) {
@@ -80,9 +102,16 @@ function createObservePipeline({
 
     async function snapshot(context, small) {
         if (!valid(context)) return null;
+        let image;
         try {
-            return await capture(context.target, small, context.controller.signal);
+            image = await capture(context.target, small, context.controller.signal);
         } catch { return null; }
+        if (image?.password) {
+            // Checked by the worker right before copying the screen; nothing was captured.
+            queueSkip({ app: null, category: 'private', skipped: '密码输入框' });
+            retryAt = now() + REPORT_INTERVAL;
+        }
+        return image;
     }
 
     async function post(context, route, data, timeout = 5000) {
@@ -105,7 +134,7 @@ function createObservePipeline({
     async function sendFrame(context, id, checkedHash) {
         const deadline = now() + FRAME_TTL;
         const image = await snapshot(context, false);
-        if (!image || !await confirm(context)) return;
+        if (!image || image.password || !await confirm(context)) return;
         const png = image.toPNG({ scaleFactor: 1 });
         if (digest(png) !== checkedHash) {
             const remaining = deadline - now();
@@ -118,9 +147,7 @@ function createObservePipeline({
         const jpeg = encodeJpeg(image);
         if (!jpeg || now() >= deadline) return;
         const payload = { v: 1, id, image: 'data:image/jpeg;base64,' + jpeg.toString('base64') };
-        stopLooking();
-        onLooking(true);
-        lookingTimer = setTimeout(stopLooking, 1500);
+        glance();
         await post(context, '/api/observe/frame', payload, deadline - now());
     }
 
@@ -129,19 +156,21 @@ function createObservePipeline({
         // Keep the start of even a short private run when it lands inside the
         // rate limit. The finite reason set bounds this queue without retaining
         // private titles, window handles or OCR.
-        if (pendingSkips.size && now() - lastReport >= REPORT_INTERVAL) {
+        if (pendingSkips.size && now() - lastSkipReport >= SKIP_REPORT_INTERVAL) {
             const [reason, payload] = pendingSkips.entries().next().value;
-            lastReport = now();
+            lastSkipReport = now();
             const ack = await post(context, '/api/observe', payload);
             if (ack?.ok === true && pendingSkips.get(reason) === payload) pendingSkips.delete(reason);
         }
         if (gate.skipped || !valid(context)) return;
+        // Fullscreen, games and meetings get window-level notes only: no screen copies while they run.
+        const quiet = Object.values(gate.quiet ?? {}).some(Boolean);
 
-        if (now() - context.lastCapture >= DIFF_INTERVAL) {
-            context.lastCapture = now();
+        if (!quiet && previousGray && now() - lastCapture >= DIFF_INTERVAL) {
+            lastCapture = now();
             const thumbnail = await snapshot(context, true);
             if (!valid(context)) return;
-            const gray = thumbnail && grayscale(thumbnail);
+            const gray = thumbnail && !thumbnail.password && grayscale(thumbnail);
             if (gray) {
                 context.change = difference(previousGray, gray);
                 context.hasDiff = previousGray !== null;
@@ -150,26 +179,32 @@ function createObservePipeline({
             }
         }
 
-        const dwellDue = dwellPending && now() - appSince >= REPORT_INTERVAL;
-        if ((!dwellDue && !context.diffPending) || now() - lastReport < REPORT_INTERVAL) return;
+        const dwellDue = dwellPending && now() - appSince >= DWELL_MS;
+        if ((!dwellDue && !context.diffPending) || now() - lastReport < REPORT_INTERVAL || now() < retryAt) return;
+        // One attempt per window of time: a failed capture or OCR waits instead of retrying on every sample.
+        retryAt = now() + RETRY_MS;
         let checkedHash = null;
         let ocr = null;
         let sensitive = false;
-        const image = await snapshot(context, false);
-        if (!valid(context)) return;
+        const image = quiet ? null : await snapshot(context, false);
+        if (!valid(context) || image?.password) return;
         if (image) {
             if (!await confirm(context)) return;
+            glance();
             const png = image.toPNG({ scaleFactor: 1 });
+            // The full frame doubles as the L1 baseline, so no extra thumbnail is taken for it.
+            previousGray = grayscale(image) ?? previousGray;
+            lastCapture = now();
             const result = await inspect(png, context);
             if (!valid(context)) return;
             checkedHash = digest(png);
             ({ ocr, sensitive } = result);
         }
-        const visionAllowed = gate.visionAllowed && !sensitive;
+        const visionAllowed = gate.visionAllowed && !sensitive && !quiet;
         const id = randomUUID();
         const at = now();
         const payload = {
-            v: 1, id, at: new Date(at).toISOString(), ...gate, ocr,
+            v: 1, id, at: new Date(at).toISOString(), ...context.gate, ocr,
             tier: ocr ? 'ocr' : context.hasDiff ? 'diff' : 'window',
             change: context.change, dwellSec: Math.floor((at - appSince) / 1000), visionAllowed
         };
@@ -191,24 +226,27 @@ function createObservePipeline({
         const token = getToken();
         const gate = origin && token && raw && gateSample(raw, settings, { ownPid: process.pid, now: now() });
         if (!gate) { reset(); return; }
+        // Talking to her or opening the console keeps the current observation state as it is.
+        if (gate.skipped === OWN_SKIP) return;
         const policy = JSON.stringify(settings);
         if (current && (current.token !== token || current.policy !== policy)) reset();
-        // A skipped run needs no window handle or fingerprint of its private title.
+        // A skipped run needs no window handle or fingerprint of its private title. A title change alone
+        // (tabs, playback time, unsaved markers) keeps the observation going; the gate still sees every title.
         const key = gate.skipped ? JSON.stringify(gate) : digest(JSON.stringify([raw.windowId, raw.processId, raw.processName, raw.className,
-            raw.title, raw.bounds, raw.monitor, raw.isPassword, gate]));
+            raw.monitor, raw.isPassword, gate.category, gate.visionAllowed, gate.quiet]));
         if (current?.key !== key) {
             current?.controller.abort();
             current = {
                 key, token, policy, gate,
-                target: gate.skipped ? null : { windowId: raw.windowId, monitor: raw.monitor, titleHash: digest(raw.title) },
+                target: gate.skipped ? null : { windowId: raw.windowId, monitor: raw.monitor },
                 controller: new AbortController(), busy: false, confirm: null,
-                lastCapture: -Infinity, change: 0, hasDiff: false, diffPending: false
+                change: 0, hasDiff: false, diffPending: false
             };
         }
         current.seen = now();
-        if (gate.skipped && lastSkipReason !== gate.skipped && !pendingSkips.has(gate.skipped)) {
-            pendingSkips.set(gate.skipped, { v: 1, id: randomUUID(), at: new Date(now()).toISOString(), ...gate });
-        }
+        // Reports carry the latest sanitized title of the same window.
+        current.gate = gate;
+        if (gate.skipped && lastSkipReason !== gate.skipped) queueSkip(gate);
         lastSkipReason = gate.skipped ?? null;
         const nextApp = gate.skipped ? null : raw.processName.toLowerCase();
         if (nextApp !== appName) {
@@ -216,6 +254,8 @@ function createObservePipeline({
             appSince = now();
             dwellPending = true;
             previousGray = null;
+            lastCapture = -Infinity;
+            retryAt = -Infinity;
         }
         current.confirm?.();
         if (current.busy) return;

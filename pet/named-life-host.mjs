@@ -462,6 +462,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const turns = state.turns[entry];
         const outcome = await manager.think(life, {
             identityKey: thread, willingnessKey: thread, inputs: [{ kind: 'event', text: event }],
+            // The first look of a session gets a speaking threshold of 0, as a direct message does; later ones use the default.
+            ...(body.first === true && { policy: { speakThreshold: 0 } }),
             interests, recordSilence: false, signal: AbortSignal.any([signal, AbortSignal.timeout(THINK_TIMEOUT_MS)]),
             recent: recentForThought(turns, pack.template.profile.name),
         });

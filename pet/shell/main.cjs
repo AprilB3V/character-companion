@@ -1,7 +1,7 @@
 // Desktop companion shell (Electron): transparent always-on-top window that loads the relay's /companion page
 // (built-in Jingjing and custom characters alike; JINGJING_LEGACY_OVERLAY=1 restores the old /overlay panel).
 // Unlike the pywebview window, per-pixel alpha works here, so the panel can be translucent while the portrait stays opaque.
-const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session, shell, desktopCapturer } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -9,6 +9,7 @@ const geometry = require('./companion-geometry.cjs');
 const { watchFullscreen } = require('./companion-fullscreen.cjs');
 const { createObserveControls } = require('./companion-observe.cjs');
 const { createObservePipeline, localOrigin } = require('../observe/pipeline.cjs');
+const { createObserveWorker } = require('../observe/worker.cjs');
 const { surfaceRequest } = require('../companion/model.mjs');
 
 const OVERLAY_DIR = path.resolve(__dirname, '..');
@@ -62,6 +63,7 @@ let consentExpandedMini = false;
 let stopFullscreen = null;
 let samplerMode = 'off';
 let observe = null;
+let observeWorker = null;
 let pipeline = null;
 // Transparent margin the page asks for beside and below her (room for the right-click ring).
 let gutter = { x: 0, y: 0 };
@@ -190,6 +192,8 @@ function syncSampler() {
     const { enabled, consented, paused } = observe.state();
     const observing = enabled && consented && !paused;
     const mode = observing ? 'observe' : state.autoMini !== false ? 'fullscreen' : 'off';
+    // The capture/OCR worker lives only while observation is on.
+    if (!observing) observeWorker?.stop();
     if (samplerMode === mode || quitting) return;
     stopFullscreen?.();
     stopFullscreen = null;
@@ -233,8 +237,9 @@ function initObserve() {
             win.webContents.send('shell:request', 'observeConsent');
         },
     });
+    observeWorker = createObserveWorker();
     pipeline = createObservePipeline({
-        desktopCapturer, nativeImage, screen, relayOrigin: RELAY_ORIGIN,
+        nativeImage, worker: observeWorker, relayOrigin: RELAY_ORIGIN,
         getSettings: () => observe.settings(), getToken: () => available ? OBSERVE_TOKEN : null,
         onLooking: looking => { observe.setLooking(looking); if (!quitting) pushState(); },
     });
@@ -566,7 +571,7 @@ else {
             syncSampler();
         }
     });
-    app.on('before-quit', () => { quitting = true; observe?.stop(); stopFullscreen?.(); pipeline?.reset(); stopPointerTask(); rememberBounds(); });
+    app.on('before-quit', () => { quitting = true; observe?.stop(); stopFullscreen?.(); pipeline?.reset(); observeWorker?.stop(); stopPointerTask(); rememberBounds(); });
     app.on('will-quit', () => {
         globalShortcut.unregisterAll();
         clearTimeout(saveTimer);

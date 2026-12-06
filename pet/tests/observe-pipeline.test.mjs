@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import captureTools from '../observe/capture.cjs';
 import pipeline from '../observe/pipeline.cjs';
 import settingsTools from '../observe/settings.cjs';
+import workerTools from '../observe/worker.cjs';
 
 const { createCapture, difference, grayscale, encodeJpeg } = captureTools;
 const { createObservePipeline } = pipeline;
+const { createObserveWorker } = workerTools;
 const monitor = { left: -1920, top: 0, right: 0, bottom: 1080 };
 
 function fakeImage(pixel = 0, width = 1920, height = 1080, sizeLog = []) {
@@ -73,65 +76,54 @@ test('fits portrait JPEGs within both the dimensions and byte limit', () => {
     assert.equal(jpeg.length, 12);
 });
 
-test('requests ID-only enumeration on multiple screens and uses the matched physical rectangle', async () => {
-    const options = [];
-    const regions = [];
-    const screen = {
-        screenToDipPoint: p => ({ x: p.x / 1.5, y: p.y / 1.5 }),
-        getDisplayNearestPoint: p => ({ id: p.x < 0 ? 8 : 2, bounds: {} }),
-        dipToScreenRect: () => ({ x: -1920, y: 0, width: 1920, height: 1080 }),
-        getAllDisplays: () => [{ id: 2 }, { id: 8 }]
-    };
-    const target = { monitor, windowId: '123', titleHash: 'a'.repeat(64) };
-    const signal = new AbortController().signal;
+test('captures through the shared worker with the physical monitor rectangle', async () => {
+    const calls = [];
     const image = fakeImage();
-    const desktopCapturer = { async getSources(opt) {
-        options.push(opt);
-        return [{ display_id: '2' }, { display_id: '8' }];
-    } };
-    const capture = createCapture({
-        screen, desktopCapturer, nativeImage: { createFromBuffer: () => image },
-        captureMonitor: async (...args) => { regions.push(args); return Buffer.from([1]); }
-    });
+    const replies = [{ png: 'AQ==' }, { png: 'AQ==' }, { reason: 'password' }, { reason: 'moved' }, null];
+    const worker = { request: async (op, data) => { calls.push([op, data]); return replies.shift(); } };
+    const capture = createCapture({ worker, nativeImage: { createFromBuffer: () => image } });
+    const signal = new AbortController().signal;
+    const target = { monitor, windowId: '123' };
     assert.equal(await capture(target, false, signal), image);
-    assert.deepEqual(options[0].thumbnailSize, { width: 0, height: 0 });
-    assert.deepEqual(regions[0], [target, { width: 1280, height: 720 }, signal]);
+    assert.deepEqual(calls[0], ['capture', { windowId: '123', ...monitor, width: 1280, height: 720 }]);
     assert.equal(await capture(target, true, signal), image);
-    assert.deepEqual(regions[1], [target, { width: 64, height: 36 }, signal]);
-    desktopCapturer.getSources = async () => [{ display_id: '2' }];
-    assert.equal(await capture(target, true, signal), null);
-    assert.equal(regions.length, 2);
+    assert.deepEqual(calls[1][1], { windowId: '123', ...monitor, width: 64, height: 36 });
+    assert.deepEqual(await capture(target, false, signal), { password: true });
+    assert.equal(await capture(target, false, signal), null);
+    assert.equal(await capture(target, false, signal), null);
+    assert.equal(await createCapture({ nativeImage: {} })(target, false, signal), null);
 });
 
-test('only single-screen L1 uses Electron pixels; single-screen OCR and L3 check the raw title digest', async () => {
-    const targetCalls = [];
-    const requestedSizes = [];
-    const image = fakeImage(10);
-    const monitorCapture = createCapture({
-        screen: {
-            screenToDipPoint: p => p, getDisplayNearestPoint: () => ({ id: 8, bounds: {} }),
-            dipToScreenRect: () => ({ x: -1920, y: 0, width: 1920, height: 1080 }), getAllDisplays: () => [{ id: 8 }]
-        },
-        desktopCapturer: { async getSources(options) {
-            requestedSizes.push(options.thumbnailSize);
-            return [{ display_id: '8', thumbnail: image }];
-        } },
-        nativeImage: { createFromBuffer: () => image },
-        captureMonitor: async target => { targetCalls.push(target); return Buffer.from([10]); }
-    });
-    const title = '草稿 editor@example.org';
-    const h = harness({ capture: monitorCapture });
-    await h.tick(0, { title });
-    const task = h.tick(20_000);
-    await flush();
-    await h.tick(22_000);
-    await flush();
-    await h.tick(24_000);
-    await task;
-    h.observe.reset();
-    assert.deepEqual(requestedSizes, [{ width: 64, height: 36 }, { width: 0, height: 0 }, { width: 0, height: 0 }]);
-    const expected = { windowId: '123', monitor, titleHash: createHash('sha256').update(title).digest('hex') };
-    assert.deepEqual(targetCalls, [expected, expected]);
+test('the observe worker starts once, matches replies by id, and survives timeouts and crashes', async () => {
+    let spawns = 0;
+    let child;
+    let time = 0;
+    const spawnProcess = () => {
+        spawns++;
+        child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() { this.emit('close'); } });
+        const current = child;
+        current.stdin.on('data', chunk => {
+            for (const line of chunk.toString().split('\n').filter(Boolean)) {
+                const request = JSON.parse(line);
+                if (request.op === 'ocr') current.stdout.write(JSON.stringify({ id: request.id, text: 'hi' }) + '\n');
+            }
+        });
+        setImmediate(() => current.stdout.write('{"ready":true}\n'));
+        return current;
+    };
+    const worker = createObserveWorker({ platform: 'win32', spawnProcess, now: () => time });
+    assert.deepEqual(await worker.request('ocr', { png: 'AA==' }), { id: '1', text: 'hi' });
+    assert.equal((await worker.request('ocr', {})).text, 'hi');
+    assert.equal(spawns, 1);
+    assert.equal(await worker.request('capture', {}, { timeoutMs: 20 }), null);
+    child.emit('close');
+    assert.equal(await worker.request('ocr', {}), null);
+    time = 31_000;
+    assert.equal((await worker.request('ocr', {})).text, 'hi');
+    assert.equal(spawns, 2);
+    worker.stop();
+    assert.equal(worker.running, false);
+    assert.equal(await createObserveWorker({ platform: 'linux', spawnProcess: assert.fail }).request('ocr', {}), null);
 });
 
 test('requires consent, a token and a loopback relay before capturing or reporting', async () => {
@@ -148,7 +140,7 @@ test('requires consent, a token and a loopback relay before capturing or reporti
     assert.deepEqual(remote.requests, []);
 });
 
-test('private runs are deduplicated, contain no title or OCR, and share the report rate limit', async () => {
+test('private runs are deduplicated, contain no title or OCR, and have their own rate limit', async () => {
     const h = harness();
     await h.tick(0, { processName: 'QQ.exe', title: 'Private conversation' });
     await h.tick(12_000);
@@ -156,7 +148,7 @@ test('private runs are deduplicated, contain no title or OCR, and share the repo
     await h.tick(26_000, { processName: 'msedge.exe', title: 'InPrivate' });
     await h.tick(28_000, { processName: 'Discord.exe' });
     assert.equal(h.requests.length, 2);
-    await h.tick(46_000);
+    await h.tick(31_000);
     assert.equal(h.requests.length, 3);
     assert.deepEqual(h.captures, []);
     for (const { body } of h.requests) {
@@ -188,12 +180,12 @@ test('the loopback relay receives authenticated JSON and a bounded JPEG without 
     });
     t.after(h.observe.reset);
     await h.tick(0);
-    const task = h.tick(20_000);
+    const task = h.tick(10_000);
     await flush();
-    await h.tick(22_000);
+    await h.tick(12_000);
     await frameReady;
     await flush();
-    await h.tick(24_000);
+    await h.tick(14_000);
     await task;
     assert.deepEqual(received.map(it => it.route), ['/api/observe', '/api/observe/frame']);
     for (const packet of received) {
@@ -206,19 +198,19 @@ test('the loopback relay receives authenticated JSON and a bounded JPEG without 
     assert.equal(received[1].body.id, received[0].body.id);
 });
 
-test('dwell triggers local OCR, a two-phase request and the looking indicator', async t => {
+test('a 10-second dwell triggers one OCR glance, a two-phase request and the looking indicator', async t => {
     const h = harness();
     t.after(h.observe.reset);
     await h.tick(0);
-    await h.tick(19_999);
-    assert.deepEqual(h.captures, ['small']);
-    const task = h.tick(20_000);
+    await h.tick(9_999);
+    assert.deepEqual(h.captures, []);
+    const task = h.tick(10_000);
     await flush();
-    await h.tick(22_000);
+    await h.tick(12_000);
     await flush();
-    assert.deepEqual(h.captures, ['small', 'large', 'large']);
+    assert.deepEqual(h.captures, ['large', 'large']);
     assert.equal(h.requests.length, 1);
-    await h.tick(24_000);
+    await h.tick(14_000);
     await task;
     assert.equal(h.requests.length, 2);
     const [record, frame] = h.requests;
@@ -226,15 +218,16 @@ test('dwell triggers local OCR, a two-phase request and the looking indicator', 
     assert.equal(record.init.redirect, 'error');
     assert.deepEqual(record.init.headers, { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' });
     assert.equal(record.body.tier, 'ocr');
-    assert.equal(record.body.dwellSec, 22);
+    assert.equal(record.body.dwellSec, 12);
     assert.equal(record.body.ocr.includes('@'), false);
     assert.equal(record.body.visionAllowed, true);
     assert.ok(frame.url.endsWith('/api/observe/frame'));
     assert.equal(frame.body.id, record.body.id);
     assert.match(frame.body.image, /^data:image\/jpeg;base64,/);
-    assert.deepEqual(h.looking, [true]);
+    // One blink for the local glance, one for the frame sent to the model.
+    assert.deepEqual(h.looking, [true, false, true]);
     await new Promise(resolve => setTimeout(resolve, 1550));
-    assert.deepEqual(h.looking, [true, false]);
+    assert.deepEqual(h.looking, [true, false, true, false]);
 });
 
 test('a short private run keeps its original timestamp through the cooldown', async () => {
@@ -242,7 +235,7 @@ test('a short private run keeps its original timestamp through the cooldown', as
     await h.tick(0, { processName: 'Discord.exe' });
     await h.tick(2000, { processName: 'msedge.exe', title: 'InPrivate' });
     await h.tick(4000, { title: 'Notes' });
-    await h.tick(20_000);
+    await h.tick(9_000);
     assert.equal(h.requests.length, 2);
     assert.equal(h.requests[1].body.category, 'private');
     assert.equal(h.requests[1].body.at, new Date(2000).toISOString());
@@ -267,82 +260,141 @@ test('switching chats preserves the in-flight category-only skip report', async 
 test('a late confirmation cannot upload a requested frame beyond its 10 second deadline', async () => {
     const h = harness();
     await h.tick(0);
-    const task = h.tick(20_000);
+    const task = h.tick(10_000);
+    await flush();
+    await h.tick(12_000);
     await flush();
     await h.tick(22_000);
-    await flush();
-    await h.tick(32_000);
     await task;
+    h.observe.reset();
     assert.equal(h.requests.length, 1);
-    assert.deepEqual(h.looking, []);
+    assert.deepEqual(h.looking, [true, false]);
 });
 
 test('disabling vision while OCR is pending discards the old observation', async () => {
     let release;
     const h = harness({ recognize: () => new Promise(resolve => { release = resolve; }) });
     await h.tick(0);
-    const task = h.tick(20_000);
+    const task = h.tick(10_000);
     await flush();
-    await h.tick(22_000);
+    await h.tick(12_000);
     await flush();
     h.state.settings.vision = false;
     release('Notes');
     await task;
+    h.observe.reset();
     assert.deepEqual(h.requests, []);
-    assert.deepEqual(h.looking, []);
+    assert.deepEqual(h.looking, [true, false]);
 });
 
 test('a sensitive newly captured frame is checked again before sending', async () => {
     const h = harness({ recognize: async png => png[0] === 88 ? '余额' : 'Notes' });
     await h.tick(0);
-    const task = h.tick(20_000);
+    const task = h.tick(10_000);
     await flush();
     h.state.pixel = 88;
-    await h.tick(22_000);
+    await h.tick(12_000);
     await flush();
-    await h.tick(24_000);
+    await h.tick(14_000);
     await task;
+    h.observe.reset();
     assert.equal(h.requests.length, 1);
     assert.equal(h.requests[0].body.visionAllowed, true);
-    assert.deepEqual(h.looking, []);
+    assert.deepEqual(h.looking, [true, false]);
 });
 
 test('a password field gaining focus cancels a captured frame awaiting confirmation', async () => {
     const h = harness();
     await h.tick(0);
-    const task = h.tick(20_000);
+    const task = h.tick(10_000);
     await flush();
-    await h.tick(22_000);
+    await h.tick(12_000);
     await flush();
-    assert.deepEqual(h.captures, ['small', 'large', 'large']);
-    await h.tick(24_000, { isPassword: true });
+    assert.deepEqual(h.captures, ['large', 'large']);
+    await h.tick(14_000, { isPassword: true });
     await task;
-    assert.equal(h.requests.length, 1);
-    assert.deepEqual(h.looking, []);
+    h.observe.reset();
+    // The frame is dropped; the password field is logged as a category-only skip instead.
+    assert.deepEqual(h.requests.map(request => request.url.split('/').at(-1)), ['observe', 'observe']);
+    assert.equal(h.requests[1].body.skipped, '密码输入框');
+    assert.deepEqual(h.looking, [true, false]);
 });
 
-test('same-app L0 changes trigger L1, with a 60-second heartbeat and a 20-second report throttle', async () => {
+test('after the first glance, L1 thumbnails run once a minute and a big change triggers the next report', async () => {
     const h = harness({ recognize: async () => null });
     h.state.settings.vision = false;
     await h.tick(0);
-    h.state.pixel = 200;
-    const first = h.tick(5000, { title: 'Other notes' });
+    const first = h.tick(10_000);
     await flush();
-    await h.tick(7000);
+    await h.tick(12_000);
     await first;
-    assert.equal(h.requests[0].body.tier, 'diff');
-    assert.equal(h.requests[0].body.change, 1);
-    h.state.pixel = 12;
-    await h.tick(10_000, { title: 'Updated notes' });
-    await h.tick(26_999);
-    assert.equal(h.requests.length, 1);
-    const second = h.tick(27_000);
+    assert.deepEqual(h.captures, ['large']);
+    await h.tick(71_999);
+    assert.deepEqual(h.captures, ['large']);
+    h.state.pixel = 200;
+    const second = h.tick(72_000);
     await flush();
-    await h.tick(29_000);
+    await h.tick(74_000);
     await second;
+    h.observe.reset();
+    assert.deepEqual(h.captures, ['large', 'small', 'large']);
     assert.equal(h.requests.length, 2);
-    await h.tick(69_999);
-    assert.deepEqual(h.captures, ['small', 'small', 'large', 'small', 'large']);
-    await h.tick(70_000);
-    assert.equal(h.captures.at(-1), 'small');
+    assert.equal(h.requests[1].body.tier, 'diff');
+    assert.equal(h.requests[1].body.change, 1);
+});
+
+test('title changes in the same window keep the observation going and report the latest title', async () => {
+    const h = harness({ recognize: async () => null });
+    h.state.settings.vision = false;
+    await h.tick(0);
+    await h.tick(4_000, { title: 'Notes (1)' });
+    const task = h.tick(10_000, { title: 'Notes (2)' });
+    await flush();
+    await h.tick(12_000, { title: 'Notes (3)' });
+    await task;
+    h.observe.reset();
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.title, 'Notes (3)');
+    assert.deepEqual(h.captures, ['large']);
+});
+
+test('her own window is ignored without a log entry or restarting the dwell', async () => {
+    const h = harness({ recognize: async () => null });
+    h.state.settings.vision = false;
+    await h.tick(0);
+    await h.tick(6_000, { processId: process.pid });
+    await h.tick(8_000, { processId: 9001 });
+    const task = h.tick(10_000);
+    await flush();
+    await h.tick(12_000);
+    await task;
+    h.observe.reset();
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.skipped, undefined);
+    assert.equal(h.requests[0].body.dwellSec, 12);
+});
+
+test('fullscreen windows get window-level reports without any screen copy or frame', async () => {
+    const h = harness();
+    await h.tick(0, { fullscreen: true });
+    await h.tick(10_000);
+    assert.deepEqual(h.captures, []);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.tier, 'window');
+    assert.equal(h.requests[0].body.quiet.fullscreen, true);
+    assert.equal(h.requests[0].body.visionAllowed, false);
+});
+
+test('a password field found by the worker becomes a category-only skip and backs off', async () => {
+    let captures = 0;
+    const h = harness({ capture: async () => { captures++; return { password: true }; } });
+    await h.tick(0);
+    await h.tick(10_000);
+    assert.equal(h.requests.length, 0);
+    await h.tick(12_000);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.skipped, '密码输入框');
+    assert.deepEqual(Object.keys(h.requests[0].body).sort(), ['app', 'at', 'category', 'id', 'skipped', 'v']);
+    for (let at = 14_000; at < 30_000; at += 2000) await h.tick(at);
+    assert.equal(captures, 1);
 });

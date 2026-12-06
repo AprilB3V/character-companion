@@ -173,6 +173,10 @@ test('observations use scoped event-only thoughts and keep frames out of the nam
     draft = { ...draft, decision: 'silent' };
     assert.deepEqual((await host.call(path, { body })).data, { silent: true, description: null, reply: '' });
     assert.deepEqual(captured.mock.calls.at(-1).arguments[1].inputs, [{ kind: 'event', text: summary }]);
+    assert.equal(captured.mock.calls.at(-1).arguments[1].policy, undefined);
+    // The first look of a session lowers only the speaking threshold.
+    await host.call(path, { body: { text: summary, interests: tags, first: true } });
+    assert.deepEqual(captured.mock.calls.at(-1).arguments[1].policy, { speakThreshold: 0 });
     await host.close();
     host = null;
     for (const file of await readdir(dir, { withFileTypes: true })) {

@@ -1,7 +1,3 @@
-const { execFile } = require('node:child_process');
-const path = require('node:path');
-const { workerEnvironment } = require('./sampler-env.cjs');
-
 const OCR_EDGE = 1280;
 const JPEG_LIMIT = 600 * 1024;
 const GRAY_SIZE = { width: 64, height: 36 };
@@ -44,56 +40,22 @@ function encodeJpeg(image) {
     return null;
 }
 
-function captureRegion({ windowId, monitor, titleHash }, size, signal) {
-    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        path.join(__dirname, 'capture-monitor.ps1'), '-WindowId', windowId, '-TitleHash', titleHash,
-        '-Left', monitor.left, '-Top', monitor.top, '-Right', monitor.right, '-Bottom', monitor.bottom,
-        '-Width', size.width, '-Height', size.height].map(String);
-    return new Promise(resolve => {
-        execFile('powershell.exe', args, {
-            windowsHide: true, encoding: 'buffer', maxBuffer: 8 * 1024 * 1024,
-            env: workerEnvironment(), timeout: 5000, signal
-        }, (error, bytes) => resolve(error || !bytes?.length ? null : bytes));
-    });
-}
-
-function displayForMonitor(screen, monitor) {
-    const point = screen.screenToDipPoint({
-        x: Math.floor((monitor.left + monitor.right) / 2),
-        y: Math.floor((monitor.top + monitor.bottom) / 2)
-    });
-    const display = screen.getDisplayNearestPoint(point);
-    const rect = screen.dipToScreenRect(null, display.bounds);
-    // Fractional DPI conversions may round a physical edge by a pixel.
-    const offsets = [rect.x - monitor.left, rect.y - monitor.top,
-        rect.x + rect.width - monitor.right, rect.y + rect.height - monitor.bottom];
-    return offsets.every(offset => Math.abs(offset) <= 1) ? display : null;
-}
-
-function createCapture({ desktopCapturer, screen, nativeImage, captureMonitor = captureRegion }) {
+function createCapture({ nativeImage, worker }) {
+    // Returns a NativeImage, { password: true } when the focus is in a password field, or null.
     return async (target, small, signal) => {
-        const { monitor } = target;
-        if (signal.aborted || !monitor) return null;
+        const { monitor, windowId } = target ?? {};
+        if (signal?.aborted || !monitor || !windowId || !worker) return null;
         const width = monitor.right - monitor.left;
         const height = monitor.bottom - monitor.top;
         if (width <= 0 || height <= 0) return null;
-        const display = displayForMonitor(screen, monitor);
-        if (!display) return null;
-        const thumbnail = small && screen.getAllDisplays().length === 1;
-        const size = fitSize(width, height, small ? 64 : OCR_EDGE, small ? 36 : OCR_EDGE);
-        // Electron enumerates IDs only when multiple screens are present or
-        // when OCR/L3 needs the immediate Win32 foreground and password checks.
-        const sources = await desktopCapturer.getSources({
-            types: ['screen'], thumbnailSize: thumbnail ? size : { width: 0, height: 0 }, fetchWindowIcons: false
-        });
-        if (signal.aborted) return null;
-        const match = sources.find(source => source.display_id === String(display.id));
-        if (!match || displayForMonitor(screen, monitor)?.id !== display.id) return null;
-        if (thumbnail) return sources.length === 1 && !match.thumbnail.isEmpty() ? match.thumbnail : null;
-        if (typeof target.titleHash !== 'string' || !/^[a-f0-9]{64}$/.test(target.titleHash)) return null;
-        const bytes = await captureMonitor(target, size, signal);
-        if (signal.aborted || !bytes) return null;
-        const image = nativeImage.createFromBuffer(bytes);
+        const size = fitSize(width, height, small ? GRAY_SIZE.width : OCR_EDGE, small ? GRAY_SIZE.height : OCR_EDGE);
+        const reply = await worker.request('capture', {
+            windowId, left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom, ...size,
+        }, { signal, timeoutMs: 5000 });
+        if (signal?.aborted || !reply) return null;
+        if (reply.reason === 'password') return { password: true };
+        if (typeof reply.png !== 'string' || !reply.png) return null;
+        const image = nativeImage.createFromBuffer(Buffer.from(reply.png, 'base64'));
         return image.isEmpty() ? null : image;
     };
 }
