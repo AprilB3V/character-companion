@@ -45,6 +45,46 @@ public static class ObserveWorkerMonitor
         }
     }
 
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    private delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+
+    // She is in front and the target is a visible window on the same monitor (physical pixels).
+    public static bool MatchesBehind(long windowId, uint ownPid, int left, int top, int right, int bottom)
+    {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        uint foregroundId;
+        IntPtr foreground = GetForegroundWindow();
+        if (ownPid == 0 || foreground == IntPtr.Zero || GetWindowThreadProcessId(foreground, out foregroundId) == 0
+            || foregroundId != ownPid) return false;
+        var window = new IntPtr(windowId);
+        if (!IsWindowVisible(window) || IsIconic(window)) return false;
+        var info = new MonitorInfo { size = Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (!GetMonitorInfo(MonitorFromWindow(window, 0), ref info)) return false;
+        var r = info.monitor;
+        return r.left == left && r.top == top && r.right == right && r.bottom == bottom;
+    }
+
+    // Visible top-level windows of her own process, as left,top,right,bottom quadruples.
+    public static int[] OwnRects(uint ownPid)
+    {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        var rects = new System.Collections.Generic.List<int>();
+        if (ownPid == 0) return rects.ToArray();
+        EnumWindows((window, data) => {
+            uint processId;
+            Rect rect;
+            if (GetWindowThreadProcessId(window, out processId) != 0 && processId == ownPid && IsWindowVisible(window)
+                && !IsIconic(window) && GetWindowRect(window, out rect) && rect.right > rect.left && rect.bottom > rect.top) {
+                rects.Add(rect.left); rects.Add(rect.top); rects.Add(rect.right); rects.Add(rect.bottom);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return rects.ToArray();
+    }
+
     // The capture target is still the foreground window, on the same monitor (physical pixels).
     public static bool Matches(long windowId, int left, int top, int right, int bottom)
     {
@@ -149,9 +189,13 @@ function Invoke-Ocr($request) {
 }
 
 function Test-CaptureTarget($request) {
-    if (![ObserveWorkerMonitor]::Matches($request.windowId, $request.left, $request.top, $request.right, $request.bottom)) {
-        return $false
+    $placed = if ($request.behindOwn -eq $true) {
+        [ObserveWorkerMonitor]::MatchesBehind($request.windowId, [uint32]$request.ownPid, $request.left, $request.top,
+            $request.right, $request.bottom)
+    } else {
+        [ObserveWorkerMonitor]::Matches($request.windowId, $request.left, $request.top, $request.right, $request.bottom)
     }
+    if (!$placed) { return $false }
     if ($null -eq $request.foreground) { return $true }
     $bounds = $request.foreground.bounds
     return [ObserveWorkerMonitor]::MatchesSample($request.windowId, $bounds.left, $bounds.top, $bounds.right,
@@ -168,6 +212,21 @@ function Get-FocusBlock([bool]$requested) {
     return $null
 }
 
+# Her own windows are conversation, not screen content: paint them out of every frame.
+function Hide-OwnWindows($bitmap, $request, [int]$left, [int]$top) {
+    if (!$request.ownPid) { return }
+    $rects = [ObserveWorkerMonitor]::OwnRects([uint32]$request.ownPid)
+    if ($rects.Length -eq 0) { return }
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    $brush = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(244, 239, 230))
+    try {
+        for ($i = 0; $i -lt $rects.Length; $i += 4) {
+            $graphics.FillRectangle($brush, $rects[$i] - $left, $rects[$i + 1] - $top,
+                $rects[$i + 2] - $rects[$i], $rects[$i + 3] - $rects[$i + 1])
+        }
+    } finally { $brush.Dispose(); $graphics.Dispose() }
+}
+
 function Invoke-Capture($request) {
     $left = [int]$request.left; $top = [int]$request.top; $right = [int]$request.right; $bottom = [int]$request.bottom
     $width = [int]$request.width; $height = [int]$request.height
@@ -175,7 +234,9 @@ function Invoke-Capture($request) {
         return @{ reason = 'invalid' }
     }
     if (!(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
-    $focusBlock = Get-FocusBlock ($null -ne $request.foreground)
+    # Behind her, typing goes to her own window: a password field there cannot be in the frame.
+    $checkFocus = $request.behindOwn -ne $true
+    $focusBlock = if ($checkFocus) { Get-FocusBlock ($null -ne $request.foreground) } else { $null }
     if ($focusBlock) { return @{ reason = $focusBlock } }
     if ($request.foreground -and !(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
     $source = [Drawing.Bitmap]::new(($right - $left), ($bottom - $top))
@@ -184,7 +245,8 @@ function Invoke-Capture($request) {
         try { $graphics.CopyFromScreen($left, $top, 0, 0, $source.Size) } finally { $graphics.Dispose() }
         # The foreground may have changed during the copy: drop the frame rather than keep another window.
         if (!(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
-        if ($request.foreground) {
+        Hide-OwnWindows $source $request $left $top
+        if ($request.foreground -and $checkFocus) {
             # Focus may move to another field without changing the foreground window or its title.
             $focusBlock = Get-FocusBlock $true
             if ($focusBlock) { return @{ reason = $focusBlock } }

@@ -1,4 +1,4 @@
-param([switch]$Observe)
+param([switch]$Observe, [uint32]$OwnPid = 0)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -97,12 +97,53 @@ public static class CompanionForeground
     [DllImport("user32.dll")]
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+    // The first real top-level window under ours in Z order, on the same monitor: what the owner sees behind her.
+    private static IntPtr Behind(IntPtr own, uint ownPid)
+    {
+        IntPtr monitor = MonitorFromWindow(own, 2);
+        IntPtr window = own;
+        for (int i = 0; i < 512; i++) {
+            window = GetWindow(window, 2);
+            if (window == IntPtr.Zero) return IntPtr.Zero;
+            uint processId;
+            int cloaked;
+            Rect rect;
+            if (!IsWindowVisible(window) || IsIconic(window) || (GetWindowLong(window, -20) & 0x80) != 0) continue;
+            if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) continue;
+            if (GetWindowThreadProcessId(window, out processId) == 0 || processId == ownPid) continue;
+            if (!GetWindowRect(window, out rect) || rect.right <= rect.left || rect.bottom <= rect.top) continue;
+            if (MonitorFromWindow(window, 2) != monitor) continue;
+            return window;
+        }
+        return IntPtr.Zero;
+    }
+
     public static object Read(bool observe)
+    {
+        return Read(observe, 0);
+    }
+
+    public static object Read(bool observe, uint ownPid)
     {
         // Use physical pixels for both rectangles, including on mixed-DPI desktops.
         SetThreadDpiAwarenessContext(new IntPtr(-4));
         IntPtr window = GetForegroundWindow();
         if (window == IntPtr.Zero) return null;
+        bool behindOwn = false;
+        uint foregroundId;
+        if (observe && ownPid != 0 && GetWindowThreadProcessId(window, out foregroundId) != 0 && foregroundId == ownPid) {
+            IntPtr behind = Behind(window, ownPid);
+            if (behind != IntPtr.Zero) {
+                window = behind;
+                behindOwn = true;
+            }
+        }
         Rect bounds;
         uint processId;
         var className = new StringBuilder(256);
@@ -116,7 +157,7 @@ public static class CompanionForeground
         SetLastError(0);
         if (GetWindowText(window, title, title.Capacity) == 0 && Marshal.GetLastWin32Error() != 0) return null;
         return new { processId, windowId = window.ToInt64().ToString(), title = title.ToString(),
-            className = className.ToString(), bounds, monitor = monitor.monitor };
+            className = className.ToString(), bounds, monitor = monitor.monitor, behindOwn };
     }
 }
 '@
@@ -136,7 +177,7 @@ function Get-ProcessInfo([uint32]$foregroundId) {
 $lastId = $null
 while ($true) {
     $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
-    $sample = [CompanionForeground]::Read([bool]$Observe)
+    $sample = [CompanionForeground]::Read([bool]$Observe, $OwnPid)
     if ($Observe -and $null -ne $sample) {
         try {
             if ($sample.processId -ne $lastId) {
@@ -145,7 +186,7 @@ while ($true) {
             }
             $isPassword = $null
             # Process lookups may outlast a tab or foreground change.
-            $current = [CompanionForeground]::Read($true)
+            $current = [CompanionForeground]::Read($true, $OwnPid)
             if ($null -ne $current -and $current.windowId -eq $sample.windowId -and
                 $current.processId -eq $sample.processId -and $current.title -ceq $sample.title) {
                 $sample = [ordered]@{
@@ -158,6 +199,7 @@ while ($true) {
                     bounds = $current.bounds
                     monitor = $current.monitor
                     isPassword = $isPassword
+                    behindOwn = [bool]$current.behindOwn
                 }
             } else { $sample = $null }
         } catch { $sample = $null }
