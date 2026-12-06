@@ -82,10 +82,17 @@ test('companion page: bubbles from live events, journal from history, shell cont
         relay.emit({ type: 'user', turn: 1, text: '很久以前的话', at: Date.now() - 60000 });
         relay.emit({ type: 'end', turn: 1, text: '旧回复', at: Date.now() - 60000 });
         relay.emit({ type: 'user', turn: 2, text: '今天有点累' });
+        // Mark the bubble before streaming: it must be updated in place, not rebuilt (rebuilding replays its pop animation).
+        await page.waitForFunction(() => document.querySelector('.bubble.latest .echo')?.textContent === '今天有点累', null, { timeout: 10000 });
+        await page.evaluate(() => { document.querySelector('.bubble.latest').dataset.probe = 'kept'; });
         relay.emit({ type: 'start', turn: 2, emotion: 'worried' });
         relay.emit({ type: 'delta', turn: 2, text: '又熬夜了吧？' });
+        await page.waitForFunction(() => document.querySelector('.bubble.latest .typing')?.textContent.length > 0, null, { timeout: 10000 });
+        await page.evaluate(() => { document.querySelector('.bubble.latest .typing').dataset.probe = 'kept'; });
         relay.emit({ type: 'end', turn: 2, text: '又熬夜了吧？早点睡。' });
         await page.waitForFunction(() => document.querySelector('.bubble.latest')?.textContent.includes('早点睡。'), null, { timeout: 10000 });
+        assert.equal(await page.locator('.bubble.latest').getAttribute('data-probe'), 'kept', 'streaming keeps the same bubble node');
+        assert.equal(await page.locator('.bubble.latest [data-probe]').count(), 1, 'streaming keeps the same text node');
         const bubbles = await page.locator('#stack .bubble').allTextContents();
         assert.equal(bubbles.length, 1);
         assert.match(bubbles[0], /今天有点累/);

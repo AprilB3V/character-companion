@@ -28,6 +28,8 @@ const shell = window.jingjingShell ?? null;
 
 const store = createTurnStore();
 const shown = new Map();
+const bubbleNodes = new Map(); // turn id -> { node, body, key }
+const liveNodes = new Map(); // turn id -> { mine, hers, body, key }
 let surface = 'compact';
 let side = params.get('side') === 'left' ? 'left' : 'right';
 let stage = null;
@@ -276,32 +278,80 @@ function feedbackControls(turn) {
     return row;
 }
 
-function renderBubbles() {
-    if (surface !== 'compact') return;
-    const turns = bubbleTurns(store);
-    $('stack').replaceChildren(...turns.map((turn, index) => {
-        const latest = index === turns.length - 1;
-        const bubble = el('div', 'bubble' + (latest ? ' latest' : ' old') + (turn.proactive ? ' proactive' : '') + (turn.status === 'error' ? ' error' : ''));
-        if (turn.you && !turn.proactive) bubble.append(el('span', ('echo ' + turn.registration).trimEnd(), turn.you));
-        if (turn.proactive) bubble.append(el('span', 'tag-proactive', '她先开口'));
-        const text = visibleText(turn);
-        if (!text && ['waiting', 'thinking', 'streaming'].includes(turn.status)) bubble.append(el('span', 'dots', '···'));
-        else bubble.append(el('span', (shown.get(turn.id) ?? 0) < [...turn.text].length || turn.status === 'streaming' ? 'typing' : '', text));
-        if (DESK && turn.proactive && turn.status === 'done') bubble.append(feedbackControls(turn));
-        if (latest && turn.status === 'done' && (shown.get(turn.id) ?? 0) >= [...turn.text].length) {
-            const more = el('button', 'more', '已写进日记 · 摊开看 📖');
-            more.type = 'button';
-            more.onclick = () => {
+// Put `nodes` into `parent` in order, leaving nodes that are already in place attached.
+// Detaching and re-inserting a node replays its CSS entrance animation, which made
+// streamed bubbles flash on every typing tick.
+function syncChildren(parent, nodes) {
+    nodes.forEach((node, index) => {
+        if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] ?? null);
+    });
+    while (parent.children.length > nodes.length) parent.lastElementChild.remove();
+}
+
+// Streaming state of a turn as shown on screen.
+function typingView(turn) {
+    const text = visibleText(turn);
+    const revealing = (shown.get(turn.id) ?? 0) < [...turn.text].length;
+    return {
+        text,
+        revealing,
+        pending: !text && ['waiting', 'thinking', 'streaming'].includes(turn.status),
+        typing: revealing || turn.status === 'streaming',
+    };
+}
+
+
+function bubbleNode(turn, latest) {
+    let entry = bubbleNodes.get(turn.id);
+    if (!entry) {
+        entry = { node: el('div'), body: el('span'), key: null };
+        bubbleNodes.set(turn.id, entry);
+    }
+    const view = typingView(turn);
+    const feedback = DESK && turn.proactive && turn.status === 'done';
+    const more = latest && turn.status === 'done' && !view.revealing;
+    entry.node.className = 'bubble' + (latest ? ' latest' : ' old') + (turn.proactive ? ' proactive' : '') + (turn.status === 'error' ? ' error' : '');
+    // Rebuild the bubble's inner structure only when something other than the streamed text changed.
+    const key = JSON.stringify([
+        turn.you && !turn.proactive ? [turn.you, turn.registration] : null,
+        turn.proactive,
+        feedback ? [turn.feedback, turn.feedbackError, switched] : null,
+        more,
+    ]);
+    if (key !== entry.key) {
+        entry.key = key;
+        const parts = [];
+        if (turn.you && !turn.proactive) parts.push(el('span', ('echo ' + turn.registration).trimEnd(), turn.you));
+        if (turn.proactive) parts.push(el('span', 'tag-proactive', '她先开口'));
+        parts.push(entry.body);
+        if (feedback) parts.push(feedbackControls(turn));
+        if (more) {
+            const button = el('button', 'more', '已写进日记 · 摊开看 📖');
+            button.type = 'button';
+            button.onclick = () => {
                 if (DESK && turn.proactive) {
                     giveFeedback(turn, 'ok');
                     setTab('diary');
                 }
                 setSurface('expanded');
             };
-            bubble.append(more);
+            parts.push(button);
         }
-        return bubble;
-    }));
+        entry.node.replaceChildren(...parts);
+    }
+    const bodyClass = view.pending ? 'dots' : view.typing ? 'typing' : '';
+    if (entry.body.className !== bodyClass) entry.body.className = bodyClass;
+    const bodyText = view.pending ? '···' : view.text;
+    if (entry.body.textContent !== bodyText) entry.body.textContent = bodyText;
+    return entry.node;
+}
+
+function renderBubbles() {
+    if (surface !== 'compact') return;
+    const turns = bubbleTurns(store);
+    const ids = new Set(turns.map(turn => turn.id));
+    for (const id of bubbleNodes.keys()) if (!ids.has(id)) bubbleNodes.delete(id);
+    syncChildren($('stack'), turns.map((turn, index) => bubbleNode(turn, index === turns.length - 1)));
     $('stack').hidden = false;
     $('badge').hidden = true;
 }
@@ -612,19 +662,31 @@ function updateLiveEntry() {
     const stick = atBottom();
     const open = store.order.map(id => store.turns.get(id)).filter(turn => !turn.replayed && ['waiting', 'thinking', 'streaming'].includes(turn.status)
         || (turn.status === 'done' && (shown.get(turn.id) ?? 0) < [...turn.text].length));
-    live.replaceChildren(...open.flatMap(turn => {
-        const nodes = [];
+    const ids = new Set(open.map(turn => turn.id));
+    for (const id of liveNodes.keys()) if (!ids.has(id)) liveNodes.delete(id);
+    syncChildren(live, open.flatMap(liveEntryNodes));
+    if (stick) pages.scrollTop = pages.scrollHeight;
+}
+
+
+// Reuse the live diary entries of a turn; only the streamed body text changes per tick.
+function liveEntryNodes(turn) {
+    let entry = liveNodes.get(turn.id);
+    const key = JSON.stringify([turn.you && !turn.proactive ? [turn.you, turn.registration] : null, turn.proactive, turn.innerOS ?? '']);
+    if (!entry || entry.key !== key) {
+        let mine = null;
         if (turn.you && !turn.proactive) {
-            const mine = el('div', 'entry mine');
+            mine = el('div', 'entry mine');
             const label = turn.registration === 'pending' ? '你写 · 待登记' : turn.registration === 'marked' ? '你写 · 已登记' : '你写';
             mine.append(el('span', 'who', label), turn.you);
-            nodes.push(mine);
         }
-        const text = visibleText(turn);
-        nodes.push(hersEntry(text || '…', { proactive: turn.proactive, innerOS: turn.innerOS, live: true }));
-        return nodes;
-    }));
-    if (stick) pages.scrollTop = pages.scrollHeight;
+        const hers = hersEntry('', { proactive: turn.proactive, innerOS: turn.innerOS, live: true });
+        entry = { mine, hers, body: hers.querySelector('.body'), key };
+        liveNodes.set(turn.id, entry);
+    }
+    const bodyText = visibleText(turn) || '…';
+    if (entry.body.textContent !== bodyText) entry.body.textContent = bodyText;
+    return entry.mine ? [entry.mine, entry.hers] : [entry.hers];
 }
 
 // ---------- book-edge tabs: the named life's records (desktop relay) ----------
