@@ -85,7 +85,7 @@ test('captures through the shared worker with the physical monitor rectangle', a
     const signal = new AbortController().signal;
     const target = { monitor, windowId: '123' };
     assert.equal(await capture(target, false, signal), image);
-    assert.deepEqual(calls[0], ['capture', { windowId: '123', ...monitor, width: 1280, height: 720 }]);
+    assert.deepEqual(calls[0], ['capture', { windowId: '123', ...monitor, width: 1920, height: 1080 }]);
     assert.equal(await capture(target, true, signal), image);
     assert.deepEqual(calls[1][1], { windowId: '123', ...monitor, width: 64, height: 36 });
     assert.deepEqual(await capture(target, false, signal), { password: true });

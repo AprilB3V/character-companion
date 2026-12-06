@@ -1,4 +1,5 @@
-const OCR_EDGE = 1280;
+// Windows OCR misreads UI text once a high-DPI frame is scaled down; it reads the physical pixels up to this edge.
+const OCR_EDGE = 4096;
 const JPEG_LIMIT = 600 * 1024;
 const GRAY_SIZE = { width: 64, height: 36 };
 
