@@ -231,6 +231,14 @@ test('mini whale shows live previews, preserves unread and handles clicks, drag 
     assert.equal(await unread.isHidden(), true);
     // The × folds the bubble stack into the badge at once, and a later delta of the same turn keeps it folded.
     await page.setViewportSize({ width: 792, height: 640 });
+    // A long reply scrolls inside the bubble, so the bubble and its × stay inside the window.
+    await emit({ type: 'end', turn: 1, text: full.repeat(12) });
+    await page.waitForFunction(() => document.querySelector('#stack .latest .bubble-text')?.textContent.length > 800);
+    const longBubble = await page.locator('#stack .latest').boundingBox();
+    assert.ok(longBubble.y >= 0, 'long bubble stays below the window top');
+    assert.ok(await page.locator('#stack .latest .bubble-text').evaluate(node => node.scrollHeight > node.clientHeight));
+    const closeBox = await page.locator('#stack .latest .bubble-close').boundingBox();
+    assert.ok(closeBox.y >= 0 && closeBox.y + closeBox.height <= 640, 'the × is on screen');
     await page.locator('#stack .latest .bubble-close').click();
     assert.equal(await page.locator('#stack').isHidden(), true);
     assert.equal(await page.locator('#badge').textContent(), '💬 1 · 日记');

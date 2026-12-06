@@ -58,8 +58,10 @@
         .bubble-close { width:20px; height:20px; padding:0; flex:none; font:700 13px/16px var(--hand, sans-serif); color:var(--ink); background:var(--card);
             border:2px solid var(--ink); border-radius:50%; box-shadow:1px 1px 0 var(--ink); cursor:pointer; pointer-events:auto; }
         .bubble-close:hover { background:var(--tape); }
-        .bubble > .bubble-close { position:absolute; top:-9px; right:-9px; }
+        /* Bottom corner: the stack grows upward, so the bottom edge stays on screen however long the reply is. */
+        .bubble > .bubble-close { position:absolute; bottom:-9px; right:-9px; }
         body.side-left .bubble > .bubble-close { right:auto; left:-9px; }
+        .bubble.latest > .bubble-text { display:block; max-height:max(100px, calc(var(--stack-room, 400px) - 100px)); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
         #miniPreview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
 
         /* ---- compact surface ---- */

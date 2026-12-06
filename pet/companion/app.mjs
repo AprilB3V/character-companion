@@ -349,10 +349,16 @@ function bubbleNode(turn, latest) {
         }
         entry.node.replaceChildren(...parts);
     }
-    const bodyClass = view.pending ? 'dots' : view.typing ? 'typing' : '';
+    const bodyClass = 'bubble-text' + (view.pending ? ' dots' : view.typing ? ' typing' : '');
     if (entry.body.className !== bodyClass) entry.body.className = bodyClass;
     const bodyText = view.pending ? '···' : view.text;
-    if (entry.body.textContent !== bodyText) entry.body.textContent = bodyText;
+    if (entry.body.textContent !== bodyText) {
+        // Long replies scroll inside the bubble; follow the stream unless the reader scrolled up to reread.
+        const body = entry.body;
+        const following = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+        body.textContent = bodyText;
+        if (following) body.scrollTop = body.scrollHeight;
+    }
     return entry.node;
 }
 
@@ -367,6 +373,9 @@ function renderBubbles() {
     dismissedTurn = null;
     $('stack').hidden = false;
     $('badge').hidden = true;
+    // Room above the stack's bottom edge caps a long bubble so it never runs off the window top.
+    const room = Math.round($('stack').getBoundingClientRect().bottom);
+    if ($('stack').style.getPropertyValue('--stack-room') !== room + 'px') $('stack').style.setProperty('--stack-room', room + 'px');
 }
 
 // Fold the bubble stack into the badge; `manual` keeps it folded while the current reply streams.
