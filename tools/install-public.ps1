@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
-$version = '0.1.0-rc.4'
+$version = '0.1.0-rc.5'
 $localVersions = @('0.1.0-rc.4-m1.4', '0.1.0-rc.4-m1.4.1', '0.1.0-rc.4-m1.4.2', '0.1.0-rc.4-m1.4.3')
 if ($ArchivePath) {
     foreach ($localVersion in $localVersions) {

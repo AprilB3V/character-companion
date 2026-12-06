@@ -10,7 +10,7 @@ import { bundledAllow } from './plugins-allow.mjs';
 import { findReleaseFindings, loadLocalTerms } from './redact.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '0.1.0-rc.4-m1.4.3';
+const VERSION = '0.1.0-rc.5';
 const NODE_VERSION = '26.7.0';
 const COHOST = 'vendor/CharacterLife-VideoCohost';
 const CORE = COHOST + '/vendor/characterlife';
@@ -106,7 +106,7 @@ await bundledAllow(rootSnapshot.destination);
 await mkdir(packageDir, { recursive: true });
 const petFiles = (await readdir(join(archiveDir, 'companion', 'pet'))).filter(name => /\.(?:mjs|html)$/.test(name));
 for (const name of petFiles) await copy('pet/' + name);
-for (const path of ['pet/shell', 'pet/launcher', 'plugins/bundled', 'plugins/bundled.allow.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
+for (const path of ['pet/shell', 'pet/launcher', 'pet/companion', 'pet/observe', 'pet/observe-relay', 'plugins/bundled', 'plugins/bundled.allow.json', 'worlds', 'pet/knowledge', 'pet/data/asr-glossary.json', 'pet/start.ps1', 'pet/stop.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'tools/portable-setup.ps1']) await copy(path);
 await copy('CharacterCompanion.cmd');
 await copy('pet/start.cmd');
 await writeFile(join(packageDir, 'Configure.cmd'), '@echo off\r\ncall "%~dp0CharacterCompanion.cmd" setup\r\n');
