@@ -40,6 +40,7 @@ let sending = false;
 let modelReady = true;
 let lastHit = null;
 let lastPointer = null;
+let clickThrough = false;
 let miniUnread = null;
 let miniTimer = null;
 let clickTimer = null;
@@ -79,7 +80,13 @@ function applySide(value) {
 if (shell) {
     shell.onState(state => {
         if (state.side) applySide(state.side);
-        if (state.surface && state.surface !== surface) setSurface(state.surface, { fromShell: true });
+        if (state.surface && state.surface !== surface) setSurface(state.surface, { fromShell: true, focus: false });
+        if (surface === 'mini' && clickThrough && state.clickThrough === false) {
+            // The shell discarded its hit while global click-through was enabled.
+            lastHit = null;
+            refreshMiniHit();
+        }
+        if (typeof state.clickThrough === 'boolean') clickThrough = state.clickThrough;
     });
     shell.onRequest?.(request => {
         if (request === 'expand') setSurface('expanded');
@@ -106,7 +113,7 @@ function reportHit(x, y) {
     if (hit !== lastHit) { lastHit = hit; shell.send('hit', hit); }
 }
 document.addEventListener('mousemove', event => {
-    lastPointer = { x: event.screenX, y: event.screenY };
+    lastPointer = { x: screenX + event.clientX, y: screenY + event.clientY };
     reportHit(event.clientX, event.clientY);
 }, { passive: true });
 function refreshMiniHit() {

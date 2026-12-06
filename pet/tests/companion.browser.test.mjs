@@ -191,6 +191,13 @@ test('mini whale shows live previews, preserves unread and handles clicks, drag 
     assert.deepEqual(await lastCommand('hit'), ['hit', false]);
     await whale.hover();
     assert.deepEqual(await lastCommand('hit'), ['hit', true]);
+    // Turning global click-through off must restore this stationary pointer's hit.
+    await page.evaluate(() => {
+        window.__shellPush('state', { clickThrough: true });
+        window.__shellLog.length = 0;
+        window.__shellPush('state', { clickThrough: false });
+    });
+    await page.waitForFunction(() => window.__shellLog.some(([command, value]) => command === 'hit' && value === true));
     await whale.click({ button: 'right' });
     assert.ok(await lastCommand('menu'));
     assert.equal(await page.locator('#radial').isHidden(), true);
@@ -245,4 +252,10 @@ test('mini whale shows live previews, preserves unread and handles clicks, drag 
     await enterMini('left');
     await whale.dblclick();
     assert.equal((await lastCommand('surface'))[1].mode, 'expanded');
+    await page.clock.fastForward(300);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'journalInput');
+    await enterMini('left');
+    await page.evaluate(() => window.__shellPush('state', { surface: 'expanded' }));
+    await page.clock.fastForward(300);
+    assert.notEqual(await page.evaluate(() => document.activeElement.id), 'journalInput', 'automatic restoration preserves focus');
 });
