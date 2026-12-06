@@ -8,6 +8,8 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 
 public static class ObserveWorkerMonitor
 {
@@ -20,6 +22,28 @@ public static class ObserveWorkerMonitor
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder title, int length);
+    [DllImport("kernel32.dll")] private static extern void SetLastError(uint error);
+
+    // A requested look may arrive between sampler ticks. Recheck the exact title and window bounds
+    // (including a transition to fullscreen) before copying, and discard if they changed during the copy.
+    public static bool MatchesSample(long windowId, int left, int top, int right, int bottom, string titleHash)
+    {
+        var window = new IntPtr(windowId);
+        Rect bounds;
+        if (!GetWindowRect(window, out bounds) || bounds.left != left || bounds.top != top ||
+            bounds.right != right || bounds.bottom != bottom) return false;
+        var title = new StringBuilder(32768);
+        SetLastError(0);
+        if (GetWindowText(window, title, title.Capacity) == 0 && Marshal.GetLastWin32Error() != 0) return false;
+        using (var sha = SHA256.Create()) {
+            var hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(title.ToString()))).Replace("-", "");
+            return String.Equals(hash, titleHash, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 
     // The capture target is still the foreground window, on the same monitor (physical pixels).
     public static bool Matches(long windowId, int left, int top, int right, int bottom)
@@ -52,7 +76,7 @@ public static class ObserveWorkerFocus
     {
         try {
             var focused = AutomationElement.FocusedElement;
-            return focused == null ? null : focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) as bool?;
+            return focused == null ? null : focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty) as bool?;
         } catch { return null; }
     }
 
@@ -124,21 +148,47 @@ function Invoke-Ocr($request) {
     }
 }
 
+function Test-CaptureTarget($request) {
+    if (![ObserveWorkerMonitor]::Matches($request.windowId, $request.left, $request.top, $request.right, $request.bottom)) {
+        return $false
+    }
+    if ($null -eq $request.foreground) { return $true }
+    $bounds = $request.foreground.bounds
+    return [ObserveWorkerMonitor]::MatchesSample($request.windowId, $bounds.left, $bounds.top, $bounds.right,
+        $bounds.bottom, $request.foreground.titleHash)
+}
+
+function Get-FocusBlock([bool]$requested) {
+    $passwordFocus = $null
+    if ($canQueryFocus) {
+        try { $passwordFocus = [ObserveWorkerFocus]::Read() } catch { $passwordFocus = $null }
+    }
+    if ($passwordFocus -eq $true) { return 'password' }
+    if ($requested -and $null -eq $passwordFocus) { return 'focus-unknown' }
+    return $null
+}
+
 function Invoke-Capture($request) {
     $left = [int]$request.left; $top = [int]$request.top; $right = [int]$request.right; $bottom = [int]$request.bottom
     $width = [int]$request.width; $height = [int]$request.height
-    $windowId = [long]$request.windowId
     if ($width -le 0 -or $height -le 0 -or $width -gt 4096 -or $height -gt 4096 -or $right -le $left -or $bottom -le $top) {
         return @{ reason = 'invalid' }
     }
-    if (![ObserveWorkerMonitor]::Matches($windowId, $left, $top, $right, $bottom)) { return @{ reason = 'moved' } }
-    if ($canQueryFocus -and [ObserveWorkerFocus]::Read() -eq $true) { return @{ reason = 'password' } }
+    if (!(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
+    $focusBlock = Get-FocusBlock ($null -ne $request.foreground)
+    if ($focusBlock) { return @{ reason = $focusBlock } }
+    if ($request.foreground -and !(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
     $source = [Drawing.Bitmap]::new(($right - $left), ($bottom - $top))
     try {
         $graphics = [Drawing.Graphics]::FromImage($source)
         try { $graphics.CopyFromScreen($left, $top, 0, 0, $source.Size) } finally { $graphics.Dispose() }
         # The foreground may have changed during the copy: drop the frame rather than keep another window.
-        if (![ObserveWorkerMonitor]::Matches($windowId, $left, $top, $right, $bottom)) { return @{ reason = 'moved' } }
+        if (!(Test-CaptureTarget $request)) { return @{ reason = 'moved' } }
+        if ($request.foreground) {
+            # Focus may move to another field without changing the foreground window or its title.
+            $focusBlock = Get-FocusBlock $true
+            if ($focusBlock) { return @{ reason = $focusBlock } }
+        }
         $scaled = [Drawing.Bitmap]::new($source, $width, $height)
         try {
             $stream = [IO.MemoryStream]::new()

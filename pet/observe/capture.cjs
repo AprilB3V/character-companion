@@ -42,7 +42,7 @@ function encodeJpeg(image) {
 }
 
 function createCapture({ nativeImage, worker }) {
-    // Returns a NativeImage, { password: true } when the focus is in a password field, or null.
+    // The worker returns blocked focus checks separately from other capture failures.
     return async (target, small, signal) => {
         const { monitor, windowId } = target ?? {};
         if (signal?.aborted || !monitor || !windowId || !worker) return null;
@@ -52,9 +52,11 @@ function createCapture({ nativeImage, worker }) {
         const size = fitSize(width, height, small ? GRAY_SIZE.width : OCR_EDGE, small ? GRAY_SIZE.height : OCR_EDGE);
         const reply = await worker.request('capture', {
             windowId, left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom, ...size,
+            ...(target.foreground && { foreground: target.foreground }),
         }, { signal, timeoutMs: 5000 });
         if (signal?.aborted || !reply) return null;
         if (reply.reason === 'password') return { password: true };
+        if (target.foreground && reply.reason === 'focus-unknown') return { focusUnknown: true };
         if (typeof reply.png !== 'string' || !reply.png) return null;
         const image = nativeImage.createFromBuffer(Buffer.from(reply.png, 'base64'));
         return image.isEmpty() ? null : image;

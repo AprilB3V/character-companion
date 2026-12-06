@@ -279,6 +279,8 @@ test('mini whale shows live previews, preserves unread and handles clicks, drag 
     await page.clock.fastForward(300);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'journalInput');
     await enterMini('left');
+    // Let Chromium apply the hidden journal and release focus before the shell restores it.
+    await page.waitForFunction(() => document.activeElement.id !== 'journalInput');
     await page.evaluate(() => window.__shellPush('state', { surface: 'expanded' }));
     await page.clock.fastForward(300);
     assert.notEqual(await page.evaluate(() => document.activeElement.id), 'journalInput', 'automatic restoration preserves focus');

@@ -9,6 +9,7 @@ const geometry = require('./companion-geometry.cjs');
 const { watchFullscreen } = require('./companion-fullscreen.cjs');
 const { createObserveControls } = require('./companion-observe.cjs');
 const { createObservePipeline, localOrigin } = require('../observe/pipeline.cjs');
+const { watchLookRequests } = require('../observe/requests.cjs');
 const { createObserveWorker } = require('../observe/worker.cjs');
 const { surfaceRequest } = require('../companion/model.mjs');
 
@@ -32,6 +33,7 @@ const SHORTCUT_TOGGLE = 'Control+Alt+J';
 const SHORTCUT_CLICK_THROUGH = 'Control+Alt+K';
 const SHORTCUT_MINI = 'Control+Alt+M';
 const SHORTCUT_OBSERVE = 'Control+Alt+O';
+const SHORTCUT_LOOK = 'Control+Alt+L';
 
 app.setPath('userData', ELECTRON_DATA_DIR);
 // Chimes must play without a click, as the old window did.
@@ -61,6 +63,7 @@ let fullscreenActive = Boolean(autoRestore);
 let sampledFullscreen = fullscreenActive;
 let consentExpandedMini = false;
 let stopFullscreen = null;
+let stopLookRequests = null;
 let samplerMode = 'off';
 let observe = null;
 let observeWorker = null;
@@ -188,6 +191,11 @@ function updateFullscreen(active) {
     }
 }
 
+function lookFromHotkey() {
+    const { enabled, consented, paused } = observe.state();
+    if (enabled && consented && !paused) void pipeline.lookNow('hotkey');
+}
+
 function syncSampler() {
     const { enabled, consented, paused } = observe.state();
     const observing = enabled && consented && !paused;
@@ -197,6 +205,10 @@ function syncSampler() {
     if (samplerMode === mode || quitting) return;
     stopFullscreen?.();
     stopFullscreen = null;
+    stopLookRequests?.();
+    stopLookRequests = observing ? watchLookRequests({
+        origin: RELAY_ORIGIN, token: OBSERVE_TOKEN, lookNow: ticket => pipeline.lookNow(ticket),
+    }) : null;
     samplerMode = mode;
     if (mode !== 'off') {
         sampledFullscreen = fullscreenActive;
@@ -214,7 +226,7 @@ function initObserve() {
     const file = path.join(ELECTRON_DATA_DIR, 'observe-settings.json');
     const available = Boolean(localOrigin(RELAY_ORIGIN) && OBSERVE_TOKEN && process.env.CL_COMPANION_SAVE_ID && process.env.CL_COMPANION_ENTRY);
     observe = createObserveControls({
-        file, available, openPath: target => shell.openPath(target),
+        file, available, lookNow: lookFromHotkey, openPath: target => shell.openPath(target),
         onChange: () => {
             if (quitting) return;
             pipeline.reset();
@@ -567,11 +579,12 @@ else {
         if (COMPANION) {
             globalShortcut.register(SHORTCUT_MINI, toggleMini);
             globalShortcut.register(SHORTCUT_OBSERVE, observe.togglePause);
+            globalShortcut.register(SHORTCUT_LOOK, lookFromHotkey);
             observe.start();
             syncSampler();
         }
     });
-    app.on('before-quit', () => { quitting = true; observe?.stop(); stopFullscreen?.(); pipeline?.reset(); observeWorker?.stop(); stopPointerTask(); rememberBounds(); });
+    app.on('before-quit', () => { quitting = true; stopLookRequests?.(); observe?.stop(); stopFullscreen?.(); pipeline?.reset(); observeWorker?.stop(); stopPointerTask(); rememberBounds(); });
     app.on('will-quit', () => {
         globalShortcut.unregisterAll();
         clearTimeout(saveTimer);

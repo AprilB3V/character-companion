@@ -15,11 +15,14 @@ export function readObservation(body) {
     const invalid = () => { throw observeError(400, '观察记录格式不正确。'); };
     if (body.v !== 1 || typeof body.id !== 'string' || !UUID.test(body.id) || !safeText(body.at)
         || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(body.at) || !Number.isFinite(Date.parse(body.at))) invalid();
-    const { id, at, category } = body;
+    const { id, at, category, requested } = body;
+    if (requested !== undefined && (!safeText(requested) || !requested.trim() || [...requested].length > 64
+        || /[\u0000-\u001f\u007f]|data\s*:|;base64,/i.test(requested))) invalid();
+    const requestField = requested === undefined ? {} : { requested };
     if (body.skipped != null || ['chat', 'private', 'skipped'].includes(category)) {
         if (![...CATEGORIES, 'private', 'skipped'].includes(category)
             || (body.skipped != null && (!safeText(body.skipped) || !body.skipped.trim()))) invalid();
-        return { id, at, v: 1, app: null, category, skipped: body.skipped || (category === 'chat' ? '在聊天' : '隐私窗口') };
+        return { id, at, ...requestField, v: 1, app: null, category, skipped: body.skipped || (category === 'chat' ? '在聊天' : '隐私窗口') };
     }
     const { app, title, tier, ocr, change, dwellSec, quiet, visionAllowed } = body;
     if (!CATEGORIES.has(category) || !safeText(app) || !['window', 'diff', 'ocr'].includes(tier)
@@ -28,7 +31,7 @@ export function readObservation(body) {
         || typeof visionAllowed !== 'boolean' || !quiet || typeof quiet !== 'object' || Array.isArray(quiet)
         || !['fullscreen', 'meeting', 'game'].every(key => typeof quiet[key] === 'boolean')
         || !Object.values(quiet).every(flag => typeof flag === 'boolean')) invalid();
-    return { v: 1, id, at, app, category, title, tier, ocr, change, dwellSec, quiet, visionAllowed };
+    return { v: 1, id, at, ...requestField, app, category, title, tier, ocr, change, dwellSec, quiet, visionAllowed };
 }
 
 // Read the JPEG dimensions in memory without an image decoder or a temporary file.

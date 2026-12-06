@@ -216,7 +216,7 @@ test('screen observation: explicit consent, eye state, bound proactive bubbles a
         ['observeConsent', false], ['observeConsent', true],
     ]);
     await state({ enabled: true, consented: true, paused: false, looking: true });
-    await page.locator('#miniEye.looking[aria-label="正在发送截图"]').waitFor();
+    await page.locator('#miniEye.looking[aria-label="正在看一眼屏幕"]').waitFor();
     await state({ enabled: true, consented: true, paused: true, looking: false });
     await page.locator('#miniEye.paused[aria-label="观察已暂停"]').waitFor();
     await page.evaluate(() => window.__shellState({ surface: 'compact' }));
@@ -255,7 +255,7 @@ test('observation journal shows local-day entries newest first and confirms dele
     const day = '2025-01-12';
     relay.state.observations.push(
         { id: 'first', at: day + 'T10:00:00', category: 'coding', summary: '正在写设计文档' },
-        { id: 'second', at: day + 'T11:00:00', category: 'private', skipped: '密码窗口' },
+        { id: 'second', at: day + 'T11:00:00', category: 'private', skipped: '密码窗口', requested: 'hotkey' },
     );
     relay.state.dreams.push({ id: 'dream', at: '2025-01-01T12:00:00', category: 'office', summary: '整理了画册' });
     relay.state.interests.push({ tag: '手绘', weight: 2 });
@@ -266,6 +266,8 @@ test('observation journal shows local-day entries newest first and confirms dele
     const log = page.locator('#observeLog');
     await log.getByText('正在写设计文档', { exact: false }).waitFor();
     assert.match(await log.locator('li').first().innerText(), /跳过：密码窗口/);
+    assert.match(await log.locator('li').first().innerText(), /主动看/);
+    assert.doesNotMatch(await log.locator('li').last().innerText(), /主动看/);
     const dream = page.locator('#observeDream');
     const tags = page.locator('#observeTags');
     assert.match(await dream.innerText(), /整理了画册/);

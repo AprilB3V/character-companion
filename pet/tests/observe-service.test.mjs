@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
@@ -25,13 +25,14 @@ async function fixture(t) {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'jingjing-observe-service-'));
     const events = [], history = [], calls = [];
     let time = new Date(2026, 11, 6, 12).getTime();
+    const caps = { think: true, vision: true };
     const options = {
         dataDir, now: () => time, random: () => 0.5,
         conversations: { list: () => history, save: row => history.push(row) },
-        capabilities: async () => ({ think: true, vision: true }),
-        think: input => {
+        capabilities: async () => caps,
+        think: (input, signal) => {
             const completion = Promise.withResolvers();
-            calls.push({ input, completion });
+            calls.push({ input, signal, completion });
             return completion.promise;
         },
         publish: event => events.push(event),
@@ -42,7 +43,11 @@ async function fixture(t) {
         await rm(dataDir, { recursive: true, force: true });
     });
     return {
-        events, history, calls,
+        events, history, calls, caps,
+        async settings(patch = {}) {
+            const policy = { enabled: true, consented: true, vision: true, ...patch };
+            await writeFile(path.join(dataDir, 'observe-settings.json'), JSON.stringify(policy));
+        },
         get api() { return observer; },
         advance(ms) { time += ms; },
         restart() { observer.close(); observer = createObserver(options); },
@@ -252,4 +257,245 @@ test('OCR noise does not count as text when deciding whether to look at the fram
     assert.equal((await wordy.api.observe(wordy.row({ ocr: '设计文档修改草稿'.repeat(6) }))).wantImage, false);
     const noisy = await fixture(t);
     assert.equal((await noisy.api.observe(noisy.row({ ocr: 'x ◎ 9 Q · 1 | '.repeat(12) }))).wantImage, true);
+});
+
+test('offering a look requires consent, vision, an active policy and the host capability', async t => {
+    const fx = await fixture(t);
+    for (const policy of [{ enabled: false }, { consented: false }, { vision: false }, { pausedUntil: 'forever' }]) {
+        await fx.settings(policy);
+        assert.equal(await fx.api.canLook(), false);
+    }
+    await fx.settings({ pausedUntil: 0 });
+    assert.equal(await fx.api.canLook(), true);
+    fx.caps.vision = false;
+    assert.equal(await fx.api.canLook(), false);
+});
+
+test('requested frames are correlated with the chat and leave only text in the journal', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    fx.api.chatStarted();
+    fx.caps.think = false;
+    const requested = Promise.withResolvers();
+    fx.api.subscribeRequests(({ ticket }) => requested.resolve(ticket));
+    const result = fx.api.requestLook();
+    const row = fx.row({ requested: await requested.promise, ocr: '设计文档'.repeat(25) });
+    assert.equal((await fx.api.observe(row)).wantImage, true);
+    assert.equal((await fx.api.observe(row)).wantImage, true);
+    await assert.rejects(fx.api.frame({ v: 1, id: randomUUID(), image: pixel() }), { status: 409 });
+    const payload = { v: 1, id: row.id, image: pixel() };
+    await fx.api.frame(payload);
+    await assert.rejects(fx.api.frame(payload), { status: 409 });
+    const outcome = await result;
+    assert.equal(outcome.image, pixel());
+    assert.match(outcome.summary, /设计文档/);
+    const logged = await fx.api.store.get(row.id);
+    assert.equal(logged.requested, row.requested);
+    assert.equal(logged.tier, 'vision');
+    assert.equal(logged.sentToModel, true);
+    assert.doesNotMatch(JSON.stringify(logged), /base64/);
+    const state = await fx.api.store.loadBudget();
+    assert.deepEqual([state.dailyImages, state.dailyThinks, state.dailySpoken, state.requestedLooks.length], [0, 0, 0, 1]);
+    assert.equal(fx.calls.length, 0);
+    fx.api.chatFinished();
+});
+
+test('requested text, private windows and a revoked frame each settle the matching look', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    for (const mode of ['text', 'private', 'revoked']) {
+        const issued = Promise.withResolvers();
+        const unsubscribe = fx.api.subscribeRequests(({ ticket }) => issued.resolve(ticket));
+        const result = fx.api.requestLook();
+        const row = fx.row({ requested: await issued.promise, visionAllowed: mode === 'revoked' });
+        const skipped = { ...row, category: 'private', skipped: '密码框' };
+        if (mode === 'text') {
+            assert.equal((await fx.api.observe(row)).wantImage, false);
+            assert.deepEqual(await result, { summary: (await fx.api.store.get(row.id)).summary });
+        } else {
+            if (mode === 'revoked') assert.equal((await fx.api.observe(row)).wantImage, true);
+            assert.equal((await fx.api.observe(skipped)).wantImage, false);
+            assert.deepEqual(await result, { skipped: '密码框' });
+            assert.equal((await fx.api.store.get(row.id)).title, null);
+            await assert.rejects(fx.api.frame({ v: 1, id: row.id, image: pixel() }), { status: 409 });
+        }
+        unsubscribe();
+    }
+    assert.equal(fx.calls.length, 0);
+});
+
+test('a look times out after eight seconds and aborting invalidates its request immediately', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const fx = await fixture(t);
+    await fx.settings();
+    for (const mode of ['timeout', 'abort']) {
+        const sent = Promise.withResolvers();
+        const unsubscribe = fx.api.subscribeRequests(({ ticket }) => sent.resolve(ticket));
+        const controller = new AbortController();
+        const result = fx.api.requestLook(controller.signal);
+        const row = fx.row({ requested: await sent.promise });
+        assert.equal((await fx.api.observe(row)).wantImage, true);
+        if (mode === 'timeout') t.mock.timers.tick(8000);
+        else controller.abort();
+        assert.deepEqual(await result, { skipped: mode === 'timeout' ? '等待屏幕观察超时' : '请求已取消' });
+        await assert.rejects(fx.api.frame({ v: 1, id: row.id, image: pixel() }), { status: 409 });
+        unsubscribe();
+    }
+});
+
+test('hotkeys speak even during chat, including OCR-only looks, without consuming the interruption budget', async t => {
+    const fx = await fixture(t);
+    await fx.settings({ vision: false });
+    fx.api.chatStarted();
+    const row = fx.row({ requested: 'hotkey', visionAllowed: false });
+    assert.equal((await fx.api.observe(row)).wantImage, false);
+    assert.equal(fx.calls[0].input.first, true);
+    assert.equal(fx.calls[0].input.requested, 'hotkey');
+    assert.equal(fx.calls[0].input.image, undefined);
+    await fx.finish(0, SPOKEN);
+    assert.equal(fx.history.length, 1);
+    assert.deepEqual(fx.events.map(e => e.type), ['start', 'end']);
+    await fx.api.feedback(row.id, 'hush');
+    const before = await fx.api.store.loadBudget();
+    assert.deepEqual([before.dailyImages, before.dailyThinks, before.dailySpoken, before.intervalMin], [0, 0, 0, 20]);
+    await fx.settings();
+    const withFrame = fx.row({ requested: 'hotkey' });
+    assert.equal((await fx.api.observe(withFrame)).wantImage, true);
+    await fx.api.frame({ v: 1, id: withFrame.id, image: pixel() });
+    assert.equal(fx.calls[1].input.first, true);
+    assert.equal(fx.calls[1].input.image, pixel());
+    await fx.finish(1, SPOKEN);
+    assert.equal(fx.history.length, 2);
+    fx.api.chatFinished();
+});
+
+test('the rolling hourly limit survives restart, excludes replays and includes hotkeys', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    for (let index = 0; index < 20; index++) {
+        const issued = Promise.withResolvers();
+        const unsubscribe = fx.api.subscribeRequests(({ ticket }) => issued.resolve(ticket));
+        const result = fx.api.requestLook();
+        const row = fx.row({ requested: await issued.promise, visionAllowed: false });
+        await fx.api.observe(row);
+        await fx.api.observe(row);
+        assert.ok((await result).summary);
+        unsubscribe();
+    }
+    assert.equal(await fx.api.canLook(), false);
+    fx.restart();
+    assert.equal(await fx.api.canLook(), false);
+    const over = fx.row({ requested: 'hotkey' });
+    assert.equal((await fx.api.observe(over)).wantImage, false);
+    assert.equal(fx.calls.length, 1);
+    assert.equal(fx.calls[0].input.first, true);
+    assert.match(fx.calls[0].input.text, /每小时主动看上限/);
+    assert.equal(fx.calls[0].input.image, undefined);
+    assert.equal((await fx.api.store.get(over.id)).title, null);
+    await fx.finish(0, SPOKEN);
+    fx.advance(60 * 60_000);
+    assert.equal(await fx.api.canLook(), true);
+});
+
+test('requested identifiers must be short plain text on normal and skipped observations', async t => {
+    const fx = await fixture(t);
+    for (const requested of [null, '', 'a'.repeat(65), 'data:image/jpeg;base64,x', false]) {
+        for (const patch of [{}, { skipped: '在聊天' }]) {
+            assert.throws(() => fx.api.observe(fx.row({ requested, ...patch })), { status: 400 });
+        }
+    }
+    await fx.api.observe(fx.row({ requested: 't'.repeat(64), skipped: '在聊天' }));
+});
+
+test('a privacy skip during frame delivery removes its text and prevents a late image handoff', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    const sent = Promise.withResolvers();
+    fx.api.subscribeRequests(({ ticket }) => sent.resolve(ticket));
+    const result = fx.api.requestLook();
+    const row = fx.row({ requested: await sent.promise });
+    assert.equal((await fx.api.observe(row)).wantImage, true);
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const update = fx.api.store.update.bind(fx.api.store);
+    fx.api.store.update = async (id, patch) => {
+        if (patch.sentToModel) {
+            entered.resolve();
+            await resume.promise;
+        }
+        return update(id, patch);
+    };
+    const delivering = fx.api.frame({ v: 1, id: row.id, image: pixel() });
+    await entered.promise;
+    const skip = fx.api.observe({ ...row, skipped: '聊天软件', category: 'chat' });
+    assert.deepEqual(await result, { skipped: '聊天软件' });
+    resume.resolve();
+    await Promise.all([delivering, skip]);
+    const log = await fx.api.store.get(row.id);
+    assert.deepEqual([log.title, log.app, log.sentToModel, log.requested], [null, null, false, row.requested]);
+    assert.doesNotMatch(JSON.stringify(log), /设计文档|base64/);
+    assert.equal(fx.calls.length, 0);
+});
+
+test('a skipped hotkey reports its safe reason exactly once', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    const row = fx.row({ requested: 'hotkey' });
+    assert.equal((await fx.api.observe(row)).wantImage, true);
+    const skip = { ...row, category: 'private', skipped: '密码框' };
+    assert.equal((await fx.api.observe(skip)).wantImage, false);
+    await fx.api.observe(skip);
+    assert.equal(fx.calls.length, 1);
+    assert.match(fx.calls[0].input.text, /密码框/);
+    assert.equal(fx.calls[0].input.image, undefined);
+    assert.equal(fx.calls[0].input.first, true);
+    await fx.finish(0, SPOKEN);
+    assert.equal(fx.history.length, 1);
+    assert.equal((await fx.api.store.get(row.id)).title, null);
+});
+
+test('hotkeys recheck consent and image permission immediately before host delivery', async t => {
+    for (const policy of [{ vision: false }, { consented: false }]) {
+        const fx = await fixture(t);
+        await fx.settings();
+        const row = fx.row({ requested: 'hotkey' });
+        assert.equal((await fx.api.observe(row)).wantImage, true);
+        const original = fx.api.store.update.bind(fx.api.store);
+        fx.api.store.update = async (id, patch) => {
+            if (patch.sentToModel) await fx.settings(policy);
+            return original(id, patch);
+        };
+        await fx.api.frame({ v: 1, id: row.id, image: pixel() });
+        const logged = await fx.api.store.get(row.id);
+        assert.equal(logged.tier, 'ocr');
+        if (policy.vision === false) {
+            assert.equal(fx.calls.length, 1);
+            assert.equal(fx.calls[0].input.image, undefined);
+            assert.equal(logged.sentToModel, true);
+            await fx.finish(0, SPOKEN);
+        } else {
+            assert.equal(fx.calls.length, 0);
+            assert.equal(logged.sentToModel, false);
+        }
+    }
+});
+
+test('a disconnected shell cancels its own tickets and pausing suppresses a late hotkey reply', async t => {
+    const fx = await fixture(t);
+    await fx.settings();
+    const older = fx.api.subscribeRequests(() => assert.fail('only one active shell should receive a ticket'));
+    const issued = Promise.withResolvers();
+    const newer = fx.api.subscribeRequests(({ ticket }) => issued.resolve(ticket));
+    const result = fx.api.requestLook();
+    await issued.promise;
+    newer();
+    assert.deepEqual(await result, { skipped: '观察窗口已断开' });
+    const row = fx.row({ requested: 'hotkey', visionAllowed: false });
+    await fx.api.observe(row);
+    await fx.settings({ pausedUntil: 'forever' });
+    older();
+    assert.equal(fx.calls[0].signal.aborted, true);
+    await fx.finish(0, SPOKEN);
+    assert.equal(fx.events.length, 0);
+    assert.equal((await fx.api.store.get(row.id)).decision, 'silent');
 });

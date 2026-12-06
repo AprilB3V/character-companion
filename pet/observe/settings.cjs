@@ -105,5 +105,5 @@ function saveSettings(filePath, changes) {
 }
 
 module.exports = {
-    CHAT_PROCESSES, CONSOLE_TITLES, PRIVATE_TITLES, defaultSettings, isPaused, loadSettings, saveSettings,
+    CHAT_PROCESSES, CONSOLE_TITLES, PRIVATE_TITLES, defaultSettings, isPaused, readSettings, loadSettings, saveSettings,
 };

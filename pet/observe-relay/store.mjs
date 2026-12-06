@@ -54,6 +54,7 @@ function textOnly(value, limit) {
 
 function makeRow(observation) {
     const { id, at } = observation;
+    const requested = textOnly(observation.requested, 64);
     if (!textOnly(id, 128) || id.length > 128 || typeof at !== 'string' || !Number.isFinite(Date.parse(at))) {
         throw new TypeError('Invalid observation id or time');
     }
@@ -71,6 +72,7 @@ function makeRow(observation) {
             + (shortTitle ? '：' + shortTitle : '') + (ocr ? '；窗口上的字：' + ocr : ''), 120);
     return {
         v: 1, id, at: new Date(at).toISOString(), app, category, title,
+        ...(requested && { requested }),
         tier: !skipped && ['window', 'diff', 'ocr'].includes(observation.tier) ? observation.tier : null,
         change: !skipped && Number.isFinite(observation.change) ? Math.min(1, Math.max(0, observation.change)) : null,
         dwellSec: !skipped && Number.isFinite(observation.dwellSec) ? Math.max(0, observation.dwellSec) : 0,
@@ -288,10 +290,13 @@ export class ObservationStore {
                 await writeLines(this.#file('dream.jsonl'), this.#dreams);
                 return dream;
             }
-            if (previous.skipped) return previous;
-            const row = { ...previous };
-            if (patch.summary != null) row.summary = textOnly(patch.summary, 80) || previous.summary;
-            if (['vision', 'ocr', 'diff', 'window'].includes(patch.tier)) row.tier = patch.tier;
+            if (previous.skipped && previous.requested !== 'hotkey') return previous;
+            // A privacy recheck can revoke the observation before its frame arrives.
+            const row = patch.skipped && previous.requested
+                ? makeRow({ id, at: previous.at, requested: previous.requested, category: patch.category, skipped: patch.skipped })
+                : { ...previous };
+            if (!row.skipped && patch.summary != null) row.summary = textOnly(patch.summary, 80) || previous.summary;
+            if (!row.skipped && ['vision', 'ocr', 'diff', 'window'].includes(patch.tier)) row.tier = patch.tier;
             if (typeof patch.sentToModel === 'boolean') row.sentToModel = patch.sentToModel;
             if (['silent', 'spoke'].includes(patch.decision)) row.decision = patch.decision;
             if ('utterance' in patch) row.utterance = textOnly(patch.utterance, 8000);
@@ -299,7 +304,7 @@ export class ObservationStore {
             this.#rows.set(id, row);
             const day = localDay(row.at);
             await writeLines(this.#file(day + '.jsonl'), this.#onDay(day));
-            if (row.summary !== previous.summary) await this.#writeWeights();
+            if (row.summary !== previous.summary || row.skipped !== previous.skipped) await this.#writeWeights();
             return row;
         });
     }
