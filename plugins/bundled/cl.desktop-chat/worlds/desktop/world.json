@@ -1,0 +1,4 @@
+{
+    "worldFormat": 2, "id": "desktop", "kind": "desktop", "name": "桌面闲聊",
+    "summary": "不接游戏，只在桌面上陪你聊天。", "characters": ["*"], "requires": ["overlay-window"]
+}

@@ -1,8 +1,10 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { lstatSync, writeFileSync, renameSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
-import { jingjingPackDirectory, loadCharacterCore, loadOwnerConsole } from './launcher/character-core.mjs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadCatalog } from './launcher/catalog.mjs';
+import { loadCharacterCore, loadOwnerConsole } from './launcher/character-core.mjs';
 import { loadSave } from './launcher/instance-saves.mjs';
 import { seedDescription } from './launcher/personality-points.mjs';
 import { inspectNamedLifeOwner, verifyNamedLifeDatabase } from './named-life-owner.mjs';
@@ -22,8 +24,9 @@ export async function loadDesktopCharacter() {
     }
     const core = await loadCharacterCore();
     const pack = core.loadCharacterPack(packDir);
-    if (pack.manifest.id !== id || basename(pack.dir) !== id || pack.template.id !== process.env.CL_COMPANION_TEMPLATE_ID
-        || (id === 'jingjing' && await realpath(pack.dir) !== await realpath(jingjingPackDirectory()))) {
+    const official = id === 'jingjing' ? (await loadCatalog(fileURLToPath(new URL('../', import.meta.url)))).characters.find(item => item.pluginId === 'cl.jingjing') : null;
+    if (pack.manifest.id !== id || pack.template.id !== process.env.CL_COMPANION_TEMPLATE_ID
+        || (id === 'jingjing' && (!official || await realpath(pack.dir) !== await realpath(official.packDir)))) {
         throw new Error('The selected character does not match its pack.');
     }
     const home = resolve(process.env.CHARACTER_COMPANION_HOME

@@ -1,0 +1,5 @@
+{
+    "pluginFormat": 1, "pluginApi": 1, "id": "cl.desktop-chat", "version": "1.0.0", "kind": "content",
+    "name": "桌面闲聊", "summary": "不连接游戏的桌面世界", "authors": [{ "name": "AprilB3V" }], "license": "MIT",
+    "provides": { "worlds": ["desktop"] }
+}

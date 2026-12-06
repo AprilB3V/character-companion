@@ -16,9 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { defaultModel, lifeConnection } from './companion-model.mjs';
 import { activeConsole, defaultsConsole } from './launcher/owner-console.mjs';
 import { qqServices } from './launcher/qq-services.mjs';
-import { jingjingPackDirectory, loadCharacterCore } from './launcher/character-core.mjs';
+import { loadCharacterCore } from './launcher/character-core.mjs';
 import { createSave, listSaves } from './launcher/instance-saves.mjs';
 import { createCharacterLibrary } from './launcher/character-library.mjs';
+import { createModStore, MAX_PACKAGE_BYTES } from './launcher/mod-store.mjs';
 import { loadCatalog, settingValues, worldEntryIssue, worldEnvKeys as envKeysOf } from './launcher/catalog.mjs';
 import { checkWorld, READER_URL } from './launcher/checks.mjs';
 import { createBridge, installProfile } from './launcher/dsh-bridge.mjs';
@@ -42,10 +43,13 @@ const FIRST_LOAD_MS = 10 * 60_000;
 const MAX_BODY = 16 * 1024;
 const MAX_DRAFT_BODY = 12 * 1024 * 1024; // An 8 MiB SillyTavern card, base64-encoded inside JSON.
 const MAX_SAVE_BODY = 512 * 1024;
+const MAX_MOD_BODY = Math.ceil(MAX_PACKAGE_BYTES * 4 / 3) + 4 * 1024 * 1024; // base64 plus JSON paths.
 const EDITOR_ASSETS = new Map([
     ['editor.mjs', 'text/javascript; charset=utf-8'],
     ['personality-points.mjs', 'text/javascript; charset=utf-8'],
     ['editor.css', 'text/css; charset=utf-8'],
+    ['mods.mjs', 'text/javascript; charset=utf-8'],
+    ['mods.css', 'text/css; charset=utf-8'],
 ]);
 const PORTRAIT_TYPES = new Map([['.png', 'image/png'], ['.webp', 'image/webp'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg']]);
 
@@ -75,6 +79,12 @@ async function draftModelConfig() {
 
 const library = createCharacterLibrary({
     directory: join(INSTALL_DIR, 'characters'),
+    resolveEditable: async id => {
+        const catalog = await loadCatalog(ROOT, INSTALL_DIR);
+        const character = catalog.characters.find(item => item.id === id && item.editable);
+        if (!character) throw Object.assign(new Error('找不到可编辑的角色。'), { status: 404 });
+        return character.packDir;
+    },
     getProvider: async () => {
         const config = await draftModelConfig();
         if (!config) return null;
@@ -84,14 +94,13 @@ const library = createCharacterLibrary({
 });
 
 async function combinedCatalog() {
-    const [builtIn, custom] = await Promise.all([loadCatalog(ROOT), library.list()]);
-    const reserved = new Set(builtIn.characters.map(character => character.id));
-    const characters = [...builtIn.characters, ...custom.characters.filter(character => !reserved.has(character.id))];
+    const builtIn = await loadCatalog(ROOT, INSTALL_DIR);
+    const { characters } = builtIn;
     const slots = await Promise.all(characters.map(character => listSaves(INSTALL_DIR, character.id)));
     return {
         characters: characters.map((character, index) => ({ ...character, saves: slots[index].saves })),
         worlds: builtIn.worlds,
-        problems: [...builtIn.problems, ...custom.problems, ...slots.flatMap(slot => slot.problems)],
+        problems: [...builtIn.problems, ...slots.flatMap(slot => slot.problems)],
     };
 }
 
@@ -120,7 +129,7 @@ async function companionRunning(ports) {
 
 // Variables any world may set; cleared before each start so one world's settings never leak into another.
 async function worldEnvKeys() {
-    const { worlds } = await loadCatalog(ROOT);
+    const { worlds } = await loadCatalog(ROOT, INSTALL_DIR);
     return new Set(worlds.flatMap(envKeysOf));
 }
 
@@ -134,9 +143,9 @@ const session = createSession({
     running: companionRunning,
     defaultPorts,
     pickPorts: () => pickPorts({ defaults: defaultPorts }),
-    desktopJingjing: async () => {
+    desktopJingjing: async character => {
         const core = await loadCharacterCore();
-        const pack = core.loadCharacterPack(jingjingPackDirectory());
+        const pack = core.loadCharacterPack(character.packDir);
         return { packDir: pack.dir, version: pack.template.version, kernelCharacterId: pack.template.id };
     },
     start: async (worldEnv, ports, character, saveId, entry, bridge) => {
@@ -160,6 +169,8 @@ const session = createSession({
     },
     stop: ({ includeKernel }) => runPowerShell(join(HERE, 'stop.ps1'), ['-Installed', ...(includeKernel ? ['-IncludeCl'] : [])], { cwd: ROOT, timeoutMs: 60_000 }),
 });
+
+const mods = createModStore({ root: ROOT, home: INSTALL_DIR, activeSession: async () => (await session.status()).active });
 
 function originalShopUrl(view) {
     const { active, ports } = view;
@@ -201,11 +212,11 @@ async function catalogView() {
         const settings = world.settings.map(({ env, ...setting }) => ({ ...setting, value: values[setting.id],
             pending: runningValues ? runningValues[setting.id] !== values[setting.id] : false }));
         const entryIssues = Object.fromEntries(characters.map(character => [character.id, worldEntryIssue(world, character)]));
-        worldViews.push({ id: world.id, name: world.name, kind: world.kind, summary: world.summary, characters: world.characters, entryIssues, checks, canEnter, settings });
+        worldViews.push({ id: world.id, name: world.name, kind: world.kind, pluginId: world.pluginId, source: world.source, summary: world.summary, characters: world.characters, entryIssues, checks, canEnter, settings });
     }
     return {
-        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves }) =>
-            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves })),
+        characters: characters.map(({ id, name, tagline, kernelCharacterId, memoryScope, available, editable, portraitPath, saves, pluginId, source }) =>
+            ({ id, name, tagline, kernelCharacterId, memoryScope, available, editable: Boolean(editable), hasPortrait: Boolean(portraitPath), saves, pluginId, source })),
         draftModel: (await defaultModel(CONFIG_PATH, true).catch(() => null))?.model ?? null,
         modelOverrides: overrides,
         worlds: worldViews,
@@ -259,7 +270,7 @@ function tokenOk(given) {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start']);
+const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start', '/api/mods/install', '/api/mods/uninstall', '/api/mods/enable']);
 
 async function withLauncherWrite(operation) {
     // Browser launchers can run in separate processes for the same player. Hold one OS-backed lock from read to final state write.
@@ -324,6 +335,13 @@ const routes = {
     'POST /api/open-settings': async () => ({ ok: true, view: 'management' }),
     'POST /api/open-reader': async () => { detached('rundll32.exe', ['url.dll,FileProtocolHandler', READER_URL]); return { ok: true }; },
     'POST /api/open-logs': async () => { await mkdir(LOG_DIR, { recursive: true }); detached('explorer.exe', [LOG_DIR]); return { ok: true }; },
+    'GET /api/mods': () => mods.list(),
+    'POST /api/mods/stage': body => mods.stage(body),
+    'POST /api/mods/cancel': body => mods.cancel(String(body.stageId ?? '')),
+    'POST /api/mods/install': body => mods.install(String(body.stageId ?? '')),
+    'POST /api/mods/enable': body => mods.setEnabled(body.id, body.enabled === true),
+    'POST /api/mods/uninstall': body => mods.uninstall(body.id),
+    'POST /api/mods/open-folder': async () => { detached('explorer.exe', [await mods.folder()]); return { ok: true }; },
     'POST /api/heartbeat': async () => ({ ok: true }),
     'POST /api/close': async () => { setTimeout(shutdown, 200); return { ok: true }; },
 };
@@ -417,7 +435,8 @@ const server = createServer(async (req, res) => {
     try {
         if (long) busy = true;
         const limit = url.pathname === '/api/characters/draft' ? MAX_DRAFT_BODY
-            : url.pathname === '/api/characters/save' ? MAX_SAVE_BODY : MAX_BODY;
+            : url.pathname === '/api/characters/save' ? MAX_SAVE_BODY
+                : url.pathname === '/api/mods/stage' ? MAX_MOD_BODY : MAX_BODY;
         const body = req.method === 'POST' ? await readJson(req, limit) : {};
         const result = long ? await withLauncherWrite(() => handler(body)) : await handler(body);
         send(res, 200, result);
