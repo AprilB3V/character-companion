@@ -177,8 +177,17 @@ export function createObserver({ dataDir, character, conversations, capabilities
             return { ok: true };
         });
     }
+    // What she may say about the screen in a chat turn: whether observation is on and her last few looks.
+    async function screenContext(on) {
+        if (!on) return { on: false, recent: [] };
+        const since = now() - 15 * 60_000;
+        const rows = (await store.list()).filter(row => Date.parse(row.at) >= since).slice(0, 3);
+        const clock = at => new Date(at).toTimeString().slice(0, 5);
+        return { on: true, recent: rows.map(row => clock(row.at) + ' ' + (row.skipped ? '（' + row.skipped + '，没有看）' : row.summary))
+            .filter(line => line.length > 6) };
+    }
     return {
-        store, observe, frame,
+        store, observe, frame, screenContext,
         async interests() {
             const state = await budget();
             return { interests: await store.interests(), counts: { images: state.dailyImages, thinks: state.dailyThinks } };

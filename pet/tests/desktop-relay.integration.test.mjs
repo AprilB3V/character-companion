@@ -121,7 +121,7 @@ for (const decision of ['silent', 'reply']) {
         let row;
         for (let attempt = 0; attempt < 120; attempt++) {
             [row] = (await get('/api/observe/log')).entries;
-            if (row.summary === caption && (decision === 'silent' || stream.includes('"type":"end"'))) break;
+            if (row.summary === caption && stream.includes('"type":"end"')) break;
             await delay(40);
         }
         assert.equal(row.summary, caption);
@@ -130,12 +130,9 @@ for (const decision of ['silent', 'reply']) {
         assert.equal(thoughts.length, 1);
         assert.ok(!JSON.stringify(thoughts[0]).includes(image));
         const { conversations } = await get('/history');
-        if (decision === 'silent') {
-            assert.deepEqual(replies, ['image']);
-            assert.equal(row.decision, 'silent');
-            assert.deepEqual(conversations, []);
-            assert.doesNotMatch(stream, /data:/);
-        } else {
+        // The first look of a relay session always gets one line, even when the thinker chose silence.
+        // Later silent looks are covered by the host test.
+        {
             assert.deepEqual(replies, ['image', 'reply']);
             assert.equal(row.decision, 'spoke');
             assert.equal(row.utterance, utterance);

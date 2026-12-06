@@ -230,3 +230,19 @@ test('only the first look of a session asks the host to let her speak', async t 
     assert.equal(fx.calls[1].input.first, undefined);
     await fx.finish(1, { silent: true });
 });
+
+test('chat turns get the screen state and only recent looks', async t => {
+    const fx = await fixture(t);
+    assert.deepEqual(await fx.api.screenContext(false), { on: false, recent: [] });
+    assert.deepEqual(await fx.api.screenContext(true), { on: true, recent: [] });
+    await fx.api.observe(fx.row({ title: '旧文档.md', ocr: null }));
+    fx.advance(16 * 60_000);
+    await fx.api.observe(fx.row({ app: 'chrome.exe', category: 'browsing', title: '闲鱼 - Google Chrome', ocr: '闲 鱼 搜 索' }));
+    await fx.api.observe(fx.row({ app: 'QQ.exe', category: 'chat', title: 'private', ocr: 'private', skipped: '聊天软件' }));
+    const context = await fx.api.screenContext(true);
+    assert.equal(context.on, true);
+    assert.equal(context.recent.length, 2);
+    assert.match(context.recent[0], /^\d\d:\d\d （聊天软件，没有看）$/u);
+    assert.match(context.recent[1], /^\d\d:\d\d 主人在 Chrome 里.*：闲鱼；窗口上的字：闲鱼搜索$/u);
+    assert.ok(!JSON.stringify(context).includes('旧文档') && !JSON.stringify(context).includes('private'));
+});

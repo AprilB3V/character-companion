@@ -10,6 +10,8 @@ const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const host = document.body.dataset;
 const DESK = host.desk === '1';
+// Screen observation as the shell reports it; chat turns pass it on so she knows whether she can see.
+let observing = false;
 const NAME = host.name || params.get('name') || '鲸鲸';
 const BINDING = host.binding || 'jingjing';
 const ENTRY = host.entry || '';
@@ -92,6 +94,7 @@ if (shell) {
         if (typeof state.clickThrough === 'boolean') clickThrough = state.clickThrough;
         if (DESK && state.observe) {
             const { enabled, consented, paused, looking } = state.observe;
+            observing = Boolean(enabled && consented && !paused);
             for (const eye of [$('buddyEye'), $('miniEye')]) {
                 eye.hidden = !(enabled && consented);
                 eye.classList.toggle('paused', Boolean(paused));
@@ -475,7 +478,7 @@ async function deskTurn(text, share) {
     onRelayEvent({ type: 'user', turn, text, shareRequested: share, at: Date.now() });
     onRelayEvent({ type: 'thinking', turn, at: Date.now() });
     try {
-        const reply = await call('/api/chat', { text, ...(share && { shareAs: shareKind(ENTRY) }) });
+        const reply = await call('/api/chat', { text, ...(observing && { observing: true }), ...(share && { shareAs: shareKind(ENTRY) }) });
         if (switched) throw new Error(SWITCHED);
         onRelayEvent({ type: 'start', turn, at: Date.now() });
         onRelayEvent({ type: 'end', turn, text: reply.reply, sharedItem: reply.sharedItem, at: Date.now() });
@@ -508,7 +511,7 @@ async function send(text, input) {
             refreshStatus();
             if (share) refreshLife();
         } else {
-            const reply = await call('/api/chat', { text, stream: true });
+            const reply = await call('/api/chat', { text, stream: true, ...(observing && { observing: true }) });
             // Only clear what was sent; anything typed meanwhile stays.
             if (input.value.trim() === text) input.value = '';
             showNotice(reply.notice ?? '');

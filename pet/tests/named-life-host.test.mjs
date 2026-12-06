@@ -172,11 +172,26 @@ test('observations use scoped event-only thoughts and keep frames out of the nam
     caption = image;
     draft = { ...draft, decision: 'silent' };
     assert.deepEqual((await host.call(path, { body })).data, { silent: true, description: null, reply: '' });
-    assert.deepEqual(captured.mock.calls.at(-1).arguments[1].inputs, [{ kind: 'event', text: summary }]);
-    assert.equal(captured.mock.calls.at(-1).arguments[1].policy, undefined);
-    // The first look of a session lowers only the speaking threshold.
-    await host.call(path, { body: { text: summary, interests: tags, first: true } });
-    assert.deepEqual(captured.mock.calls.at(-1).arguments[1].policy, { speakThreshold: 0 });
+    assert.deepEqual(captured.mock.calls.at(-1).arguments[1].inputs, [{ kind: 'event', text: '你看了一眼主人的屏幕：' + summary }]);
+    assert.match(captured.mock.calls.at(-1).arguments[1].policy.situation, /刚自己看了一眼主人的屏幕/u);
+    assert.equal(captured.mock.calls.at(-1).arguments[1].policy.speakThreshold, undefined);
+    // The first look after she may see gets one line even when the thinker chose silence.
+    const first = await host.call(path, { body: { text: summary, interests: tags, first: true } });
+    assert.equal(first.data.silent, false);
+    assert.equal(first.data.reply, '这只橙猫在看哪儿？');
+    assert.match(calls.at(-1).system, /主人开了屏幕观察/u);
+    assert.match(calls.at(-1).messages.at(-1).content, /【刚发生】你看了一眼主人的屏幕/u);
+    // Chat turns say whether she can see and what she saw recently; the relay decides both.
+    draft = { ...draft, decision: 'reply' };
+    const look = '14:44 主人在 Chrome 里浏览网页：闲鱼';
+    await host.call('/v1/messages', { body: { text: '你能看到我屏幕吗？', screen: { on: true, recent: [look] } }, id: 'screen-on' });
+    assert.match(calls.at(-1).system, /主人开了屏幕观察/u);
+    assert.ok(JSON.stringify(calls.at(-1)).includes(look));
+    assert.match(captured.mock.calls.at(-1).arguments[1].policy.situation, /你能看到主人的屏幕，最近一眼：14:44/u);
+    await host.call('/v1/messages', { body: { text: '那现在呢？', screen: { on: false, recent: [look] } }, id: 'screen-off' });
+    assert.match(calls.at(-1).system, /你此刻看不到主人的屏幕/u);
+    await host.call('/v1/messages', { body: { text: '随便聊聊。', screen: 'on' }, id: 'screen-bad' });
+    assert.doesNotMatch(calls.at(-1).system, /屏幕观察|看不到主人的屏幕/u);
     await host.close();
     host = null;
     for (const file of await readdir(dir, { withFileTypes: true })) {

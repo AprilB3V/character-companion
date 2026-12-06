@@ -154,3 +154,12 @@ test('delete a record, dream, interest, day or the full journal, including deriv
     assert.equal((await restored.loadBudget()).dailySpoken, 8);
     await assert.rejects(restored.remove({ day: '../outside' }), /Invalid journal day/);
 });
+
+test('summaries read like a sentence: app label, short title and joined OCR text', async t => {
+    const fx = await fixture(t);
+    const row = await fx.append('browser', { app: 'chrome.exe', category: 'browsing', title: '闲鱼 - 闲不住？上闲鱼！ - Google Chrome',
+        ocr: '闲 鱼 - 闲 不 住 ？ x ◎ 9 Q 搜 索 宝 贝 iPhone 二 手' });
+    assert.equal(row.summary, '主人在 Chrome 里浏览网页：闲鱼 - 闲不住？上闲鱼！；窗口上的字：闲鱼 闲不住？ 搜索宝贝 iPhone 二手');
+    const plain = await fx.append('tool', { app: 'SomeTool.exe', ocr: 'x 1 ·' });
+    assert.match(plain.summary, /^主人在 SomeTool 里.*：设计文档\.md$/u);
+});
