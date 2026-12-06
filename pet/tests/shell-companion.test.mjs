@@ -1,20 +1,29 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import test from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after } from 'node:test';
 import { surfaceRequest } from '../companion/model.mjs';
 
 const entry = new URL('../shell/main.cjs', import.meta.url);
 const localRequire = createRequire(entry);
 const source = readFileSync(entry, 'utf8');
 const legacyState = { width: 410, height: 521, x: 15, y: 32, compact: true, compactWidth: 275, compactHeight: 311 };
+const dataRoot = mkdtempSync(join(tmpdir(), 'companion-shell-test-'));
+const openShells = new Set();
+after(() => {
+    for (const quit of openShells) quit();
+    rmSync(dataRoot, { recursive: true, force: true });
+});
 
 async function shell(env = {}, saved = legacyState) {
+    env = { JINGJING_ELECTRON_DATA: mkdtempSync(join(dataRoot, 'data-')), ...env };
     const app = new EventEmitter();
     const ipcMain = new EventEmitter();
     const area = { x: 0, y: 0, width: 1800, height: 1000 };
-    const result = { mouse: [], cursor: { x: 0, y: 0 }, shortcuts: new Map() };
+    const result = { mouse: [], cursor: { x: 0, y: 0 }, shortcuts: new Map(), data: env.JINGJING_ELECTRON_DATA, resets: 0 };
     const displayAt = x => ({ workArea: x < 0 ? { ...area, x: -area.width } : area });
     class BrowserWindow extends EventEmitter {
         constructor(options) {
@@ -32,7 +41,7 @@ async function shell(env = {}, saved = legacyState) {
         isMinimized() { return false; }
         setAlwaysOnTop() {}
         setIgnoreMouseEvents(ignore, options) { assert.deepEqual(options, { forward: true }); result.mouse.push(ignore); }
-        loadURL(url) { result.url = url; }
+        loadURL(url) { result.url = url; this.webContents.mainFrame = { url }; }
     }
     class Tray extends EventEmitter {
         setContextMenu(menu) { result.menu = menu; }
@@ -42,6 +51,7 @@ async function shell(env = {}, saved = legacyState) {
     const icon = { resize() {} };
     const electron = {
         app, ipcMain, BrowserWindow, Tray, Menu: { buildFromTemplate: items => items },
+        shell: { openPath: async path => { result.opened = path; return ''; } },
         nativeImage: { createFromPath: () => icon },
         globalShortcut: { register: (name, callback) => result.shortcuts.set(name, callback), unregisterAll() {} },
         session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
@@ -53,18 +63,29 @@ async function shell(env = {}, saved = legacyState) {
         },
     };
     const files = { readFileSync: () => JSON.stringify(saved), mkdirSync() {}, writeFileSync: (_path, data) => { result.saved = JSON.parse(data); } };
-    const fullscreen = { watchFullscreen: callback => {
+    const fullscreen = { watchFullscreen: (callback, options) => {
         result.foreground = callback;
-        return () => { result.foreground = undefined; };
+        result.observeSample = options?.onSample;
+        return () => { result.foreground = undefined; result.observeSample = undefined; };
     } };
-    const mocks = { electron, 'node:fs': files, './companion-fullscreen.cjs': fullscreen };
+    const pipeline = { ...localRequire('../observe/pipeline.cjs'), createObservePipeline: options => {
+        result.pipeline = options;
+        return { sample: async sample => { result.lastSample = sample; }, reset: () => { result.resets++; } };
+    } };
+    const mocks = { electron, 'node:fs': files, './companion-fullscreen.cjs': fullscreen, '../observe/pipeline.cjs': pipeline };
     const requireMock = name => mocks[name] ?? localRequire(name);
     const run = new Function('require', 'process', '__dirname', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'fetch', source);
     run(requireMock, { env }, import.meta.dirname, callback => { result.tick = callback; }, () => {}, () => {}, () => {}, async () => ({ ok: false }));
     await new Promise(done => setImmediate(done));
-    result.send = (command, value) => ipcMain.emit('shell:command', { sender: result.win.webContents, senderFrame: { url: result.url } }, command, value);
-    result.quit = () => { app.emit('before-quit'); app.emit('will-quit'); };
+    result.send = (command, value, senderFrame = result.win.webContents.mainFrame) => ipcMain.emit('shell:command', { sender: result.win.webContents, senderFrame }, command, value);
+    result.quit = () => {
+        if (!openShells.delete(result.quit)) return;
+        app.emit('before-quit');
+        app.emit('will-quit');
+    };
+    openShells.add(result.quit);
     result.item = label => result.menu.find(item => item.label === label);
+    result.observeItem = label => result.item('屏幕观察').submenu.find(item => item.label === label);
     return result;
 }
 
@@ -242,4 +263,134 @@ test('restarting during fullscreen remembers an automatic mini and restores its 
     assert.deepEqual(restored.win.getBounds(), journal);
     restored.quit();
     assert.equal(restored.saved.autoReturn, undefined);
+});
+
+const observeEnv = { JINGJING_OBSERVE_TOKEN: 'fixture', CL_COMPANION_SAVE_ID: 'fixture-life', CL_COMPANION_ENTRY: 'desktop' };
+
+test('observation consent can only answer a pending tray request from the relay main frame', async () => {
+    const runtime = await shell(observeEnv);
+    const enable = checked => runtime.observeItem('开启屏幕观察').click({ checked });
+    const state = () => runtime['shell:state'].observe;
+    runtime.send('state');
+    const initial = { enabled: false, consented: false, paused: false, pausedUntil: null, vision: false, looking: false };
+    assert.deepEqual(state(), initial);
+    runtime.send('observeConsent', true);
+    runtime.shortcuts.get('Control+Alt+O')();
+    assert.deepEqual(state(), initial);
+    enable(true);
+    assert.equal(runtime['shell:request'], 'observeConsent');
+    assert.deepEqual(state(), { ...initial, enabled: true });
+    assert.equal(runtime.observeSample, undefined);
+    runtime.send('observeConsent', 'yes');
+    runtime.send('observeConsent', true, { url: runtime.url });
+    runtime.send('observeConsent', true, { url: 'https://example.test/' });
+    runtime.win.webContents.mainFrame.url = new URL('/portrait', runtime.url).href;
+    runtime.send('observeConsent', true);
+    runtime.win.webContents.mainFrame.url = runtime.url;
+    assert.equal(state().consented, false);
+    runtime.send('observeConsent', false);
+    assert.deepEqual(state(), initial);
+    enable(true);
+    enable(false);
+    runtime.send('observeConsent', true);
+    assert.equal(runtime.observeSample, undefined);
+    enable(true);
+    runtime.send('observeConsent', true);
+    assert.equal(state().consented, true);
+    assert.equal(typeof runtime.observeSample, 'function');
+    runtime.observeSample(null);
+    assert.equal(runtime.lastSample, null);
+    runtime.item('全屏时自动缩小').click({ checked: false });
+    runtime.foreground(true);
+    assert.equal(runtime['shell:state'].surface, 'compact');
+    assert.equal(typeof runtime.observeSample, 'function');
+    enable(false);
+    assert.equal(runtime.foreground, undefined);
+    runtime.quit();
+});
+
+test('tray, file edits and the pause shortcut update persisted observation policy', async () => {
+    const runtime = await shell(observeEnv);
+    const file = join(runtime.data, 'observe-settings.json');
+    const state = () => runtime['shell:state'].observe;
+    runtime.observeItem('开启屏幕观察').click({ checked: true });
+    runtime.send('observeConsent', true);
+    runtime.observeItem('允许她看截图（发给模型）').click({ checked: true });
+    runtime.pipeline.onLooking(true);
+    assert.equal(state().looking, true);
+    runtime.pipeline.onLooking(false);
+    runtime.observeItem('暂停 30 分钟').click();
+    assert.equal(state().paused, true);
+    assert.ok(Math.abs(state().pausedUntil - Date.now() - 30 * 60_000) < 5000);
+    assert.equal(runtime.observeSample, undefined);
+    assert.equal(typeof runtime.foreground, 'function');
+    runtime.observeItem('暂停到明天').click();
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    assert.equal(state().pausedUntil, +midnight);
+    const shortcut = runtime.shortcuts.get('Control+Alt+O');
+    shortcut();
+    assert.equal(state().paused, false);
+    shortcut();
+    assert.equal(state().pausedUntil, 'forever');
+    runtime.send('observeOpen', 'another-path');
+    assert.equal(runtime.opened, undefined);
+    runtime.send('observeOpen');
+    assert.equal(runtime.opened, file);
+    runtime.observeItem('编辑名单…').click();
+    const savedSettings = JSON.parse(readFileSync(file));
+    assert.equal(savedSettings.pausedUntil, 'forever');
+    const beforeBudgetUpdate = runtime.resets;
+    writeFileSync(file, JSON.stringify({ ...savedSettings, budget: { count: 1 } }));
+    runtime.pipeline.getSettings();
+    assert.equal(runtime.resets, beforeBudgetUpdate);
+    writeFileSync(file, JSON.stringify({ ...savedSettings, pausedUntil: null, listMode: 'whitelist' }));
+    assert.equal(runtime.pipeline.getSettings().listMode, 'whitelist');
+    assert.equal(typeof runtime.observeSample, 'function');
+    runtime.quit();
+    const restored = await shell({ ...observeEnv, JINGJING_ELECTRON_DATA: runtime.data });
+    restored.send('state');
+    assert.deepEqual(restored['shell:state'].observe, {
+        enabled: true, consented: true, paused: false, pausedUntil: null, vision: true, looking: false,
+    });
+    restored.quit();
+});
+
+test('observation stays off without a token, on another origin, and for the original save', async () => {
+    for (const override of [{ JINGJING_OBSERVE_TOKEN: '' }, { JINGJING_RELAY_ORIGIN: 'http://example.test' }, { CL_COMPANION_SAVE_ID: '' }]) {
+        const runtime = await shell({ ...observeEnv, ...override });
+        assert.equal(runtime.observeItem('开启屏幕观察').enabled, false);
+        runtime.observeItem('开启屏幕观察').click({ checked: true });
+        runtime.send('observeConsent', true);
+        runtime.shortcuts.get('Control+Alt+O')();
+        runtime.send('state');
+        assert.equal(runtime['shell:state'].observe.enabled, false);
+        assert.equal(runtime.observeSample, undefined);
+        runtime.quit();
+    }
+});
+
+test('a timed pause resumes the shared sampler automatically at expiry', async t => {
+    const runtime = await shell(observeEnv);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.UTC(2026, 11, 6) });
+    runtime.observeItem('开启屏幕观察').click({ checked: true });
+    runtime.send('observeConsent', true);
+    runtime.observeItem('暂停 30 分钟').click();
+    t.mock.timers.tick(30 * 60_000 - 1);
+    assert.equal(runtime.observeSample, undefined);
+    t.mock.timers.tick(1);
+    assert.equal(typeof runtime.observeSample, 'function');
+    assert.equal(runtime['shell:state'].observe.pausedUntil, null);
+    runtime.quit();
+});
+
+test('the consent card temporarily opens a clickable surface for a click-through mini', async () => {
+    const runtime = await shell(observeEnv, { mini: true, clickThrough: true });
+    runtime.observeItem('开启屏幕观察').click({ checked: true });
+    assert.equal(runtime['shell:state'].surface, 'compact');
+    assert.equal(runtime.mouse.at(-1), false);
+    runtime.send('observeConsent', false);
+    assert.equal(runtime['shell:state'].surface, 'mini');
+    assert.equal(runtime.mouse.at(-1), true);
+    runtime.quit();
 });

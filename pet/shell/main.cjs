@@ -1,18 +1,23 @@
 // Desktop companion shell (Electron): transparent always-on-top window that loads the relay's /companion page
 // (built-in Jingjing and custom characters alike; JINGJING_LEGACY_OVERLAY=1 restores the old /overlay panel).
 // Unlike the pywebview window, per-pixel alpha works here, so the panel can be translucent while the portrait stays opaque.
-const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session, shell, desktopCapturer } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const geometry = require('./companion-geometry.cjs');
 const { watchFullscreen } = require('./companion-fullscreen.cjs');
+const { createObserveControls } = require('./companion-observe.cjs');
+const { createObservePipeline, localOrigin } = require('../observe/pipeline.cjs');
 const { surfaceRequest } = require('../companion/model.mjs');
 
 const OVERLAY_DIR = path.resolve(__dirname, '..');
 const RELAY_ORIGIN = process.env.JINGJING_RELAY_ORIGIN || 'http://127.0.0.1:8790';
 const ELECTRON_DATA_DIR = process.env.JINGJING_ELECTRON_DATA || path.join(OVERLAY_DIR, 'electron-data');
 const STATE_PATH = path.join(ELECTRON_DATA_DIR, 'window-state.json');
+// Only the main process posts observations. Drop the inherited value before creating windows or helpers.
+const OBSERVE_TOKEN = process.env.JINGJING_OBSERVE_TOKEN;
+delete process.env.JINGJING_OBSERVE_TOKEN;
 const CUSTOM_CHARACTER = Boolean(process.env.CL_COMPANION_PACK);
 const COMPANION = process.env.JINGJING_LEGACY_OVERLAY !== '1';
 const BUDDY_SIZE = { width: 640, height: 560 };
@@ -25,6 +30,7 @@ const MIN_FULL_SIZE = { width: 340, height: 300 };
 const SHORTCUT_TOGGLE = 'Control+Alt+J';
 const SHORTCUT_CLICK_THROUGH = 'Control+Alt+K';
 const SHORTCUT_MINI = 'Control+Alt+M';
+const SHORTCUT_OBSERVE = 'Control+Alt+O';
 
 app.setPath('userData', ELECTRON_DATA_DIR);
 // Chimes must play without a click, as the old window did.
@@ -51,7 +57,12 @@ let characterWidth = surfaceRequest(surface).characterWidth;
 let surfaceLayout = null;
 let miniBubble = false;
 let fullscreenActive = Boolean(autoRestore);
+let sampledFullscreen = fullscreenActive;
+let consentExpandedMini = false;
 let stopFullscreen = null;
+let samplerMode = 'off';
+let observe = null;
+let pipeline = null;
 // Transparent margin the page asks for beside and below her (room for the right-click ring).
 let gutter = { x: 0, y: 0 };
 let hit = false;
@@ -107,7 +118,7 @@ function overlayUrl() {
 }
 
 function pushState() {
-    win?.webContents.send('shell:state', { compact: COMPANION ? surface === 'compact' : state.compact, ...(COMPANION ? { surface, side } : {}), panelAlpha: state.panelAlpha, alwaysOnTop: state.alwaysOnTop, clickThrough: state.clickThrough, visible: win.isVisible() });
+    win?.webContents.send('shell:state', { compact: COMPANION ? surface === 'compact' : state.compact, ...(COMPANION ? { surface, side, observe: observe.state() } : {}), panelAlpha: state.panelAlpha, alwaysOnTop: state.alwaysOnTop, clickThrough: state.clickThrough, visible: win.isVisible() });
     rebuildTrayMenu();
 }
 
@@ -132,6 +143,7 @@ function setCompanionSurface(request, manual = true) {
     const area = companionArea(bounds);
     const corner = geometry.anchor(bounds, side, gutter);
     if (manual) {
+        consentExpandedMini = false;
         autoRestore = null;
         delete state.autoReturn;
         state.mini = request.mode === 'mini';
@@ -174,21 +186,71 @@ function updateFullscreen(active) {
     }
 }
 
+function syncSampler() {
+    const { enabled, consented, paused } = observe.state();
+    const observing = enabled && consented && !paused;
+    const mode = observing ? 'observe' : state.autoMini !== false ? 'fullscreen' : 'off';
+    if (samplerMode === mode || quitting) return;
+    stopFullscreen?.();
+    stopFullscreen = null;
+    samplerMode = mode;
+    if (mode !== 'off') {
+        sampledFullscreen = fullscreenActive;
+        stopFullscreen = watchFullscreen(active => {
+            sampledFullscreen = active;
+            if (state.autoMini !== false && !observe.isPending()) updateFullscreen(active);
+        }, {
+            initiallyActive: fullscreenActive,
+            ...(observing && { onSample: sample => { void pipeline.sample(sample); } }),
+        });
+    }
+}
+
+function initObserve() {
+    const file = path.join(ELECTRON_DATA_DIR, 'observe-settings.json');
+    const available = Boolean(localOrigin(RELAY_ORIGIN) && OBSERVE_TOKEN && process.env.CL_COMPANION_SAVE_ID && process.env.CL_COMPANION_ENTRY);
+    observe = createObserveControls({
+        file, available, openPath: target => shell.openPath(target),
+        onChange: () => {
+            if (quitting) return;
+            pipeline.reset();
+            if (!observe.isPending()) {
+                if (consentExpandedMini && surface === 'compact') setCompanionSurface(surfaceRequest('mini'), false);
+                consentExpandedMini = false;
+                if (state.autoMini !== false) updateFullscreen(sampledFullscreen);
+            }
+            syncSampler();
+            applyHit();
+            pushState();
+        },
+        requestConsent: () => {
+            if (!win) return;
+            if (surface === 'mini') {
+                consentExpandedMini = true;
+                setCompanionSurface(surfaceRequest('compact', { gutter: true }), false);
+            }
+            if (!win.isVisible()) toggleVisible(true);
+            win.webContents.send('shell:request', 'observeConsent');
+        },
+    });
+    pipeline = createObservePipeline({
+        desktopCapturer, nativeImage, screen, relayOrigin: RELAY_ORIGIN,
+        getSettings: () => observe.settings(), getToken: () => available ? OBSERVE_TOKEN : null,
+        onLooking: looking => { observe.setLooking(looking); if (!quitting) pushState(); },
+    });
+}
+
 function setAutoMini(enabled) {
     state.autoMini = enabled;
-    if (enabled) {
-        stopFullscreen ??= watchFullscreen(updateFullscreen);
-    } else {
-        stopFullscreen?.();
-        stopFullscreen = null;
-        updateFullscreen(false);
-    }
+    if (!enabled) updateFullscreen(false);
+    else if (samplerMode === 'observe' && !observe.isPending()) updateFullscreen(sampledFullscreen);
+    syncSampler();
     saveStateSoon();
     rebuildTrayMenu();
 }
 
 function applyHit() {
-    const ignore = state.clickThrough || (!pointerTask && !hit);
+    const ignore = !observe?.isPending() && (state.clickThrough || (!pointerTask && !hit));
     if (ignore === ignoringMouse) return;
     win.setIgnoreMouseEvents(ignore, { forward: true });
     ignoringMouse = ignore;
@@ -225,7 +287,7 @@ function createWindow() {
     else if (state.clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
     win.loadURL(overlayUrl());
     win.webContents.on('did-fail-load', () => setTimeout(() => win && !win.isDestroyed() && win.loadURL(overlayUrl()), 2000));
-    win.webContents.on('did-finish-load', pushState);
+    win.webContents.on('did-finish-load', () => { pushState(); observe?.requestIfPending(); });
     // The preload bridge must only ever serve the relay page: block navigation anywhere else.
     win.webContents.on('will-navigate', (event, url) => { if (!isRelayUrl(url)) event.preventDefault(); });
     win.webContents.on('will-redirect', (event, url) => { if (!isRelayUrl(url)) event.preventDefault(); });
@@ -327,6 +389,7 @@ function menuTemplate() {
             } },
             { label: '小鱼模式', type: 'checkbox', checked: surface === 'mini', click: toggleMini },
             { label: '全屏时自动缩小', type: 'checkbox', checked: state.autoMini !== false, click: item => setAutoMini(item.checked) },
+            observe.menu(),
         ] : !CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
         { label: '置顶', type: 'checkbox', checked: state.alwaysOnTop, click: item => setAlwaysOnTop(item.checked) },
         { label: `鼠标穿透\t${SHORTCUT_CLICK_THROUGH}`, type: 'checkbox', checked: state.clickThrough, click: item => setClickThrough(item.checked) },
@@ -434,7 +497,15 @@ function stopPointerTask() {
 
 ipcMain.on('shell:command', (event, command, value) => {
     if (!win || event.sender !== win.webContents || !isRelayUrl(event.senderFrame?.url ?? '')) return;
+    if ((command === 'observeConsent' || command === 'observeOpen') && (!observe ||
+        event.senderFrame !== win.webContents.mainFrame || new URL(event.senderFrame.url).pathname !== '/companion')) return;
     switch (command) {
+        case 'observeConsent':
+            if (typeof value === 'boolean') observe.consent(value);
+            break;
+        case 'observeOpen':
+            if (value === undefined) observe.open();
+            break;
         case 'surface':
             if (!COMPANION || !['compact', 'expanded', 'mini'].includes(value?.mode) || ![value.width, value.height, value.characterWidth].every(n => Number.isFinite(n) && n > 0)) break;
             if (!['gutterX', 'gutterY'].every(key => !Object.hasOwn(value, key)
@@ -483,16 +554,19 @@ else {
             overrideBrowserWindowOptions: { width: 960, height: 640, autoHideMenuBar: true, title: CHARACTER_NAME + ' · 立绘设置' },
         })));
         characterIcon = await loadIcon();
+        if (COMPANION) initObserve();
         createWindow();
         createTray();
         globalShortcut.register(SHORTCUT_TOGGLE, () => toggleVisible());
         globalShortcut.register(SHORTCUT_CLICK_THROUGH, () => setClickThrough(!state.clickThrough));
         if (COMPANION) {
             globalShortcut.register(SHORTCUT_MINI, toggleMini);
-            if (state.autoMini !== false) stopFullscreen = watchFullscreen(updateFullscreen, { initiallyActive: fullscreenActive });
+            globalShortcut.register(SHORTCUT_OBSERVE, observe.togglePause);
+            observe.start();
+            syncSampler();
         }
     });
-    app.on('before-quit', () => { quitting = true; stopFullscreen?.(); stopPointerTask(); rememberBounds(); });
+    app.on('before-quit', () => { quitting = true; observe?.stop(); stopFullscreen?.(); pipeline?.reset(); stopPointerTask(); rememberBounds(); });
     app.on('will-quit', () => {
         globalShortcut.unregisterAll();
         clearTimeout(saveTimer);

@@ -254,7 +254,13 @@ if ($useSpeech -and !(Get-ListenerProcess 8791)) {
 }
 if ($useSpeech) { if (!$state.asr -or (Get-ListenerProcess 8791) -ne $state.asr) { throw "Unexpected asr listener." } }
 
+Remove-Item Env:JINGJING_OBSERVE_TOKEN -ErrorAction SilentlyContinue
 if (!(Get-ListenerProcess $relayPort)) {
+    # The relay and its shell inherit one launch-scoped token. Never persist it in the process record.
+    $observeBytes = New-Object byte[] 32
+    $observeRng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $observeRng.GetBytes($observeBytes) } finally { $observeRng.Dispose() }
+    $env:JINGJING_OBSERVE_TOKEN = [BitConverter]::ToString($observeBytes).Replace('-', '').ToLowerInvariant()
     $relayArgs = @($envFileArgument, 'relay.mjs')
     if ($Installed) { $relayArgs += $homeMarker }
     $relayProcess = Start-Background $nodePath $relayArgs $overlayDir 'relay'
