@@ -17,6 +17,14 @@ test('release exceptions bind an exact legacy digest to the rehydrator and retai
     assert.equal(findReleaseFindings(path, digest, { terms: [digest], allow: [] })[0].rule, 'local-term')
 })
 
+test('the bundled plugin allowlist may pin official ids to digests, nothing else', () => {
+    const path = 'plugins/bundled.allow.json'
+    const digest = 'b'.repeat(64)
+    assert.deepEqual(findReleaseFindings(path, `{ "cl.jingjing": "${digest}" }`, local), [])
+    assert.equal(findReleaseFindings(path, `{ "note": "${digest}" }`, local)[0].rule, 'long-secret')
+    assert.equal(findReleaseFindings('plugins/other.json', `{ "cl.jingjing": "${digest}" }`, local)[0].rule, 'long-secret')
+})
+
 test('detects real-format secrets even when they contain "test"', () => {
     assert.ok(rules(fake('gh', 'p_', 'test', 'A'.repeat(30))).includes('github-token'))
     assert.ok(rules(fake('mail latest', '@', 'company.com')).includes('email'))

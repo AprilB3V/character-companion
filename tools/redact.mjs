@@ -122,6 +122,8 @@ export function findReleaseFindings(path, source, local) {
     const module = /^vendor\/CharacterLife-VideoCohost\/(?:vendor|node_modules)\/characterlife\/src\/(.+)\.[jt]s$/.exec(path)?.[1]
     return findSensitive(source, local).filter(({ rule, value }) => {
         if (module === 'character/rehydration' && rule === 'long-secret') return !LEGACY_TEMPLATE_DIGESTS.has(value)
+        // The release allowlist pins each official plugin id to its content digest.
+        if (path === 'plugins/bundled.allow.json' && rule === 'long-secret') return !(/^[a-f0-9]{64}$/.test(value) && new RegExp(String.raw`"cl\.[a-z0-9.-]+"\s*:\s*"` + value + '"').test(source))
         if (rule !== 'key-assignment') return true
         if (module === 'studio/server') return value !== 'token=${token'
         if (module === 'console/model-api' || module === 'conversation/providers/model-settings') {
