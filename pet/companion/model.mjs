@@ -142,6 +142,7 @@ export const EMOTION_LABELS = Object.freeze({
  */
 export const LAYOUT = Object.freeze({
     character: { width: 270, height: 320 },
+    mini: { width: 72, height: 72 },
     compact: { width: 640, height: 560 },
     journal: { width: 470, overlap: 46, maxHeight: 660 },
     expanded: { width: 740, height: 700 },
@@ -159,11 +160,24 @@ export const RING_GUTTER = Object.freeze({
 });
 
 export function surfaceRequest(mode, { gutter = false } = {}) {
+    if (mode === 'mini') return { mode, ...LAYOUT.mini, characterWidth: LAYOUT.mini.width };
     mode = mode === 'expanded' ? 'expanded' : 'compact';
     const size = LAYOUT[mode];
     const extra = gutter ? RING_GUTTER : { x: 0, y: 0 };
     const request = { mode, width: size.width + extra.x, height: size.height + extra.y, characterWidth: LAYOUT.character.width };
     return gutter ? { ...request, gutterX: extra.x, gutterY: extra.y } : request;
+}
+
+const MINI_PREVIEW_LENGTH = 40;
+const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+
+export function miniPreview(text) {
+    const characters = [];
+    for (const { segment } of graphemes.segment(text.trim().replace(/\s+/gu, ' '))) {
+        if (characters.length === MINI_PREVIEW_LENGTH) return characters.slice(0, -1).join('') + '…';
+        characters.push(segment);
+    }
+    return characters.join('');
 }
 
 /**

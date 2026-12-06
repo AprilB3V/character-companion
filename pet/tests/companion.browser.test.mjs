@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 import { servePresentation } from '../presentation-http.mjs';
+import { BUBBLE_HOLD_MS } from '../companion/model.mjs';
 
 const PET = new URL('../', import.meta.url);
 
@@ -13,7 +14,7 @@ const PET = new URL('../', import.meta.url);
 // and controllable /events, /history, /api/chat and /api/status.
 async function startFakeRelay() {
     const clients = new Set();
-    const state = { history: [], chats: [], failChat: false, nextId: 1 };
+    const state = { history: [], chats: [], failChat: false, nextId: 1, connected: true, mode: 'demo' };
     const server = createServer(async (req, res) => {
         const path = new URL(req.url, 'http://127.0.0.1').pathname;
         if (await servePresentation(req, res)) return;
@@ -28,7 +29,7 @@ async function startFakeRelay() {
             return;
         }
         if (path === '/history') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ conversations: state.history })); }
-        if (path === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ cl: { connected: true }, model: { mode: 'demo', ready: true } })); }
+        if (path === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ cl: { connected: state.connected }, model: { mode: state.mode, ready: true } })); }
         if (path === '/api/chat' && req.method === 'POST') {
             let body = '';
             for await (const chunk of req) body += chunk;
@@ -74,8 +75,8 @@ test('companion page: bubbles from live events, journal from history, shell cont
         await page.waitForFunction(() => document.getElementById('loading').hidden, null, { timeout: 30000 });
         await page.waitForFunction(() => window.__companion);
         const opening = await page.evaluate(() => window.__shellLog);
-        assert.deepEqual(opening.find(([command]) => command === 'surface'), ['surface', { mode: 'compact', width: 792, height: 640, characterWidth: 270, gutterX: 152, gutterY: 80 }]);
         assert.ok(opening.some(([command]) => command === 'state'));
+        assert.ok(!opening.some(([command]) => command === 'surface'), 'the initial state request preserves the saved surface');
 
         // A replayed (old) turn stays out of the bubbles; a live turn streams in with an echo of what was said.
         relay.emit({ type: 'user', turn: 1, text: '很久以前的话', at: Date.now() - 60000 });
@@ -85,7 +86,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
         relay.emit({ type: 'delta', turn: 2, text: '又熬夜了吧？' });
         relay.emit({ type: 'end', turn: 2, text: '又熬夜了吧？早点睡。' });
         await page.waitForFunction(() => document.querySelector('.bubble.latest')?.textContent.includes('早点睡。'), null, { timeout: 10000 });
-        const bubbles = await page.locator('.bubble').allTextContents();
+        const bubbles = await page.locator('#stack .bubble').allTextContents();
         assert.equal(bubbles.length, 1);
         assert.match(bubbles[0], /今天有点累/);
         assert.doesNotMatch(bubbles.join(''), /旧回复/);
@@ -100,7 +101,7 @@ test('companion page: bubbles from live events, journal from history, shell cont
         const hits = await page.evaluate(() => window.__shellLog.filter(([command]) => command === 'hit').map(([, value]) => value));
         assert.deepEqual(hits.slice(-2), [false, true]);
 
-        // Right-click ring: with the shell present all four buttons show, none overlap, all inside the window.
+        // With the shell present all five buttons fit around the cursor without overlapping.
         const stageBox = await page.locator('#stage').boundingBox();
         // She stands in the scene's outer corner, but the shell gutter leaves room: even a click near her outer edge
         // must open the ring centred on the cursor.
@@ -113,9 +114,10 @@ test('companion page: bubbles from live events, journal from history, shell cont
             const rect = button.getBoundingClientRect();
             return { label: button.textContent, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         }));
-        assert.deepEqual(ring.map(item => item.label), ['说话', '摊开日记', '更多…', '藏起来']);
-        const ringBox = { left: Math.min(...ring.map(item => item.left)), right: Math.max(...ring.map(item => item.right)), top: Math.min(...ring.map(item => item.top)), bottom: Math.max(...ring.map(item => item.bottom)) };
-        assert.ok(Math.abs((ringBox.left + ringBox.right) / 2 - click.x) <= 1.5 && Math.abs((ringBox.top + ringBox.bottom) / 2 - click.y) <= 1.5, `ring centred on the cursor: ${JSON.stringify({ ringBox, click })}`);
+        assert.deepEqual(ring.map(item => item.label), ['说话', '摊开日记', '变成小鱼', '更多…', '藏起来']);
+        const centerX = ring.reduce((sum, item) => sum + (item.left + item.right) / 2, 0) / ring.length;
+        const centerY = ring.reduce((sum, item) => sum + (item.top + item.bottom) / 2, 0) / ring.length;
+        assert.ok(Math.abs(centerX - click.x) <= 1.5 && Math.abs(centerY - click.y) <= 1.5, 'ring centred on the cursor');
         for (const [index, a] of ring.entries()) {
             assert.ok(a.left >= 0 && a.top >= 0 && a.right <= 792 && a.bottom <= 640, `${a.label} stays inside the window`);
             for (const b of ring.slice(index + 1)) {
@@ -159,4 +161,88 @@ test('companion page: bubbles from live events, journal from history, shell cont
     } finally {
         await browser.close();
     }
+});
+
+test('mini whale shows live previews, preserves unread and handles clicks, drag and offline state', { timeout: 90000 }, async t => {
+    const relay = await startFakeRelay();
+    t.after(relay.close);
+    relay.state.mode = 'model';
+    const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 72, height: 72 }, reducedMotion: 'reduce' });
+    await page.addInitScript(FAKE_SHELL);
+    await page.clock.install();
+    await page.goto(relay.url + '/companion?shell=1');
+    const enterMini = side => page.evaluate(side => window.__shellPush('state', { surface: 'mini', side }), side);
+    const lastCommand = command => page.evaluate(command => window.__shellLog.filter(([key]) => key === command).at(-1), command);
+    const emit = async event => relay.emit({ ...event, at: await page.evaluate(() => Date.now()) });
+    await enterMini('right');
+    const whale = page.locator('#miniWhale');
+    const preview = page.locator('#miniBubble');
+    const unread = page.locator('#miniUnread');
+    assert.equal(await page.locator('#miniEmoji').innerText(), '🐳');
+    assert.equal((await whale.boundingBox()).width, 64);
+    assert.equal(await page.locator('#buddy').isHidden(), true);
+    assert.equal(await page.locator('#journal').isHidden(), true);
+    assert.equal(await page.locator('#miniEmoji').evaluate(node => getComputedStyle(node).animationName), 'none');
+
+    // Move across the transparent margin and the whale's button.
+    await page.mouse.move(1, 1);
+    assert.deepEqual(await lastCommand('hit'), ['hit', false]);
+    await whale.hover();
+    assert.deepEqual(await lastCommand('hit'), ['hit', true]);
+    await whale.click({ button: 'right' });
+    assert.ok(await lastCommand('menu'));
+    assert.equal(await page.locator('#radial').isHidden(), true);
+
+    await emit({ type: 'thinking', turn: 1 });
+    await page.locator('#miniDots').waitFor();
+    await emit({ type: 'start', turn: 1, proactive: true });
+    const full = '海边捡到了一条小鱼。'.repeat(7);
+    await emit({ type: 'end', turn: 1, text: full });
+    await unread.waitFor();
+    assert.deepEqual(await lastCommand('miniBubble'), ['miniBubble', true]);
+    await page.setViewportSize({ width: 352, height: 72 });
+    assert.equal(await preview.innerText(), [...full].slice(0, 39).join('') + '…');
+    assert.equal(await preview.evaluate(node => node.classList.contains('proactive')), true);
+    assert.equal(await page.locator('#miniDots').isHidden(), true);
+    const bubbleBox = await preview.boundingBox();
+    assert.ok(bubbleBox.x + bubbleBox.width < (await whale.boundingBox()).x, 'preview faces the interior on the right side');
+    await page.mouse.move(1, 1);
+    await preview.hover();
+    assert.deepEqual(await lastCommand('hit'), ['hit', true]);
+    await preview.click();
+    assert.equal((await lastCommand('surface'))[1].mode, 'compact');
+    assert.ok((await page.locator('#stack .latest').textContent()).includes(full));
+    assert.equal(await unread.isHidden(), true);
+
+    await enterMini('left');
+    await emit({ type: 'end', turn: 2, text: '在这里。' });
+    await preview.waitFor();
+    assert.ok((await preview.boundingBox()).x > (await whale.boundingBox()).width, 'preview faces the interior on the left side');
+    assert.equal(await preview.evaluate(node => node.classList.contains('proactive')), false);
+    relay.state.connected = false;
+    await page.clock.fastForward(BUBBLE_HOLD_MS + 1);
+    assert.equal(await preview.isHidden(), true);
+    assert.deepEqual(await lastCommand('miniBubble'), ['miniBubble', false]);
+    assert.equal(await unread.isVisible(), true);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#miniEmoji')).filter === 'grayscale(1)');
+    assert.ok(await page.locator('#miniEmoji').evaluate(node => Number(getComputedStyle(node).opacity) < 1));
+    await page.setViewportSize({ width: 72, height: 72 });
+
+    await whale.hover();
+    await page.mouse.down();
+    await page.mouse.move(48, 42);
+    await page.mouse.up();
+    await page.clock.fastForward(600);
+    assert.equal(await whale.isVisible(), true);
+    assert.ok(await lastCommand('moveStart'));
+    assert.ok(await lastCommand('pointerEnd'));
+    await whale.click();
+    await page.clock.fastForward(600);
+    assert.equal((await lastCommand('surface'))[1].mode, 'compact');
+    assert.equal(await unread.isHidden(), true);
+    await enterMini('left');
+    await whale.dblclick();
+    assert.equal((await lastCommand('surface'))[1].mode, 'expanded');
 });

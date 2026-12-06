@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const geometry = require('./companion-geometry.cjs');
+const { watchFullscreen } = require('./companion-fullscreen.cjs');
+const { surfaceRequest } = require('../companion/model.mjs');
 
 const OVERLAY_DIR = path.resolve(__dirname, '..');
 const RELAY_ORIGIN = process.env.JINGJING_RELAY_ORIGIN || 'http://127.0.0.1:8790';
@@ -22,6 +24,7 @@ const MIN_SIZE = { width: 240, height: 220 };
 const MIN_FULL_SIZE = { width: 340, height: 300 };
 const SHORTCUT_TOGGLE = 'Control+Alt+J';
 const SHORTCUT_CLICK_THROUGH = 'Control+Alt+K';
+const SHORTCUT_MINI = 'Control+Alt+M';
 
 app.setPath('userData', ELECTRON_DATA_DIR);
 // Chimes must play without a click, as the old window did.
@@ -40,9 +43,15 @@ let characterIcon;
 let saveTimer = null;
 let pointerTask = null;
 let quitting = false;
-let surface = 'compact';
+let autoRestore = state.autoMini !== false && ['compact', 'expanded'].includes(state.autoReturn)
+    ? surfaceRequest(state.autoReturn, { gutter: true }) : null;
+let surface = state.mini === true || autoRestore ? 'mini' : 'compact';
 let side = 'right';
-let characterWidth = BUDDY_SIZE.width;
+let characterWidth = surfaceRequest(surface).characterWidth;
+let surfaceLayout = null;
+let miniBubble = false;
+let fullscreenActive = Boolean(autoRestore);
+let stopFullscreen = null;
 // Transparent margin the page asks for beside and below her (room for the right-click ring).
 let gutter = { x: 0, y: 0 };
 let hit = false;
@@ -109,15 +118,73 @@ function companionBounds(size, saved) {
     return geometry.fromAnchor(valid ? saved : { side, anchorX: area.x + area.width - 24, anchorY: area.y + area.height - 24 }, size, area, gutter);
 }
 
-function layoutCompanion(size, nextGutter = gutter) {
+function companionArea(bounds) {
+    return screen.getDisplayMatching(geometry.characterStrip(bounds, side, characterWidth, gutter)).workArea;
+}
+
+function miniSize() {
+    return miniBubble ? geometry.MINI_BUBBLE_SIZE : geometry.MINI_SIZE;
+}
+
+function setCompanionSurface(request, manual = true) {
+    if (pointerTask) stopPointerTask();
     const bounds = win.getBounds();
-    const area = screen.getDisplayMatching(geometry.characterStrip(bounds, side, characterWidth, gutter)).workArea;
-    const next = geometry.layout(bounds, side, characterWidth, size, area, gutter, nextGutter);
-    side = next.side;
-    gutter = nextGutter;
-    win.setBounds(next.bounds);
+    const area = companionArea(bounds);
+    const corner = geometry.anchor(bounds, side, gutter);
+    if (manual) {
+        autoRestore = null;
+        delete state.autoReturn;
+        state.mini = request.mode === 'mini';
+    }
+    miniBubble = false;
+    surface = request.mode;
+    surfaceLayout = request;
+    characterWidth = request.characterWidth;
+    gutter = geometry.normalGutter({ x: request.gutterX, y: request.gutterY });
+    win.setBounds(geometry.fromAnchor(corner, surface === 'mini' ? miniSize() : request, area, gutter));
     rememberBounds();
     pushState();
+}
+
+function toggleMini() {
+    setCompanionSurface(surfaceRequest(surface === 'mini' ? 'compact' : 'mini', { gutter: true }));
+}
+
+function setMiniBubble(visible) {
+    if (surface !== 'mini' || miniBubble === visible) return;
+    miniBubble = visible;
+    // A drag owns its initial bounds until pointerEnd, which applies the latest bubble size.
+    if (pointerTask) return;
+    const bounds = win.getBounds();
+    win.setBounds(geometry.fromAnchor(geometry.anchor(bounds, side), miniSize(), companionArea(bounds)));
+}
+
+function updateFullscreen(active) {
+    if (fullscreenActive === active) return;
+    fullscreenActive = active;
+    if (active && surface !== 'mini') {
+        autoRestore = surfaceLayout ?? surfaceRequest(surface, { gutter: true });
+        state.autoReturn = surface;
+        setCompanionSurface(surfaceRequest('mini'), false);
+    } else if (!active && autoRestore) {
+        const previous = autoRestore;
+        autoRestore = null;
+        delete state.autoReturn;
+        setCompanionSurface(previous, false);
+    }
+}
+
+function setAutoMini(enabled) {
+    state.autoMini = enabled;
+    if (enabled) {
+        stopFullscreen ??= watchFullscreen(updateFullscreen);
+    } else {
+        stopFullscreen?.();
+        stopFullscreen = null;
+        updateFullscreen(false);
+    }
+    saveStateSoon();
+    rebuildTrayMenu();
 }
 
 function applyHit() {
@@ -131,7 +198,7 @@ function createWindow() {
     const size = state.compact
         ? { width: state.compactWidth ?? COMPACT_SIZE.width, height: state.compactHeight ?? COMPACT_SIZE.height }
         : { width: state.width, height: state.height };
-    const bounds = COMPANION ? companionBounds(BUDDY_SIZE, state.companion) : visibleBounds({ x: state.x, y: state.y, ...size });
+    const bounds = COMPANION ? companionBounds(surface === 'mini' ? miniSize() : BUDDY_SIZE, state.companion) : visibleBounds({ x: state.x, y: state.y, ...size });
     win = new BrowserWindow({
         ...bounds,
         minWidth: COMPANION ? 0 : (state.compact ? MIN_SIZE : MIN_FULL_SIZE).width,
@@ -165,7 +232,11 @@ function createWindow() {
     // A drag must never outlive the page that started it.
     win.webContents.on('render-process-gone', () => stopPointerTask());
     win.webContents.on('did-start-navigation', details => {
-        if (COMPANION && details.isMainFrame && !details.isSameDocument) { hit = false; applyHit(); }
+        if (COMPANION && details.isMainFrame && !details.isSameDocument) {
+            hit = false;
+            setMiniBubble(false);
+            applyHit();
+        }
         stopPointerTask();
     });
     win.on('hide', () => stopPointerTask());
@@ -231,7 +302,7 @@ function setPanelAlpha(alpha) {
 
 function resetPosition() {
     if (COMPANION) {
-        win.setBounds(companionBounds(win.getBounds()));
+        win.setBounds(companionBounds(surface === 'mini' ? miniSize() : win.getBounds()));
         rememberBounds();
         toggleVisible(true);
         pushState();
@@ -249,10 +320,14 @@ function menuTemplate() {
     }));
     return [
         { label: (win.isVisible() ? '隐藏' : '显示') + CHARACTER_NAME + '\t' + SHORTCUT_TOGGLE, click: () => toggleVisible() },
-        ...(COMPANION ? [{ label: '摊开日记', type: 'checkbox', checked: surface === 'expanded', click: () => {
-            win.webContents.send('shell:request', surface === 'expanded' ? 'collapse' : 'expand');
-            rebuildTrayMenu();
-        } }] : !CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
+        ...(COMPANION ? [
+            { label: '摊开日记', type: 'checkbox', checked: surface === 'expanded', click: () => {
+                win.webContents.send('shell:request', surface === 'expanded' ? 'collapse' : 'expand');
+                rebuildTrayMenu();
+            } },
+            { label: '小鱼模式', type: 'checkbox', checked: surface === 'mini', click: toggleMini },
+            { label: '全屏时自动缩小', type: 'checkbox', checked: state.autoMini !== false, click: item => setAutoMini(item.checked) },
+        ] : !CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
         { label: '置顶', type: 'checkbox', checked: state.alwaysOnTop, click: item => setAlwaysOnTop(item.checked) },
         { label: `鼠标穿透\t${SHORTCUT_CLICK_THROUGH}`, type: 'checkbox', checked: state.clickThrough, click: item => setClickThrough(item.checked) },
         { label: '面板背景', submenu: alphaItems },
@@ -318,7 +393,11 @@ function startPointerTask(kind, edge) {
         const dx = cursor.x - start.x;
         const dy = cursor.y - start.y;
         // setPosition grows the window ~1px per call at fractional display scaling (150%); always pin the size.
-        if (kind === 'move') { win.setBounds({ x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height }); return; }
+        if (kind === 'move') {
+            if (Math.hypot(dx, dy) > 5) pointerTask.dragged = true;
+            win.setBounds({ ...origin, x: origin.x + dx, y: origin.y + dy });
+            return;
+        }
         let { x, y, width, height } = origin;
         if (edge.includes('e')) width = Math.max(minWidth, origin.width + dx);
         if (edge.includes('s')) height = Math.max(minHeight, origin.height + dy);
@@ -328,7 +407,7 @@ function startPointerTask(kind, edge) {
     };
     const timer = setInterval(updateBounds, 16);
     // Safety net: never keep following the cursor if the renderer missed pointerup.
-    pointerTask = { kind, timer, updateBounds, guard: setTimeout(stopPointerTask, 30000) };
+    pointerTask = { kind, timer, updateBounds, dragged: false, guard: setTimeout(stopPointerTask, 30000) };
     if (COMPANION) applyHit();
 }
 
@@ -336,11 +415,19 @@ function stopPointerTask() {
     if (!pointerTask) return;
     clearInterval(pointerTask.timer);
     clearTimeout(pointerTask.guard);
-    const { kind } = pointerTask;
+    const { kind, dragged } = pointerTask;
     pointerTask = null;
     if (COMPANION && win && !win.isDestroyed()) {
         applyHit();
-        if (kind === 'move') { layoutCompanion(win.getBounds()); return; }
+        if (kind === 'move') {
+            const bounds = win.getBounds();
+            const area = companionArea(bounds);
+            const mini = surface === 'mini';
+            const next = geometry.layout(bounds, side, characterWidth, mini ? miniSize() : bounds, area, gutter);
+            side = next.side;
+            win.setBounds(mini && dragged ? geometry.snapMini(next.bounds, side, area) : next.bounds);
+            pushState();
+        }
     }
     rememberBounds();
 }
@@ -349,13 +436,13 @@ ipcMain.on('shell:command', (event, command, value) => {
     if (!win || event.sender !== win.webContents || !isRelayUrl(event.senderFrame?.url ?? '')) return;
     switch (command) {
         case 'surface':
-            if (!COMPANION || !['compact', 'expanded'].includes(value?.mode) || ![value.width, value.height, value.characterWidth].every(Number.isFinite) || value.characterWidth <= 0) break;
+            if (!COMPANION || !['compact', 'expanded', 'mini'].includes(value?.mode) || ![value.width, value.height, value.characterWidth].every(n => Number.isFinite(n) && n > 0)) break;
             if (!['gutterX', 'gutterY'].every(key => !Object.hasOwn(value, key)
                 || (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 400))) break;
-            if (pointerTask) stopPointerTask();
-            surface = value.mode;
-            characterWidth = value.characterWidth;
-            layoutCompanion(value, geometry.normalGutter({ x: value.gutterX, y: value.gutterY }));
+            setCompanionSurface(value.mode === 'mini' ? surfaceRequest('mini') : value);
+            break;
+        case 'miniBubble':
+            if (COMPANION && typeof value === 'boolean') setMiniBubble(value);
             break;
         case 'hit':
             if (COMPANION && !state.clickThrough && typeof value === 'boolean') { hit = value; applyHit(); }
@@ -373,7 +460,10 @@ ipcMain.on('shell:command', (event, command, value) => {
             stopPointerTask();
             break;
         case 'menu': Menu.buildFromTemplate(menuTemplate()).popup({ window: win }); break;
-        case 'state': pushState(); break;
+        case 'state':
+            if (COMPANION && !surfaceLayout) setCompanionSurface(surfaceRequest(surface, { gutter: true }), false);
+            else pushState();
+            break;
     }
 });
 
@@ -397,8 +487,12 @@ else {
         createTray();
         globalShortcut.register(SHORTCUT_TOGGLE, () => toggleVisible());
         globalShortcut.register(SHORTCUT_CLICK_THROUGH, () => setClickThrough(!state.clickThrough));
+        if (COMPANION) {
+            globalShortcut.register(SHORTCUT_MINI, toggleMini);
+            if (state.autoMini !== false) stopFullscreen = watchFullscreen(updateFullscreen, { initiallyActive: fullscreenActive });
+        }
     });
-    app.on('before-quit', () => { quitting = true; stopPointerTask(); rememberBounds(); });
+    app.on('before-quit', () => { quitting = true; stopFullscreen?.(); stopPointerTask(); rememberBounds(); });
     app.on('will-quit', () => {
         globalShortcut.unregisterAll();
         clearTimeout(saveTimer);

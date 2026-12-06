@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     RADIAL, REPLAY_GRACE_MS, RING_GUTTER, applyEvent, bubbleTurns, createTurnStore, dayLabel, filterLifeItems, groupByDay, lifeItemView, radialLayout,
-    replyPlaceholder, shareKind, shareLabel, surfaceRequest,
+    miniPreview, replyPlaceholder, shareKind, shareLabel, surfaceRequest,
 } from '../companion/model.mjs';
 
 const NOW = new Date(2026, 11, 5, 21, 30).getTime();
@@ -93,14 +93,22 @@ test('placeholders and surface requests', () => {
     assert.equal(replyPlaceholder('complete'), '');
     assert.deepEqual(surfaceRequest('expanded'), { mode: 'expanded', width: 740, height: 700, characterWidth: 270 });
     assert.deepEqual(surfaceRequest('anything'), { mode: 'compact', width: 640, height: 560, characterWidth: 270 });
+    assert.deepEqual(surfaceRequest('mini', { gutter: true }), { mode: 'mini', width: 72, height: 72, characterWidth: 72 });
     assert.deepEqual(RING_GUTTER, { x: 152, y: 80 });
     assert.deepEqual(surfaceRequest('compact', { gutter: true }), { mode: 'compact', width: 792, height: 640, characterWidth: 270, gutterX: 152, gutterY: 80 });
+});
+
+test('mini previews flatten line breaks and truncate whole visible characters', () => {
+    const family = '👩‍👩‍👦';
+    assert.equal(miniPreview('   潮水\n 又来了。 '), '潮水 又来了。');
+    assert.equal(miniPreview(family.repeat(40)), family.repeat(40));
+    assert.equal(miniPreview(family.repeat(41)), family.repeat(39) + '…');
 });
 
 test('radial menu buttons never overlap and stay inside the window, even at the edges', () => {
     const { buttonWidth: width, buttonHeight: height } = RADIAL;
     const viewport = { width: 640, height: 560 };
-    for (const count of [2, 3, 4]) {
+    for (const count of [2, 3, 4, 5]) {
         for (const point of [{ x: 320, y: 280 }, { x: 5, y: 5 }, { x: 635, y: 5 }, { x: 5, y: 555 }, { x: 635, y: 555 }]) {
             const { center, buttons } = radialLayout(count, point, viewport);
             const rects = buttons.map(({ x, y }) => ({ left: center.x + x - width / 2, top: center.y + y - height / 2 }));

@@ -1,11 +1,11 @@
-// Companion desktop page: compact "buddy" (portrait + bubbles + composer) and expanded "journal" in one window.
+// The companion window hosts the mini whale, the compact buddy and the expanded journal.
 // Two relays serve it. The built-in Jingjing relay streams turns over /events. The custom-character desktop relay
 // (desktop-relay.mjs) marks <body data-desk="1"> with its binding and character; it has no event stream, so turns
 // are built here from the page's own /api/chat calls, and named lives add the 人生记录 tab (/api/life).
 // Data comes only from the relay; nothing here is mocked.
 import {
     BUBBLE_HOLD_MS, EMOTION_LABELS, applyEvent, bubbleTurns, createTurnStore, filterLifeItems, groupByDay, lifeItemView,
-    radialLayout, replyPlaceholder, RING_GUTTER, shareKind, shareLabel, surfaceRequest,
+    miniPreview, radialLayout, replyPlaceholder, RING_GUTTER, shareKind, shareLabel, surfaceRequest,
 } from './model.mjs';
 
 const $ = id => document.getElementById(id);
@@ -39,6 +39,12 @@ let historyRevision = 0;
 let sending = false;
 let modelReady = true;
 let lastHit = null;
+let lastPointer = null;
+let miniUnread = null;
+let miniTimer = null;
+let clickTimer = null;
+let statusOnline = false;
+let eventsOnline = DESK;
 // Desktop relay only.
 let connected = !DESK;
 let switched = false;
@@ -68,6 +74,7 @@ applySide(side);
 function applySide(value) {
     side = value === 'left' ? 'left' : 'right';
     document.body.classList.toggle('side-left', side === 'left');
+    if (surface === 'mini') refreshMiniHit();
 }
 if (shell) {
     shell.onState(state => {
@@ -82,19 +89,30 @@ if (shell) {
     document.body.style.setProperty('--gutter-x', RING_GUTTER.x + 'px');
     document.body.style.setProperty('--gutter-y', RING_GUTTER.y + 'px');
     shell.send('state');
-    shell.send('surface', surfaceRequest('compact', { gutter: true }));
 }
 
 // Per-pixel click-through: tell the shell whether the pointer is over her or over any UI.
-function reportHit(event) {
+function reportHit(x, y) {
     if (!shell) return;
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought'));
-    const overHer = stage ? stage.hit(event.clientX, event.clientY) : Boolean(target?.closest('#loading, #card'));
-    const hit = overUi || overHer;
+    const target = document.elementFromPoint(x, y);
+    let hit;
+    if (surface === 'mini') {
+        hit = Boolean(target?.closest('#miniWhale, #miniBubble'));
+    } else {
+        const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought'));
+        const overHer = stage ? stage.hit(x, y) : Boolean(target?.closest('#loading, #card'));
+        hit = overUi || overHer;
+    }
     if (hit !== lastHit) { lastHit = hit; shell.send('hit', hit); }
 }
-document.addEventListener('mousemove', reportHit, { passive: true });
+document.addEventListener('mousemove', event => {
+    lastPointer = { x: event.screenX, y: event.screenY };
+    reportHit(event.clientX, event.clientY);
+}, { passive: true });
+function refreshMiniHit() {
+    if (shell && lastPointer) requestAnimationFrame(() => reportHit(lastPointer.x - screenX, lastPointer.y - screenY));
+}
+window.addEventListener('resize', () => { if (surface === 'mini') refreshMiniHit(); });
 
 // ---------- relay requests ----------
 async function call(path, body) {
@@ -111,6 +129,7 @@ async function call(path, body) {
 function markSwitched() {
     if (switched) return;
     switched = true;
+    updateMiniOffline();
     historyRevision++;
     lifeRevision++;
     historyRecords = [];
@@ -130,17 +149,33 @@ function updateSendable() {
 
 // ---------- surfaces ----------
 function setSurface(mode, { fromShell = false, focus = true } = {}) {
-    surface = mode === 'expanded' ? 'expanded' : 'compact';
+    const wasMini = surface === 'mini';
+    surface = ['mini', 'expanded'].includes(mode) ? mode : 'compact';
+    const mini = surface === 'mini';
     const expanded = surface === 'expanded';
+    clearTimeout(clickTimer);
+    clearTimeout(collapseTimer);
+    if (wasMini && !mini) {
+        if (miniUnread) shown.set(miniUnread.id, [...miniUnread.text].length);
+        clearMiniUnread();
+    }
+    document.body.classList.toggle('mini', mini);
     document.body.classList.toggle('expanded', expanded);
+    $('mini').hidden = !mini;
+    $('radial').hidden = true;
     $('journal').classList.toggle('closed', !expanded);
     $('journal').setAttribute('aria-hidden', String(!expanded));
     if (!fromShell) shell?.send('surface', surfaceRequest(surface, { gutter: true }));
-    if (expanded) {
+    if (mini || wasMini) refreshMiniHit();
+    stage?.setVisible?.(!mini);
+    if (mini) {
+        openComposer(false);
+        updateMiniDots();
+    } else if (expanded) {
         openComposer(false);
         stage?.react('smug', 700);
         if (tab === 'life') refreshLife(); else refreshHistory({ toBottom: true });
-        if (focus) setTimeout(() => $('journalInput').focus(), 250);
+        if (focus) setTimeout(() => { if (surface === 'expanded') $('journalInput').focus(); }, 250);
     } else {
         renderBubbles();
         armCollapse();
@@ -148,7 +183,7 @@ function setSurface(mode, { fromShell = false, focus = true } = {}) {
 }
 
 function openComposer(open = true) {
-    if (surface === 'expanded' && open) return;
+    if (surface !== 'compact' && open) return;
     $('composer').classList.toggle('closed', !open);
     document.body.classList.toggle('composing', open);
     if (open) setTimeout(() => $('input').focus(), 40);
@@ -167,7 +202,7 @@ function visibleText(turn) {
 }
 
 function renderBubbles() {
-    if (surface === 'expanded') return;
+    if (surface !== 'compact') return;
     const turns = bubbleTurns(store);
     $('stack').replaceChildren(...turns.map((turn, index) => {
         const latest = index === turns.length - 1;
@@ -191,14 +226,48 @@ function renderBubbles() {
 
 function armCollapse() {
     clearTimeout(collapseTimer);
+    if (surface !== 'compact') return;
     collapseTimer = setTimeout(() => {
-        if (surface === 'expanded' || document.activeElement === $('input')) return armCollapse();
+        if (document.activeElement === $('input')) return armCollapse();
         const count = bubbleTurns(store).length;
         $('stack').hidden = true;
         $('badge').textContent = `💬 ${count} · 日记`;
         $('badge').hidden = count === 0;
     }, BUBBLE_HOLD_MS);
 }
+
+function updateMiniDots() {
+    const latest = bubbleTurns(store, 1)[0];
+    $('miniDots').hidden = !latest || !['waiting', 'thinking', 'streaming'].includes(latest.status);
+}
+
+function showMiniBubble(open) {
+    if ($('miniBubble').hidden === !open) return;
+    $('miniBubble').hidden = !open;
+    if (surface === 'mini') shell?.send('miniBubble', open);
+    refreshMiniHit();
+}
+
+function clearMiniUnread() {
+    clearTimeout(miniTimer);
+    miniUnread = null;
+    $('miniUnread').hidden = true;
+    showMiniBubble(false);
+}
+
+function updateMiniReply(type, turn) {
+    updateMiniDots();
+    if (miniUnread === turn && ['cancel', 'silent', 'error'].includes(type)) clearMiniUnread();
+    if (!['delta', 'end'].includes(type) || !turn.text.trim()) return;
+    miniUnread = turn;
+    $('miniPreview').textContent = miniPreview(turn.text);
+    $('miniBubble').classList.toggle('proactive', turn.proactive);
+    $('miniUnread').hidden = false;
+    showMiniBubble(true);
+    clearTimeout(miniTimer);
+    miniTimer = setTimeout(() => showMiniBubble(false), BUBBLE_HOLD_MS);
+}
+$('miniBubble').onclick = () => setSurface('compact');
 
 // Reveal streamed text at a readable pace; the mouth moves while characters are still coming out.
 function tickTyping() {
@@ -232,6 +301,7 @@ function onRelayEvent(event) {
     const turn = applyEvent(store, event);
     if (!turn) return;
     if (turn.replayed) { shown.set(turn.id, [...turn.text].length); return; }
+    if (surface === 'mini') updateMiniReply(event.type, turn);
     if (event.type === 'user' && turn.you) stage?.setState('thinking');
     if (event.type === 'thinking') { stage?.setState('thinking'); stage?.setEmotion('thinking'); }
     if (event.type === 'start' || event.type === 'end') {
@@ -242,7 +312,8 @@ function onRelayEvent(event) {
     if (['cancel', 'silent', 'error'].includes(event.type)) stage?.setState('idle');
     if (event.type === 'presentation' && turn.innerOS && surface === 'compact') showThought(turn.innerOS);
     if (['end', 'error', 'cancel', 'silent'].includes(event.type)) refreshHistory();
-    startTyping();
+    if (surface === 'mini') shown.set(turn.id, [...turn.text].length);
+    else startTyping();
     renderBubbles();
     updateLiveEntry();
     armCollapse();
@@ -261,6 +332,8 @@ function setMood(emotion) {
 
 function connectEvents() {
     const source = new EventSource('/events?presentation=1');
+    source.onopen = () => { eventsOnline = true; updateMiniOffline(); };
+    source.onerror = () => { eventsOnline = false; updateMiniOffline(); };
     source.onmessage = message => {
         try { onRelayEvent(JSON.parse(message.data)); } catch { /* malformed frame */ }
     };
@@ -268,6 +341,10 @@ function connectEvents() {
 }
 
 // ---------- status ----------
+function updateMiniOffline() {
+    $('miniWhale').classList.toggle('offline', switched || !statusOnline || !eventsOnline);
+}
+
 async function refreshStatus() {
     if (switched) return;
     try {
@@ -275,6 +352,7 @@ async function refreshStatus() {
         if (switched) return;
         $('offline').hidden = status.model?.mode !== 'demo';
         modelReady = status.model ? Boolean(status.model.ready) : true;
+        statusOnline = modelReady && status.cl?.connected !== false && status.model?.mode !== 'demo';
         if (DESK) {
             connected = Boolean(status.cl?.connected);
             setNamedLife(Boolean(status.cl?.namedLife));
@@ -285,9 +363,11 @@ async function refreshStatus() {
             : status.cl && !status.cl.connected ? `暂时连不上${NAME}的记忆服务，稍后再试。` : '';
         showNotice(problem);
     } catch (error) {
+        statusOnline = false;
         if (DESK) connected = false;
         if (!switched) showNotice(`暂时连不上${NAME}，稍后再试。`);
     } finally {
+        updateMiniOffline();
         updateSendable();
     }
 }
@@ -560,35 +640,48 @@ $('collapseBtn').onclick = () => setSurface('compact');
 $('openJournal').onclick = () => setSurface('expanded');
 $('badge').onclick = () => setSurface('expanded');
 
-// ---------- pointer on her: click talks, double-click opens the journal, drag moves the window ----------
+// ---------- figure gestures ----------
 const figure = CARD ? $('card') : $('stage');
-let press = null;
-let clickTimer = null;
-figure.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || (stage && !stage.hit(event.clientX, event.clientY))) return;
-    press = { x: event.screenX, y: event.screenY, moved: false };
-    figure.setPointerCapture(event.pointerId);
-    shell?.send('moveStart');
-});
-figure.addEventListener('pointermove', event => {
-    if (press && Math.hypot(event.screenX - press.x, event.screenY - press.y) > 5) press.moved = true;
-});
-figure.addEventListener('pointerup', event => {
-    if (!press) return;
-    shell?.send('pointerEnd');
-    const moved = press.moved || Math.hypot(event.screenX - press.x, event.screenY - press.y) > 5;
-    press = null;
-    if (moved) return;
-    clearTimeout(clickTimer);
-    clickTimer = setTimeout(() => {
-        if (surface === 'expanded') setSurface('compact');
-        else { stage?.react('curious', 800); openComposer($('composer').classList.contains('closed')); }
-    }, 230);
-});
-figure.addEventListener('dblclick', event => {
-    if (stage && !stage.hit(event.clientX, event.clientY)) return;
-    clearTimeout(clickTimer);
-    setSurface(surface === 'expanded' ? 'compact' : 'expanded');
+function bindFigureGestures(element, mini) {
+    let press = null;
+    const onFigure = event => mini || !stage || stage.hit(event.clientX, event.clientY);
+    const moved = event => Math.hypot(event.screenX - press.x, event.screenY - press.y) > 5;
+    element.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary || !onFigure(event)) return;
+        clearTimeout(clickTimer);
+        press = { x: event.screenX, y: event.screenY, moved: false };
+        element.setPointerCapture(event.pointerId);
+        shell?.send('moveStart');
+    });
+    element.addEventListener('pointermove', event => {
+        if (press && event.isPrimary && moved(event)) press.moved = true;
+    });
+    element.addEventListener('lostpointercapture', () => {
+        if (press) { press = null; shell?.send('pointerEnd'); }
+    });
+    element.addEventListener('pointerup', event => {
+        if (!press || !event.isPrimary) return;
+        shell?.send('pointerEnd');
+        const dragged = press.moved || moved(event);
+        press = null;
+        if (dragged) return;
+        clickTimer = setTimeout(() => {
+            if (mini || surface === 'expanded') setSurface('compact');
+            else { stage?.react('curious', 800); openComposer($('composer').classList.contains('closed')); }
+        }, mini ? 500 : 230);
+    });
+    element.addEventListener('dblclick', event => {
+        if (!onFigure(event)) return;
+        clearTimeout(clickTimer);
+        setSurface(surface === 'expanded' ? 'compact' : 'expanded');
+    });
+}
+bindFigureGestures(figure, false);
+bindFigureGestures($('miniWhale'), true);
+$('miniWhale').addEventListener('click', event => { if (event.detail === 0) setSurface('compact'); });
+$('mini').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    shell?.send('menu');
 });
 // Where the ring may be drawn: the window, clipped to the visible screen when running in the shell, so it only
 // shifts away from the cursor at a real screen edge.
@@ -607,6 +700,7 @@ figure.addEventListener('contextmenu', event => {
     const items = [
         ['说话', () => { setSurface('compact'); openComposer(true); }],
         [surface === 'expanded' ? '合上日记' : '摊开日记', () => setSurface(surface === 'expanded' ? 'compact' : 'expanded')],
+        ['变成小鱼', () => setSurface('mini')],
         ...(shell ? [['更多…', () => shell.send('menu')], ['藏起来', () => shell.send('hide')]] : []),
     ];
     const radial = $('radial');
@@ -690,6 +784,7 @@ else {
     try {
         const { createStage } = await import('./stage.mjs');
         stage = await createStage($('stage'));
+        stage.setVisible(surface !== 'mini');
         $('loading').hidden = true;
         stage.setEmotion('neutral');
     } catch {

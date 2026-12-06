@@ -54,3 +54,50 @@ test('gutter: anchor names her corner, window grows outward and may hang off scr
     assert.equal(flipped.side, 'left');
     assert.equal(geometry.characterStrip(flipped.bounds, 'left', 270, gutter).x, 100);
 });
+
+test('mini and compact share the portrait corner on either side of a secondary display', () => {
+    const secondary = { x: -1600, y: -200, width: 1600, height: 900 };
+    const gutter = { x: 152, y: 80 };
+    const compactSize = { width: 792, height: 640 };
+    for (const [side, anchorX] of [['left', -1596], ['right', -4]]) {
+        const saved = { side, anchorX, anchorY: 696 };
+        const compact = geometry.fromAnchor(saved, compactSize, secondary, gutter);
+        const mini = geometry.layout(compact, side, 270, geometry.MINI_SIZE, secondary, gutter, { x: 0, y: 0 });
+        assert.deepEqual(mini, { side, bounds: { x: side === 'right' ? -76 : -1596, y: 624, width: 72, height: 72 } });
+        assert.deepEqual(geometry.anchor(mini.bounds, side), saved);
+        assert.deepEqual(geometry.layout(mini.bounds, side, 72, compactSize, secondary, undefined, gutter), { side, bounds: compact });
+    }
+});
+
+test('mini previews expand inward without moving the whale, even when the work area limits their width', () => {
+    for (const areaWidth of [1800, 450, 70]) {
+        const workArea = { ...area, x: -areaWidth, width: areaWidth };
+        for (const side of ['left', 'right']) {
+            const offset = Math.floor(areaWidth / 3);
+            const corner = { side, anchorX: side === 'right' ? -offset : -areaWidth + offset, anchorY: 600 };
+            const mini = geometry.fromAnchor(corner, geometry.MINI_SIZE, workArea);
+            const preview = geometry.fromAnchor(geometry.anchor(mini, side), geometry.MINI_BUBBLE_SIZE, workArea);
+            assert.equal(preview.width, Math.min(352, areaWidth < 72 ? areaWidth : areaWidth - offset));
+            assert.deepEqual(geometry.characterStrip(preview, side, 72), mini);
+            assert.deepEqual(geometry.fromAnchor(geometry.anchor(preview, side), geometry.MINI_SIZE, workArea), mini);
+        }
+    }
+});
+
+test('mini drag snaps within 24 pixels at every edge using the whale and leaves a four pixel gap', () => {
+    const workArea = { x: -1000, y: -600, width: 1000, height: 600 };
+    for (const [side, x, y, expectedX, expectedY] of [
+        ['left', -976, -576, -996, -596],
+        ['right', -96, -96, -76, -76],
+        ['left', -975, -575, -975, -575],
+        ['right', -97, -97, -97, -97],
+    ]) {
+        for (const size of [geometry.MINI_SIZE, geometry.MINI_BUBBLE_SIZE]) {
+            const before = geometry.fromAnchor({ side, anchorX: x + (side === 'right' ? 72 : 0), anchorY: y + 72 }, size, workArea);
+            const snapped = geometry.snapMini(before, side, workArea);
+            assert.deepEqual(geometry.characterStrip(snapped, side, 72), { x: expectedX, y: expectedY, width: 72, height: 72 });
+        }
+    }
+    const tiny = { ...workArea, width: 60, height: 60 };
+    assert.deepEqual(geometry.snapMini(tiny, 'right', tiny), tiny);
+});

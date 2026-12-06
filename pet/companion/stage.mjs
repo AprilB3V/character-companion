@@ -15,6 +15,7 @@ export async function createStage(canvas, { assetBase = '/assets/jingjing', ambi
     let talkingUntil = 0;
     let reactUntil = 0;
     let restingEmotion = 'neutral';
+    let frameId = null;
 
     function layout() {
         const rect = canvas.getBoundingClientRect();
@@ -35,15 +36,20 @@ export async function createStage(canvas, { assetBase = '/assets/jingjing', ambi
         view.indicator = view.state === 'listening' || view.state === 'thinking';
         view.time = time;
         painter.paint(view);
-        requestAnimationFrame(frame);
+        frameId = requestAnimationFrame(frame);
     }
 
     layout();
     new ResizeObserver(layout).observe(canvas);
     await painter.loadAssets();
-    requestAnimationFrame(frame);
+    frameId = requestAnimationFrame(frame);
 
     return {
+        // A resident mini whale has no visible portrait to paint.
+        setVisible(visible) {
+            if (visible && frameId === null) frameId = requestAnimationFrame(frame);
+            if (!visible) { cancelAnimationFrame(frameId); frameId = null; }
+        },
         setState(state) { if (!(state === 'idle' && performance.now() < talkingUntil)) view.state = state; },
         setEmotion(emotion) { restingEmotion = emotion || 'neutral'; if (!reactUntil) view.emotion = restingEmotion; },
         // Keep the mouth moving while text is still arriving or being typed out.
