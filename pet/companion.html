@@ -64,6 +64,8 @@
         .bubble.old { opacity:.55; transform:scale(.92); font-size:13px; }
         .bubble.old .echo, .bubble.old .more { display:none; }
         .bubble.proactive { border-color:var(--action); }
+        .feedback { display:flex; align-items:center; gap:7px; margin-top:7px; font:12px var(--hand); color:var(--ink-soft); }
+        .feedback button { font:inherit; }
         .bubble.error { border-style:dashed; color:var(--danger); }
         .echo { display:block; margin:-2px 0 3px; font-size:12px; color:var(--ink-soft); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .echo::before { content:"↩ 你："; }
@@ -147,8 +149,35 @@
 
         /* ---- book-edge tabs and the named-life drawer ---- */
         .tabs { position:absolute; top:-29px; right:30px; display:flex; gap:4px; }
+        #journal:has(.tabs:not([hidden])) { max-height:calc(100% - 42px); }
         .tabs button { padding:2px 12px 7px; font-size:12px; font-weight:700; border:2.5px solid var(--ink); border-bottom:0; border-radius:8px 8px 0 0; background:var(--paper); }
         .tabs button[aria-selected="true"] { background:var(--tape); }
+        .observe-eye { position:absolute; display:grid; place-items:center; pointer-events:none; width:23px; height:20px;
+            font:15px/1 "Segoe UI Emoji",sans-serif; background:var(--card); border:1.5px solid var(--ink); border-radius:50%; }
+        #buddyEye { right:24%; bottom:36px; }
+        #miniEye { right:3px; bottom:1px; }
+        .observe-eye.paused { color:transparent; }
+        .observe-eye.paused::after { content:""; position:absolute; width:11px; height:5px; border-bottom:2px solid var(--ink-soft); border-radius:50%; }
+        .observe-eye.looking { background:var(--tape); animation:look .7s ease-in-out 2; }
+        @keyframes look { 50% { transform:scale(1.15); box-shadow:0 0 0 3px var(--sky); } }
+        .observe-dialog { max-width:min(350px, calc(100% - 20px)); padding:18px; color:var(--ink); background:var(--paper);
+            border:2.5px solid var(--ink); border-radius:14px; box-shadow:4px 4px 0 var(--ink); }
+        .observe-dialog::backdrop { background:transparent; }
+        .observe-dialog h2 { width:fit-content; margin:0 0 12px; padding:1px 8px; font:700 17px var(--hand); background:var(--tape); transform:rotate(-1deg); }
+        .observe-dialog p { margin:8px 0; font-size:13px; }
+        .observe-dialog .actions { display:flex; justify-content:flex-end; gap:10px; margin-top:14px; }
+        .observe-dialog .accept { background:var(--orange); }
+        .observe-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0; font-size:12px; }
+        .observe-tools input { font:12px var(--mono); color:var(--ink); border:1px solid var(--rule); border-radius:4px; background:var(--card); }
+        .observe-list { padding:0; list-style:none; }
+        .observe-list li { margin:6px 0; padding:6px 9px; border-left:2px solid var(--rule); background:var(--card); font:15px/1.55 var(--hand); overflow-wrap:anywhere; }
+        .observe-list .stamp { display:block; color:var(--ink-soft); font:11px/1.7 var(--font); }
+        .observe-list .remark { display:block; color:var(--thought); }
+        .observe-remove { padding:1px 5px; border:0; background:none; color:var(--ink-soft); font-size:12px; text-decoration:underline; }
+        .observe-list .observe-remove { float:right; }
+        #observeTags { display:flex; flex-wrap:wrap; gap:4px; }
+        #observeTags .chip { background:var(--glass); }
+        #observePage .empty { margin:8px 0; text-align:left; }
         .life-note { margin:12px 0 6px; font:13px/1.6 var(--hand); color:var(--ink-soft); }
         .game { display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin:8px 0; padding:8px 10px; font-size:13px; background:var(--card); border:2px dashed var(--ink); border-radius:8px; }
         .game select { max-width:100%; font:inherit; }
@@ -175,6 +204,7 @@
     <div id="mini" hidden>
         <button type="button" id="miniWhale" aria-label="小鲸：单击回到伙伴，双击摊开日记，右键更多">
             <span id="miniEmoji" aria-hidden="true">🐳</span><span id="miniUnread" aria-label="有未读消息" hidden></span>
+            <span id="miniEye" class="observe-eye" role="img" hidden>👁</span>
             <span id="miniDots" class="dots" role="status" aria-label="正在回复" hidden><span>·</span><span>·</span><span>·</span></span>
         </button>
         <button type="button" class="bubble" id="miniBubble" hidden><span id="miniPreview" aria-live="polite"></span></button>
@@ -184,6 +214,7 @@
         <nav class="tabs" id="tabs" role="tablist" aria-label="日记分册" hidden>
             <button type="button" role="tab" id="tabDiary" aria-selected="true">日记</button>
             <button type="button" role="tab" id="tabLife" aria-selected="false">回忆</button>
+            <button type="button" role="tab" id="tabObserve" aria-selected="false" aria-controls="observePage">她看到的</button>
         </nav>
         <header class="jhead">
             <h1><span id="journalTitle">交换日记</span><small id="journalSub"></small></h1>
@@ -202,6 +233,21 @@
             </div>
             <ul id="lifeItems" aria-label="本入口可见的记录"></ul>
         </div>
+        <section class="pages" id="observePage" role="tabpanel" aria-labelledby="tabObserve" hidden>
+            <div class="observe-tools">
+                <label>观察日期 <input type="date" id="observeDay"></label>
+                <button class="ink-btn" type="button" id="clearObserveDay">清空当天</button>
+                <button class="ink-btn" type="button" id="clearObserveAll">清空全部</button>
+            </div>
+            <p id="observeNotice" class="life-note" role="status" hidden></p>
+            <ol id="observeLog" class="observe-list" aria-label="当天的观察"></ol>
+            <h2 class="day">梦里留下的</h2>
+            <ul id="observeDream" class="observe-list" aria-label="梦境记录"></ul>
+            <h2 class="day">兴趣标签</h2>
+            <div id="observeTags"></div>
+            <p class="life-note" id="observeCounts" hidden></p>
+            <button class="ink-btn" type="button" id="observeOpen" hidden>打开观察设置</button>
+        </section>
         <p class="notice" id="jnotice" role="alert" hidden></p>
         <label class="share" id="shareOption" hidden><input id="shareNext" type="checkbox"> <span id="shareLabel"></span></label>
         <form class="jfoot" id="journalForm" autocomplete="off">
@@ -227,9 +273,23 @@
         <canvas id="stage" aria-label="角色立绘：单击说话，双击摊开日记，右键更多"></canvas>
         <figure id="card" hidden aria-label="角色卡：单击说话，双击摊开日记，右键更多"><div class="frame"><img id="cardImg" alt="" hidden><span id="cardInitial" hidden></span><span class="card-dots" aria-hidden="true">···</span></div><figcaption><b id="cardName"></b></figcaption></figure>
         <span class="name-tag"><b id="name"></b><em id="mood"></em><span class="offline" id="offline" hidden>离线演示</span></span>
+        <span id="buddyEye" class="observe-eye" role="img" hidden>👁</span>
     </div>
     </div>
     <div id="radial" hidden></div>
+    <dialog class="observe-dialog" id="observeConsent" aria-labelledby="consentTitle">
+        <h2 id="consentTitle">可以看看你的屏幕吗？</h2>
+        <p>我会看前台应用和窗口标题，在本机识别画面文字。偶尔想和你说话时，会把脱敏后的文字发给模型。</p>
+        <p>密码、支付、无痕窗口和聊天内容都会跳过。我不会读剪贴板、按键或浏览历史。</p>
+        <p>截图不会保存，默认也不会发送。单独开启看图后，模型才可能收到一张截图。</p>
+        <p><b>Ctrl+Alt+O</b> 随时暂停或恢复。在日记的「她看到的」里可以查看和删除记录。</p>
+        <div class="actions"><button class="ink-btn" type="button" id="consentNo" autofocus>算了</button><button class="ink-btn accept" type="button" id="consentYes">同意</button></div>
+    </dialog>
+    <dialog class="observe-dialog" id="observeDelete" aria-labelledby="deleteQuestion">
+        <h2 id="deleteQuestion">删除这条记录？</h2>
+        <p id="deleteDetail"></p>
+        <div class="actions"><button class="ink-btn" type="button" id="deleteCancel" autofocus>取消</button><button class="ink-btn accept" type="button" id="deleteConfirm">确认删除</button></div>
+    </dialog>
     <script type="module" src="/companion/app.mjs"></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,14 +10,147 @@ import { chromium } from 'playwright-core';
 import { companionPage } from '../desktop-relay.mjs';
 import { createTestCleanup } from './support/cleanup.mjs';
 import { startService } from './support/services.mjs';
-import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
-import { loadCharacterCore } from '../launcher/character-core.mjs';
+import { closeHttpServer, listenSafe, listenSafeEndpoint } from './support/listen-safe.mjs';
+import { jingjingPackDirectory, loadCharacterCore } from '../launcher/character-core.mjs';
+import { createSave } from '../launcher/instance-saves.mjs';
+import { createNamedLifeHost } from '../named-life-host.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { findBrowser } from '../render-overlay.mjs';
 
 const DESKTOP_KERNEL_READY = /Desktop character \S+ ready at http:\/\/127\.0\.0\.1:(\d+)\.$/;
 const PET = fileURLToPath(new URL('..', import.meta.url));
 const MESSAGE = '我们说好周三一起浇花。';
 const LEGACY = '鲸鲸的旧前端记录';
+
+for (const decision of ['silent', 'reply']) {
+    test('screen observation reaches the named thinker and bound journal: ' + decision, { timeout: 40000 }, async t => {
+        const defer = createTestCleanup(t);
+        const home = await mkdtemp(join(tmpdir(), 'observe-relay-test-'));
+        defer(() => rm(home, { recursive: true, force: true }));
+        const core = await loadCharacterCore();
+        const pack = core.loadCharacterPack(jingjingPackDirectory());
+        const save = await createSave(home, 'jingjing', '观察日记');
+        const key = ['jingjing', pack.template.id, pack.template.version, pack.template.contentHash, save.id, 'desktop'].join('/');
+        const token = randomUUID();
+        const observeToken = randomUUID();
+        const replies = [];
+        const thoughts = [];
+        const caption = '正在给画布上的橙猫上色。';
+        const utterance = '橙猫的耳朵也染上晚霞了。';
+        const provider = {
+            name: 'test', model: 'vision', acceptsImageInput: true,
+            async complete(input) {
+                const vision = Boolean(input.messages[0].imageDataUrls);
+                replies.push(vision ? 'image' : 'reply');
+                return { text: vision ? caption : JSON.stringify({ reply: utterance, proposals: [], memoryWrites: [] }), usage: null, latencyMs: 1 };
+            },
+        };
+        const thinkProvider = { name: 'test', model: 'think', async complete(input) {
+            thoughts.push(input);
+            return { text: JSON.stringify({ decision, turn: 'done', heard: '画画', meant: '在画猫', meantConf: 0.95, matchedInterest: '绘画' }), usage: null, latencyMs: 1 };
+        } };
+        const runtime = core.assembleRuntime({ dbPath: ':memory:', template: pack.template, worldId: 'desktop', provider,
+            modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
+        defer(() => runtime.close());
+        let host;
+        const { url } = await listenSafeEndpoint({
+            listen() {
+                host = createNamedLifeHost({ core, runtime, pack, port: 0,
+                    binding: { entry: 'desktop', saveId: save.id, characterId: 'jingjing' },
+                    relayToken: createHmac('sha256', token).update('desktop-relay/' + key).digest('hex') });
+                return host.listen();
+            },
+            close: () => host.close(),
+        });
+        defer(() => host.close());
+        const env = {
+            Path: process.env.Path ?? process.env.PATH, SystemRoot: process.env.SystemRoot ?? '',
+            HOME: home, USERPROFILE: home, LOCALAPPDATA: home, CHARACTER_COMPANION_HOME: home,
+            CHARACTERLIFE_API_TOKEN: token, CL_COMPANION_PACK: pack.dir, CL_COMPANION_CHARACTER_ID: 'jingjing',
+            CL_COMPANION_TEMPLATE_ID: pack.template.id, CL_COMPANION_SAVE_ID: save.id, CL_COMPANION_ENTRY: 'desktop',
+            CL_URL: url, PORT: '0',
+        };
+        if (decision === 'silent') {
+            const disabled = await startService('relay.mjs', { env });
+            try {
+                for (const path of ['/api/observe', '/api/observe/frame', '/api/observe/log']) {
+                    assert.equal((await fetch(disabled.origin + path)).status, 404);
+                }
+            } finally { await disabled.stop(); }
+        }
+        const relay = await startService('relay.mjs', { env: { ...env, JINGJING_OBSERVE_TOKEN: observeToken } });
+        defer(relay.stop);
+        const bound = { 'X-Companion-Binding': key, 'Content-Type': 'application/json' };
+        const auth = { Authorization: 'Bearer ' + observeToken, 'Content-Type': 'application/json' };
+        const post = (path, body, headers = auth) => fetch(relay.origin + '/api/observe' + path, {
+            method: 'POST', headers, body: JSON.stringify(body),
+        });
+        const get = async (path, headers = bound) => (await fetch(relay.origin + path, { headers })).json();
+        const observation = { v: 1, id: randomUUID(), at: new Date().toISOString(), app: 'Paint.exe', title: '绘画·画布',
+            tier: 'ocr', ocr: '画布', category: 'other', change: 0.67, dwellSec: 24, visionAllowed: true,
+            quiet: { fullscreen: false, meeting: false, game: false } };
+        assert.equal((await post('', observation, { ...auth, Authorization: 'Bearer wrong' })).status, 401);
+        assert.equal((await post('', observation, { ...auth, Origin: relay.origin })).status, 403);
+        assert.equal((await post('/frame', { id: observation.id })).status, 409);
+        assert.equal((await post('/frame', { image: 'x'.repeat(1024 * 1024) })).status, 413);
+        assert.equal((await post('', { ...observation, title: 'x'.repeat(16 * 1024) })).status, 413);
+        assert.equal((await fetch(relay.origin + '/api/observe/log')).status, 409);
+        assert.equal((await fetch(relay.origin + '/events?binding=wrong')).status, 409);
+        const abort = new AbortController();
+        const events = await fetch(relay.origin + '/events?binding=' + encodeURIComponent(key), { signal: abort.signal });
+        assert.equal(events.headers.get('content-type'), 'text/event-stream');
+        const reader = events.body.getReader();
+        let stream = '';
+        const consume = (async () => {
+            const decode = new TextDecoder();
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    stream += decode.decode(value, { stream: true });
+                }
+            } catch (error) { if (!abort.signal.aborted) throw error; }
+        })();
+        defer(async () => { abort.abort(); await consume; });
+        assert.deepEqual(await (await post('', observation)).json(), { ok: true, wantImage: true });
+        const image = 'data:image/jpeg;base64,' + Buffer.from([
+            255, 216, 255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0,
+            255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 63, 255, 217,
+        ]).toString('base64');
+        assert.deepEqual(await (await post('/frame', { v: 1, id: observation.id, image })).json(), { ok: true });
+        let row;
+        for (let attempt = 0; attempt < 120; attempt++) {
+            [row] = (await get('/api/observe/log')).entries;
+            if (row.summary === caption && (decision === 'silent' || stream.includes('"type":"end"'))) break;
+            await delay(40);
+        }
+        assert.equal(row.summary, caption);
+        assert.equal(row.sentToModel, true);
+        assert.equal(row.tier, 'vision');
+        assert.equal(thoughts.length, 1);
+        assert.ok(!JSON.stringify(thoughts[0]).includes(image));
+        const { conversations } = await get('/history');
+        if (decision === 'silent') {
+            assert.deepEqual(replies, ['image']);
+            assert.equal(row.decision, 'silent');
+            assert.deepEqual(conversations, []);
+            assert.doesNotMatch(stream, /data:/);
+        } else {
+            assert.deepEqual(replies, ['image', 'reply']);
+            assert.equal(row.decision, 'spoke');
+            assert.equal(row.utterance, utterance);
+            assert.equal(conversations[0].source, 'proactive');
+            assert.equal(conversations[0].assistantText, utterance);
+            const packets = stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+            assert.deepEqual(packets.map(item => [item.type, item.proactive, item.turn]), [['start', true, row.id], ['end', true, row.id]]);
+            assert.equal((await post('/feedback', { turn: row.id, value: 'hush' }, bound)).status, 200);
+            assert.equal((await get('/api/observe/log')).entries[0].feedback, 'hush');
+        }
+        assert.deepEqual((await get('/api/observe/interests')).counts, { images: 1, thinks: 1 });
+        assert.equal((await fetch(relay.origin + '/api/observe/log?id=' + row.id, { method: 'DELETE', headers: bound })).status, 200);
+        assert.deepEqual((await get('/api/observe/log')).entries, []);
+    });
+}
 
 test('companion title and body data-name preserve literal dollar signs', () => {
     const html = companionPage('<title>桌面伙伴</title><body></body>', {
