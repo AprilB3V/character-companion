@@ -229,12 +229,29 @@ test('mini whale shows live previews, preserves unread and handles clicks, drag 
     assert.equal((await lastCommand('surface'))[1].mode, 'compact');
     assert.ok((await page.locator('#stack .latest').textContent()).includes(full));
     assert.equal(await unread.isHidden(), true);
+    // The × folds the bubble stack into the badge at once, and a later delta of the same turn keeps it folded.
+    await page.setViewportSize({ width: 792, height: 640 });
+    await page.locator('#stack .latest .bubble-close').click();
+    assert.equal(await page.locator('#stack').isHidden(), true);
+    assert.equal(await page.locator('#badge').textContent(), '💬 1 · 日记');
+    await emit({ type: 'end', turn: 1, text: full + '再见。' });
+    assert.equal(await page.locator('#stack').isHidden(), true);
+    await page.setViewportSize({ width: 352, height: 72 });
 
     await enterMini('left');
     await emit({ type: 'end', turn: 2, text: '在这里。' });
     await preview.waitFor();
     assert.ok((await preview.boundingBox()).x > (await whale.boundingBox()).width, 'preview faces the interior on the left side');
     assert.equal(await preview.evaluate(node => node.classList.contains('proactive')), false);
+    // The × hides the preview but keeps the unread dot.
+    const previewClose = page.locator('#miniBubbleClose');
+    await previewClose.hover();
+    assert.deepEqual(await lastCommand('hit'), ['hit', true]);
+    await previewClose.click();
+    assert.equal(await preview.isHidden(), true);
+    assert.equal(await previewClose.isHidden(), true);
+    assert.deepEqual(await lastCommand('miniBubble'), ['miniBubble', false]);
+    assert.equal(await unread.isVisible(), true);
     relay.state.connected = false;
     await page.clock.fastForward(BUBBLE_HOLD_MS + 1);
     assert.equal(await preview.isHidden(), true);

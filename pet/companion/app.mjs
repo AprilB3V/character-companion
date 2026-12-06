@@ -34,6 +34,7 @@ let surface = 'compact';
 let side = params.get('side') === 'left' ? 'left' : 'right';
 let stage = null;
 let collapseTimer = null;
+let dismissedTurn = null; // latest turn id when the user closed the bubble stack
 let typingTimer = null;
 let thoughtTimer = null;
 let historyRecords = [];
@@ -139,7 +140,7 @@ function reportHit(x, y) {
     const target = document.elementFromPoint(x, y);
     let hit;
     if (surface === 'mini') {
-        hit = Boolean(target?.closest('#miniWhale, #miniBubble'));
+        hit = Boolean(target?.closest('#miniWhale, #miniBubble, #miniBubbleClose:not([hidden])'));
     } else {
         const overUi = Boolean(target?.closest('.bubble, #badge, #composer:not(.closed), #journal:not(.closed), #radial:not([hidden]) button, #thought, .observe-dialog[open]'));
         const overHer = stage ? stage.hit(x, y) : Boolean(target?.closest('#loading, #card'));
@@ -317,6 +318,7 @@ function bubbleNode(turn, latest) {
         turn.proactive,
         feedback ? [turn.feedback, turn.feedbackError, switched] : null,
         more,
+        latest,
     ]);
     if (key !== entry.key) {
         entry.key = key;
@@ -337,6 +339,14 @@ function bubbleNode(turn, latest) {
             };
             parts.push(button);
         }
+        if (latest) {
+            const close = el('button', 'bubble-close', '×');
+            close.type = 'button';
+            close.title = '收起（Esc）';
+            close.setAttribute('aria-label', '收起对话框');
+            close.onclick = event => { event.stopPropagation(); collapseStack(true); };
+            parts.push(close);
+        }
         entry.node.replaceChildren(...parts);
     }
     const bodyClass = view.pending ? 'dots' : view.typing ? 'typing' : '';
@@ -352,8 +362,21 @@ function renderBubbles() {
     const ids = new Set(turns.map(turn => turn.id));
     for (const id of bubbleNodes.keys()) if (!ids.has(id)) bubbleNodes.delete(id);
     syncChildren($('stack'), turns.map((turn, index) => bubbleNode(turn, index === turns.length - 1)));
+    // Stay collapsed after a manual close until a new turn arrives.
+    if (dismissedTurn !== null && turns.at(-1)?.id === dismissedTurn) return collapseStack();
+    dismissedTurn = null;
     $('stack').hidden = false;
     $('badge').hidden = true;
+}
+
+// Fold the bubble stack into the badge; `manual` keeps it folded while the current reply streams.
+function collapseStack(manual = false) {
+    clearTimeout(collapseTimer);
+    const turns = bubbleTurns(store);
+    if (manual) dismissedTurn = turns.at(-1)?.id ?? null;
+    $('stack').hidden = true;
+    $('badge').textContent = `💬 ${turns.length} · 日记`;
+    $('badge').hidden = turns.length === 0;
 }
 
 function armCollapse() {
@@ -361,10 +384,7 @@ function armCollapse() {
     if (surface !== 'compact') return;
     collapseTimer = setTimeout(() => {
         if (document.activeElement === $('input')) return armCollapse();
-        const count = bubbleTurns(store).length;
-        $('stack').hidden = true;
-        $('badge').textContent = `💬 ${count} · 日记`;
-        $('badge').hidden = count === 0;
+        collapseStack();
     }, BUBBLE_HOLD_MS);
 }
 
@@ -399,6 +419,10 @@ function updateMiniReply(type, turn) {
     clearTimeout(miniTimer);
     miniTimer = setTimeout(() => showMiniBubble(false), BUBBLE_HOLD_MS);
 }
+$('miniBubbleClose').onclick = () => {
+    clearTimeout(miniTimer);
+    showMiniBubble(false);
+};
 $('miniBubble').onclick = () => {
     if (DESK && miniUnread?.proactive) giveFeedback(miniUnread, 'ok');
     setSurface('compact');
@@ -889,7 +913,8 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
         if (!$('radial').hidden) $('radial').hidden = true;
         else if (surface === 'expanded') setSurface('compact');
-        else openComposer(false);
+        else if (!$('composer').classList.contains('closed')) openComposer(false);
+        else if (surface === 'compact' && !$('stack').hidden) collapseStack(true);
     }
     if (event.key === '/' && !(surface === 'expanded' && tab === 'observe') && !event.target.closest('input, textarea')) {
         event.preventDefault();
