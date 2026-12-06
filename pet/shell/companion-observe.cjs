@@ -8,7 +8,7 @@ function observationPolicy(settings) {
     return Object.fromEntries(POLICY_FIELDS.map(key => [key, settings[key]]));
 }
 
-function createObserveControls({ file, available, onChange, requestConsent, openPath }) {
+function createObserveControls({ file, available, onChange, requestConsent, openPath, lookNow }) {
     let settings = defaultSettings();
     let pending = false;
     let looking = false;
@@ -20,7 +20,7 @@ function createObserveControls({ file, available, onChange, requestConsent, open
         const paused = enabled && isPaused(settings.pausedUntil);
         return {
             enabled, consented: settings.consented, paused, pausedUntil: paused ? settings.pausedUntil : null,
-            vision: settings.vision, looking: looking && enabled && !paused && settings.vision,
+            vision: settings.vision, looking: looking && enabled && !paused,
         };
     }
 
@@ -99,6 +99,7 @@ function createObserveControls({ file, available, onChange, requestConsent, open
         const active = current.enabled && current.consented;
         return { label: '屏幕观察', submenu: [
             { label: '开启屏幕观察', type: 'checkbox', checked: current.enabled, enabled: available, click: item => enable(item.checked) },
+            { label: '让她看一眼', enabled: active && !current.paused, click: lookNow },
             { label: '允许她看截图（发给模型）', type: 'checkbox', checked: current.vision, enabled: active,
                 click: item => { if (state().enabled && settings.consented && typeof item.checked === 'boolean') update({ vision: item.checked }); } },
             { type: 'separator' },

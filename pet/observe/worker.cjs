@@ -64,10 +64,23 @@ function createObserveWorker({ platform = process.platform, spawnProcess = spawn
         return ready;
     }
 
+    function waitForStartup(started, signal) {
+        if (!signal) return started;
+        // A cold worker may still be loading its Windows types when the look expires.
+        return new Promise(resolve => {
+            const abort = () => resolve(false);
+            signal.addEventListener('abort', abort, { once: true });
+            started.then(ready => {
+                signal.removeEventListener('abort', abort);
+                resolve(ready);
+            });
+        });
+    }
+
     async function request(op, data, { signal, timeoutMs = 8000 } = {}) {
         if (signal?.aborted) return null;
         const started = start();
-        if (!started || !await started || !child || signal?.aborted) return null;
+        if (!started || !await waitForStartup(started, signal) || !child || signal?.aborted) return null;
         const id = String(++nextId);
         return new Promise(resolve => {
             const finish = value => {

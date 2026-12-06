@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
+import { readNativeReply } from '../native-stream.mjs';
 import { companionPage } from '../desktop-relay.mjs';
 import { createTestCleanup } from './support/cleanup.mjs';
 import { startService } from './support/services.mjs';
@@ -22,17 +23,65 @@ const PET = fileURLToPath(new URL('..', import.meta.url));
 const MESSAGE = '我们说好周三一起浇花。';
 const LEGACY = '鲸鲸的旧前端记录';
 
+const TEST_FRAME = 'data:image/jpeg;base64,' + Buffer.from([
+    255, 216, 255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0,
+    255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 63, 255, 217,
+]).toString('base64');
+
+function windowObservation() {
+    return { v: 1, id: randomUUID(), at: new Date().toISOString(), app: 'Paint.exe', title: '绘画·画布',
+        tier: 'ocr', ocr: '画布', category: 'other', change: 0.67, dwellSec: 24, visionAllowed: true,
+        quiet: { fullscreen: false, meeting: false, game: false } };
+}
+
+async function observationHost(t, provider, thinkProvider) {
+    const defer = createTestCleanup(t);
+    const home = await mkdtemp(join(tmpdir(), 'observe-relay-test-'));
+    defer(() => rm(home, { recursive: true, force: true }));
+    const core = await loadCharacterCore();
+    const pack = core.loadCharacterPack(jingjingPackDirectory());
+    const save = await createSave(home, 'jingjing', '观察日记');
+    const key = ['jingjing', pack.template.id, pack.template.version, pack.template.contentHash, save.id, 'desktop'].join('/');
+    const token = randomUUID();
+    const observeToken = randomUUID();
+    const runtime = core.assembleRuntime({ dbPath: ':memory:', template: pack.template, worldId: 'desktop', provider,
+        modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
+    defer(() => runtime.close());
+    let host;
+    const { url } = await listenSafeEndpoint({
+        listen() {
+            host = createNamedLifeHost({ core, runtime, pack, port: 0,
+                binding: { entry: 'desktop', saveId: save.id, characterId: 'jingjing' },
+                relayToken: createHmac('sha256', token).update('desktop-relay/' + key).digest('hex') });
+            return host.listen();
+        },
+        close: () => host.close(),
+    });
+    defer(() => host.close());
+    const env = {
+        Path: process.env.Path ?? process.env.PATH, SystemRoot: process.env.SystemRoot ?? '',
+        HOME: home, USERPROFILE: home, LOCALAPPDATA: home, CHARACTER_COMPANION_HOME: home,
+        CHARACTERLIFE_API_TOKEN: token, CL_COMPANION_PACK: pack.dir, CL_COMPANION_CHARACTER_ID: 'jingjing',
+        CL_COMPANION_TEMPLATE_ID: pack.template.id, CL_COMPANION_SAVE_ID: save.id, CL_COMPANION_ENTRY: 'desktop',
+        CL_URL: url, PORT: '0', JINGJING_ELECTRON_DATA: home,
+    };
+    return { defer, env, key, observeToken };
+}
+
+async function connectObservationRelay({ defer, env, key, observeToken }) {
+    const relay = await startService('relay.mjs', { env: { ...env, JINGJING_OBSERVE_TOKEN: observeToken } });
+    defer(relay.stop);
+    const bound = { 'X-Companion-Binding': key, 'Content-Type': 'application/json' };
+    const auth = { Authorization: 'Bearer ' + observeToken, 'Content-Type': 'application/json' };
+    const post = (path, body, headers = auth) => fetch(relay.origin + '/api/observe' + path, {
+        method: 'POST', headers, body: JSON.stringify(body),
+    });
+    const get = async (path, headers = bound) => (await fetch(relay.origin + path, { headers })).json();
+    return { relay, bound, auth, post, get };
+}
+
 for (const decision of ['silent', 'reply']) {
     test('screen observation reaches the named thinker and bound journal: ' + decision, { timeout: 40000 }, async t => {
-        const defer = createTestCleanup(t);
-        const home = await mkdtemp(join(tmpdir(), 'observe-relay-test-'));
-        defer(() => rm(home, { recursive: true, force: true }));
-        const core = await loadCharacterCore();
-        const pack = core.loadCharacterPack(jingjingPackDirectory());
-        const save = await createSave(home, 'jingjing', '观察日记');
-        const key = ['jingjing', pack.template.id, pack.template.version, pack.template.contentHash, save.id, 'desktop'].join('/');
-        const token = randomUUID();
-        const observeToken = randomUUID();
         const replies = [];
         const thoughts = [];
         const caption = '正在给画布上的橙猫上色。';
@@ -49,48 +98,24 @@ for (const decision of ['silent', 'reply']) {
             thoughts.push(input);
             return { text: JSON.stringify({ decision, turn: 'done', heard: '画画', meant: '在画猫', meantConf: 0.95, matchedInterest: '绘画' }), usage: null, latencyMs: 1 };
         } };
-        const runtime = core.assembleRuntime({ dbPath: ':memory:', template: pack.template, worldId: 'desktop', provider,
-            modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
-        defer(() => runtime.close());
-        let host;
-        const { url } = await listenSafeEndpoint({
-            listen() {
-                host = createNamedLifeHost({ core, runtime, pack, port: 0,
-                    binding: { entry: 'desktop', saveId: save.id, characterId: 'jingjing' },
-                    relayToken: createHmac('sha256', token).update('desktop-relay/' + key).digest('hex') });
-                return host.listen();
-            },
-            close: () => host.close(),
-        });
-        defer(() => host.close());
-        const env = {
-            Path: process.env.Path ?? process.env.PATH, SystemRoot: process.env.SystemRoot ?? '',
-            HOME: home, USERPROFILE: home, LOCALAPPDATA: home, CHARACTER_COMPANION_HOME: home,
-            CHARACTERLIFE_API_TOKEN: token, CL_COMPANION_PACK: pack.dir, CL_COMPANION_CHARACTER_ID: 'jingjing',
-            CL_COMPANION_TEMPLATE_ID: pack.template.id, CL_COMPANION_SAVE_ID: save.id, CL_COMPANION_ENTRY: 'desktop',
-            CL_URL: url, PORT: '0',
-        };
+        const fixture = await observationHost(t, provider, thinkProvider);
+        const { env, key, defer } = fixture;
         if (decision === 'silent') {
             const disabled = await startService('relay.mjs', { env });
             try {
-                for (const path of ['/api/observe', '/api/observe/frame', '/api/observe/log']) {
+                for (const path of ['/api/observe', '/api/observe/frame', '/api/observe/log', '/api/observe/requests']) {
                     assert.equal((await fetch(disabled.origin + path)).status, 404);
                 }
             } finally { await disabled.stop(); }
         }
-        const relay = await startService('relay.mjs', { env: { ...env, JINGJING_OBSERVE_TOKEN: observeToken } });
-        defer(relay.stop);
-        const bound = { 'X-Companion-Binding': key, 'Content-Type': 'application/json' };
-        const auth = { Authorization: 'Bearer ' + observeToken, 'Content-Type': 'application/json' };
-        const post = (path, body, headers = auth) => fetch(relay.origin + '/api/observe' + path, {
-            method: 'POST', headers, body: JSON.stringify(body),
-        });
-        const get = async (path, headers = bound) => (await fetch(relay.origin + path, { headers })).json();
-        const observation = { v: 1, id: randomUUID(), at: new Date().toISOString(), app: 'Paint.exe', title: '绘画·画布',
-            tier: 'ocr', ocr: '画布', category: 'other', change: 0.67, dwellSec: 24, visionAllowed: true,
-            quiet: { fullscreen: false, meeting: false, game: false } };
+        const { relay, post, get, bound, auth } = await connectObservationRelay(fixture);
+        const observation = windowObservation();
         assert.equal((await post('', observation, { ...auth, Authorization: 'Bearer wrong' })).status, 401);
         assert.equal((await post('', observation, { ...auth, Origin: relay.origin })).status, 403);
+        const requests = relay.origin + '/api/observe/requests';
+        assert.equal((await fetch(requests, { headers: bound })).status, 401);
+        assert.equal((await fetch(requests, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+        assert.equal((await fetch(requests, { headers: { ...auth, Origin: relay.origin } })).status, 403);
         assert.equal((await post('/frame', { id: observation.id })).status, 409);
         assert.equal((await post('/frame', { image: 'x'.repeat(1024 * 1024) })).status, 413);
         assert.equal((await post('', { ...observation, title: 'x'.repeat(16 * 1024) })).status, 413);
@@ -113,11 +138,7 @@ for (const decision of ['silent', 'reply']) {
         })();
         defer(async () => { abort.abort(); await consume; });
         assert.deepEqual(await (await post('', observation)).json(), { ok: true, wantImage: true });
-        const image = 'data:image/jpeg;base64,' + Buffer.from([
-            255, 216, 255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0,
-            255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 63, 255, 217,
-        ]).toString('base64');
-        assert.deepEqual(await (await post('/frame', { v: 1, id: observation.id, image })).json(), { ok: true });
+        assert.deepEqual(await (await post('/frame', { v: 1, id: observation.id, image: TEST_FRAME })).json(), { ok: true });
         let row;
         for (let attempt = 0; attempt < 120; attempt++) {
             [row] = (await get('/api/observe/log')).entries;
@@ -128,7 +149,7 @@ for (const decision of ['silent', 'reply']) {
         assert.equal(row.sentToModel, true);
         assert.equal(row.tier, 'vision');
         assert.equal(thoughts.length, 1);
-        assert.ok(!JSON.stringify(thoughts[0]).includes(image));
+        assert.ok(!JSON.stringify(thoughts[0]).includes(TEST_FRAME));
         const { conversations } = await get('/history');
         // The first look of a relay session always gets one line, even when the thinker chose silence.
         // Later silent looks are covered by the host test.
@@ -148,6 +169,94 @@ for (const decision of ['silent', 'reply']) {
         assert.deepEqual((await get('/api/observe/log')).entries, []);
     });
 }
+
+for (const stream of [false, true]) {
+    test('desktop chat looks once and answers with the fresh frame (' + (stream ? 'SSE' : 'JSON') + ')', { timeout: 30000 }, async t => {
+        const caption = '画布中央有只橙猫在撑绿伞';
+        const answer = '看见了，橙猫撑着绿伞。';
+        const calls = [];
+        const provider = { name: 'test', model: 'vision', acceptsImageInput: true, async complete(input) {
+            if (input.messages[0].imageDataUrls) {
+                calls.push('vision');
+                assert.equal(input.messages[0].imageDataUrls.length, 1);
+                return { text: caption };
+            }
+            calls.push('reply');
+            const seesCaption = JSON.stringify(input.messages).includes(caption) || input.system?.includes(caption);
+            return { text: JSON.stringify({ reply: seesCaption ? answer : '没有看到。', proposals: [], memoryWrites: [] }) };
+        } };
+        const thinkProvider = { name: 'test', model: 'think', async complete() {
+            calls.push('think');
+            return { text: JSON.stringify({ decision: 'reply', tool: 'look-screen', heard: '画布', meant: '想看画布上的东西', meantConf: 0.95, turn: 'done' }) };
+        } };
+        const fixture = await observationHost(t, provider, thinkProvider);
+        await writeFile(join(fixture.env.JINGJING_ELECTRON_DATA, 'observe-settings.json'),
+            JSON.stringify({ enabled: true, consented: true, vision: true }));
+        const { relay, post, get, auth, bound } = await connectObservationRelay(fixture);
+        const controller = new AbortController();
+        fixture.defer(() => controller.abort());
+        const requests = await fetch(relay.origin + '/api/observe/requests', {
+            headers: auth, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        });
+        assert.equal(requests.headers.get('content-type'), 'text/event-stream');
+        const chat = fetch(relay.origin + '/api/chat', {
+            method: 'POST', headers: { ...bound, Accept: stream ? 'text/event-stream' : 'application/json' },
+            body: JSON.stringify({ text: '画布上有什么？', observing: true, stream }),
+        });
+        const reader = requests.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!buffer.match(/^data: .*\n/m)) {
+            const { done, value } = await reader.read();
+            assert.equal(done, false);
+            buffer += decoder.decode(value, { stream: true });
+        }
+        const { ticket } = JSON.parse(buffer.match(/^data: (.*)\n/m)[1]);
+        assert.ok(ticket && ticket.length <= 64);
+        const observed = { ...windowObservation(), requested: ticket };
+        assert.deepEqual(await (await post('', observed)).json(), { ok: true, wantImage: true });
+        assert.deepEqual(await (await post('/frame', { v: 1, id: observed.id, image: TEST_FRAME })).json(), { ok: true });
+        const response = await chat;
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get('content-type'), stream ? /event-stream/ : /application\/json/);
+        const result = await readNativeReply(response, () => {});
+        assert.equal(result.reply, answer);
+        assert.deepEqual(calls, ['think', 'vision', 'reply']);
+        const { conversations } = await get('/history');
+        assert.equal(conversations.length, 1);
+        assert.equal(conversations[0].assistantText, answer);
+        const { entries } = await get('/api/observe/log');
+        assert.equal(entries.length, 1);
+        assert.equal(entries[0].requested, ticket);
+        assert.ok(!JSON.stringify([entries, conversations, result]).includes(TEST_FRAME));
+        assert.deepEqual((await get('/api/observe/interests')).counts, { images: 0, thinks: 0 });
+    });
+}
+
+test('desktop chat keeps its single JSON response when the tool is unavailable', async t => {
+    const thinks = [];
+    const thinkProvider = { name: 'test', model: 'think', async complete(input) {
+        thinks.push(JSON.stringify(input));
+        return { text: JSON.stringify({ decision: 'reply', tool: 'look-screen', turn: 'done', heard: '画布', meant: '聊天', meantConf: 0.95 }) };
+    } };
+    const provider = { name: 'test', model: 'vision', acceptsImageInput: true, async complete() {
+        return { text: JSON.stringify({ reply: '我在呢。', proposals: [], memoryWrites: [] }) };
+    } };
+    const fixture = await observationHost(t, provider, thinkProvider);
+    const { relay, bound } = await connectObservationRelay(fixture);
+    for (const [observing, vision] of [[false, true], [true, false]]) {
+        await writeFile(join(fixture.env.JINGJING_ELECTRON_DATA, 'observe-settings.json'),
+            JSON.stringify({ enabled: true, consented: true, vision }));
+        const response = await fetch(relay.origin + '/api/chat', {
+            method: 'POST', headers: { ...bound, Accept: 'text/event-stream' },
+            body: JSON.stringify({ text: '聊聊画布好吗？', observing, stream: true }),
+        });
+        assert.match(response.headers.get('content-type'), /application\/json/);
+        assert.equal((await response.json()).reply, '我在呢。');
+    }
+    assert.equal(thinks.length, 2);
+    assert.ok(thinks.every(prompt => !prompt.includes('look-screen')));
+});
 
 test('companion title and body data-name preserve literal dollar signs', () => {
     const html = companionPage('<title>桌面伙伴</title><body></body>', {

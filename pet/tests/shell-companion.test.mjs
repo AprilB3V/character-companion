@@ -23,7 +23,7 @@ async function shell(env = {}, saved = legacyState) {
     const app = new EventEmitter();
     const ipcMain = new EventEmitter();
     const area = { x: 0, y: 0, width: 1800, height: 1000 };
-    const result = { mouse: [], cursor: { x: 0, y: 0 }, shortcuts: new Map(), data: env.JINGJING_ELECTRON_DATA, resets: 0 };
+    const result = { looks: [], mouse: [], cursor: { x: 0, y: 0 }, shortcuts: new Map(), data: env.JINGJING_ELECTRON_DATA, resets: 0 };
     const displayAt = x => ({ workArea: x < 0 ? { ...area, x: -area.width } : area });
     class BrowserWindow extends EventEmitter {
         constructor(options) {
@@ -70,9 +70,14 @@ async function shell(env = {}, saved = legacyState) {
     } };
     const pipeline = { ...localRequire('../observe/pipeline.cjs'), createObservePipeline: options => {
         result.pipeline = options;
-        return { sample: async sample => { result.lastSample = sample; }, reset: () => { result.resets++; } };
+        return { sample: async sample => { result.lastSample = sample; }, lookNow: async ticket => { result.looks.push(ticket); },
+            reset: () => { result.resets++; } };
     } };
-    const mocks = { electron, 'node:fs': files, './companion-fullscreen.cjs': fullscreen, '../observe/pipeline.cjs': pipeline };
+    const requests = { watchLookRequests: options => {
+        result.subscription = options;
+        return () => { result.subscription = undefined; };
+    } };
+    const mocks = { '../observe/requests.cjs': requests, electron, 'node:fs': files, './companion-fullscreen.cjs': fullscreen, '../observe/pipeline.cjs': pipeline };
     const requireMock = name => mocks[name] ?? localRequire(name);
     const run = new Function('require', 'process', '__dirname', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'fetch', source);
     run(requireMock, { env }, import.meta.dirname, callback => { result.tick = callback; }, () => {}, () => {}, () => {}, async () => ({ ok: false }));
@@ -266,6 +271,37 @@ test('restarting during fullscreen remembers an automatic mini and restores its 
 });
 
 const observeEnv = { JINGJING_OBSERVE_TOKEN: 'fixture', CL_COMPANION_SAVE_ID: 'fixture-life', CL_COMPANION_ENTRY: 'desktop' };
+
+test('the hotkey and tray share the consent gate and the ticket channel follows observation', async () => {
+    const runtime = await shell(observeEnv);
+    const hotkey = runtime.shortcuts.get('Control+Alt+L');
+    const item = () => runtime.observeItem('让她看一眼');
+    assert.equal(item().enabled, false);
+    hotkey();
+    runtime.observeItem('开启屏幕观察').click({ checked: true });
+    hotkey();
+    assert.deepEqual(runtime.looks, []);
+    assert.equal(runtime.subscription, undefined);
+    runtime.send('observeConsent', true);
+    assert.equal(item().enabled, true);
+    assert.equal(runtime.subscription.token, 'fixture');
+    hotkey();
+    item().click();
+    runtime.subscription.lookNow('fixture-ticket');
+    assert.deepEqual(runtime.looks, ['hotkey', 'hotkey', 'fixture-ticket']);
+    runtime.pipeline.onLooking(true);
+    assert.equal(runtime['shell:state'].observe.vision, false);
+    assert.equal(runtime['shell:state'].observe.looking, true);
+    runtime.observeItem('暂停直到我恢复').click();
+    hotkey();
+    assert.equal(item().enabled, false);
+    assert.equal(runtime.subscription, undefined);
+    assert.equal(runtime.looks.length, 3);
+    runtime.observeItem('恢复观察').click();
+    assert.ok(runtime.subscription);
+    runtime.quit();
+    assert.equal(runtime.subscription, undefined);
+});
 
 test('observation consent can only answer a pending tray request from the relay main frame', async () => {
     const runtime = await shell(observeEnv);

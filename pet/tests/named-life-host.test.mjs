@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { listenSafeEndpoint } from './support/listen-safe.mjs';
 import { jingjingPackDirectory, loadCharacterCore } from '../launcher/character-core.mjs';
 import { createNamedLifeHost } from '../named-life-host.mjs';
+import { readNativeReply } from '../native-stream.mjs';
 import { desktopOwnerSubject } from '../desktop-character.mjs';
 import { inspectNamedLifeOwner } from '../named-life-owner.mjs';
 import { actionSentence, TradeJournal } from '../trade-context.mjs';
@@ -60,7 +61,7 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
                 signal,
                 headers: { Authorization: 'Bearer ' + (token ?? (reader ? 'test-reader' : 'relay-' + entry)),
                     'Content-Type': 'application/json', ...(id && { 'X-Request-ID': id }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-            return { code: response.status, data: await response.json() };
+            return { code: response.status, contentType: response.headers.get('content-type'), data: await readNativeReply(response, () => {}) };
         },
     };
 }
@@ -196,6 +197,135 @@ test('observations use scoped event-only thoughts and keep frames out of the nam
     host = null;
     for (const file of await readdir(dir, { withFileTypes: true })) {
         if (file.isFile()) assert.ok(!(await readFile(join(dir, file.name))).includes(Buffer.from(image)));
+    }
+});
+
+test('a hotkey can speak through the dialogue model alone using only the redacted observation', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'named-hotkey-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const calls = [];
+    calls.vision = true;
+    calls.reply = '画布上有一朵云。';
+    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls);
+    t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
+    const think = t.mock.method(host.runtime.runtimeManager, 'think');
+    const endpoint = '/v1/companion/observe';
+    const body = { text: '画布上有一朵云，联系地址是 test@example.org', image: 'data:image/jpeg;base64,unused' };
+    for (const flags of [{ first: true }, { requested: 'hotkey' }]) {
+        assert.deepEqual((await host.call(endpoint, { body: { ...body, ...flags } })).data, { silent: true, reason: 'no-thinker' });
+    }
+    assert.equal(calls.length, 0);
+    const result = await host.call(endpoint, { body: { ...body, requested: 'hotkey', first: true } });
+    assert.deepEqual(result.data, { silent: false, description: null, reply: calls.reply });
+    assert.equal(think.mock.callCount(), 0);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].messages.at(-1).content, /画布上有一朵云，联系地址是 〔邮箱〕/u);
+    assert.doesNotMatch(JSON.stringify(calls[0]), /imageDataUrls|data:image|test@example/u);
+});
+
+test('desktop screen tool resumes one thought, describes the frame in this reply and commits once', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'named-look-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const calls = [];
+    calls.vision = true;
+    const caption = '蓝色积木搭成一座桥。';
+    calls.respond = req => req.messages[0].imageDataUrls ? caption : '{"reply":"看清楚啦。"}';
+    const draft = { decision: 'reply', tool: 'look-screen', turn: 'done', heard: '积木', meant: '主人指的是屏幕上的积木', meantConf: 0.95 };
+    const thinker = { name: 'test', model: 'think', async complete() { return { text: JSON.stringify(draft) }; } };
+    let host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls, thinker);
+    t.after(async () => { await host?.close(); await rm(home, { recursive: true, force: true }); });
+    const { instanceId } = (await host.call('/v1/identity/me')).data;
+    const workspace = host.runtime.runtimeManager.get(instanceId).workspace;
+    const thought = t.mock.method(host.runtime.runtimeManager, 'think');
+    const body = { text: '帮我看看搭得怎么样？', screen: { on: true, recent: [] }, lookable: true };
+    const send = (id, extras = {}) => host.call('/v1/messages', { id, body: { ...body, ...extras } });
+    const first = await send('blocks');
+    assert.equal(first.code, 200);
+    const ticket = first.data.look.ticket;
+    assert.equal(typeof ticket, 'string');
+    assert.deepEqual(first.data, { look: { ticket } });
+    assert.deepEqual((await send('blocks')).data, first.data);
+    assert.equal((await send('blocks', { text: '另一句话。' })).code, 409);
+    assert.deepEqual(thought.mock.calls[0].arguments[1].policy.tools,
+        [{ id: 'look-screen', when: '主人让你看屏幕上的东西、或者不看屏幕就答不好时' }]);
+    assert.equal(thought.mock.callCount(), 1);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(workspace.extensionState('companion.named-life.v1').turns.desktop, []);
+    assert.equal(workspace.observation.latest(20).some(row => row.ref === 'chat:desktop:blocks'), false);
+
+    // A JPEG metadata segment makes this frame larger than the ordinary message limit.
+    const image = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x40, 2]),
+        Buffer.alloc(0x4000, 0x4a), Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+            0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9])]).toString('base64');
+    const follow = { look: { ticket, summary: '正在拼积木', image } };
+    const second = await send('blocks', follow);
+    assert.equal(second.code, 200);
+    assert.equal(second.data.reply, '看清楚啦。');
+    assert.equal(thought.mock.callCount(), 1);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].messages[0].imageDataUrls, [image]);
+    assert.match(calls[1].messages.at(-1).content, /你刚看了一眼主人的屏幕：正在拼积木。画面上，蓝色积木搭成一座桥。/u);
+    assert.match(calls[1].messages.at(-1).content, /主人指的是屏幕上的积木/u);
+    assert.ok(!JSON.stringify(calls[1]).includes(image));
+    assert.deepEqual((await send('blocks', follow)).data, second.data);
+    assert.equal(calls.length, 2);
+    assert.equal(workspace.extensionState('companion.named-life.v1').turns.desktop.length, 1);
+    assert.doesNotMatch(JSON.stringify(workspace.extensionState('companion.named-life.v1')), /data:image|蓝色积木|正在拼积木/);
+
+    const stream = await send('skip', { stream: true });
+    assert.match(stream.contentType, /application\/json/);
+    const skipped = await send('skip', { stream: true, look: { ticket: stream.data.look.ticket, skipped: '密码窗口' } });
+    assert.match(skipped.contentType, /text\/event-stream/);
+    assert.equal(skipped.data.reply, '看清楚啦。');
+    assert.match(calls.at(-1).messages.at(-1).content, /你想看一眼主人的屏幕，但没看成（密码窗口）/u);
+    assert.equal(thought.mock.callCount(), 2);
+    assert.equal((await send('large', { irrelevant: 'a'.repeat(17_000) })).code, 413);
+    await host.close();
+    host = null;
+    for (const file of await readdir(dir, { withFileTypes: true })) {
+        if (file.isFile()) assert.ok(!(await readFile(join(dir, file.name))).includes(Buffer.from('data:image/jpeg;base64,')));
+    }
+});
+
+test('screen tool is scoped to a lookable desktop and invalid or expired tickets fall back without it', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'named-look-scope-'));
+    const dir = join(home, A);
+    const db = join(dir, 'characterlife.db');
+    await mkdir(dir);
+    const calls = [];
+    const thinker = { name: 'test', model: 'think', async complete() {
+        return { text: '{"decision":"reply","turn":"done","tool":"look-screen"}' };
+    } };
+    let host;
+    t.after(async () => { await host?.close(); await rm(home, { recursive: true, force: true }); });
+    const body = { text: '这里有什么？', screen: { on: true, recent: [] }, lookable: true };
+    const send = (id, extras = {}) => host.call('/v1/messages', { id, body: { ...body, ...extras } });
+    host = await openHost(db, A, SHOP, calls, thinker);
+    const shopThought = t.mock.method(host.runtime.runtimeManager, 'think');
+    assert.equal((await send('shop')).data.reply, '我听到了。');
+    assert.equal(shopThought.mock.calls.at(-1).arguments[1].policy.tools, undefined);
+    await host.close();
+    host = await openHost(db, A, 'desktop', calls, thinker);
+    const thought = t.mock.method(host.runtime.runtimeManager, 'think');
+    for (const [id, extras] of [['no-lookable', { lookable: undefined }], ['off', { screen: { on: false, recent: [] } }],
+        ['no-screen', { screen: undefined }]]) {
+        assert.equal((await send(id, extras)).data.reply, '我听到了。');
+        assert.equal(thought.mock.calls.at(-1).arguments[1].policy.tools, undefined);
+    }
+    let clock = Date.now();
+    t.mock.method(Date, 'now', () => clock);
+    for (const id of ['wrong', 'expired']) {
+        const ticket = (await send(id)).data.look.ticket;
+        if (id === 'expired') clock += 60_001;
+        const count = thought.mock.callCount();
+        const response = await send(id, { look: { ticket: id === 'wrong' ? 'another-ticket' : ticket,
+            summary: '不应采用的描述', image: 'invalid-frame' } });
+        assert.equal(response.data.reply, '我听到了。');
+        assert.equal(thought.mock.callCount(), count + 1);
+        assert.equal(thought.mock.calls.at(-1).arguments[1].policy.tools, undefined);
+        assert.doesNotMatch(JSON.stringify(calls.at(-1)), /不应采用的描述|invalid-frame/);
     }
 });
 

@@ -99,7 +99,7 @@ if (shell) {
                 eye.hidden = !(enabled && consented);
                 eye.classList.toggle('paused', Boolean(paused));
                 eye.classList.toggle('looking', Boolean(looking && !paused));
-                eye.title = paused ? '观察已暂停' : looking ? '正在发送截图' : '正在观察屏幕';
+                eye.title = paused ? '观察已暂停' : looking ? '正在看一眼屏幕' : '正在观察屏幕';
                 eye.setAttribute('aria-label', eye.title);
             }
             if (consented && $('observeConsent').open) $('observeConsent').close();

@@ -8,11 +8,14 @@ import { getModelStatus } from './model-status.mjs';
 import { servePresentation } from './presentation-http.mjs';
 import { createTradeRuntime, receiptAction, tradeGrant, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs';
 import { createObserver } from './observe-relay/service.mjs';
+import { readNativeReply } from './native-stream.mjs';
 import { observeError } from './observe-relay/input.mjs';
 
 const COMPANION_MODULES = new Set(['/companion/app.mjs', '/companion/model.mjs', '/companion/stage.mjs', '/companion/observation-journal.mjs']);
 const OBSERVE_PATH = '/api/observe';
 const FRAME_PATH = OBSERVE_PATH + '/frame';
+const REQUESTS_PATH = OBSERVE_PATH + '/requests';
+const SHELL_OBSERVE_PATHS = new Set([OBSERVE_PATH, FRAME_PATH, REQUESTS_PATH]);
 const SPRITE_MODULES = new Set(['/presentation-painter.mjs', '/presentation-model.mjs', '/presentation-contract.mjs']);
 const attribute = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -127,7 +130,7 @@ export async function startDesktopRelay() {
             baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com' },
     });
 
-    async function request(path, body, requestId, token = relayToken, signal) {
+    async function request(path, body, requestId, token = relayToken, signal, onDelta = () => {}) {
         const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
         if (requestId) headers['X-Request-ID'] = requestId;
         const timeout = AbortSignal.timeout(['/v1/messages', '/v1/companion/observe'].includes(path) ? 150000 : 5000);
@@ -137,6 +140,7 @@ export async function startDesktopRelay() {
             signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!response.ok) throw Object.assign(new Error(`CL HTTP ${response.status}`), { status: response.status });
+        if (path === '/v1/messages') return readNativeReply(response, onDelta);
         return await response.json();
     }
 
@@ -152,6 +156,7 @@ export async function startDesktopRelay() {
     const credential = observeToken && digest('Bearer ' + observeToken);
     const observer = binding.entry ? createObserver({
         dataDir, character: pack.manifest, conversations: store, publish,
+        settingsFile: join(process.env.JINGJING_ELECTRON_DATA || join(import.meta.dirname, 'electron-data'), 'observe-settings.json'),
         async capabilities() {
             const identity = await request('/v1/identity/me').catch(() => null);
             if (!identity) return { think: false, vision: false };
@@ -163,9 +168,18 @@ export async function startDesktopRelay() {
 
     async function observeRoute(url, req, res) {
         const path = url.pathname;
-        if (path === OBSERVE_PATH || path === FRAME_PATH) {
+        if (SHELL_OBSERVE_PATHS.has(path)) {
             if (req.headers.origin !== undefined) throw observeError(403, '此接口只接受外壳请求。');
             if (!timingSafeEqual(credential, digest(req.headers.authorization ?? ''))) throw observeError(401, '观察凭据无效。');
+        }
+        if (req.method === 'GET' && path === REQUESTS_PATH) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+            res.write('retry: 2000\n\n');
+            const unsubscribe = observer.subscribeRequests(event => {
+                if (!res.write('data: ' + JSON.stringify(event) + '\n\n')) res.destroy();
+            });
+            res.once('close', unsubscribe);
+            return;
         }
         if (req.method === 'POST' && [OBSERVE_PATH, FRAME_PATH, OBSERVE_PATH + '/feedback'].includes(path)) {
             if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw observeError(415, '需要 JSON 消息。');
@@ -223,6 +237,10 @@ export async function startDesktopRelay() {
         const id = randomUUID();
         const record = { id, userText: text, assistantText: '', status: 'pending', createdAt: Date.now(), source: 'relay' };
         store.save(record);
+        function writeEvent(event) {
+            if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+            res.write('data: ' + JSON.stringify(event) + '\n\n');
+        }
         observer?.chatStarted();
         try {
             if (game) {
@@ -233,14 +251,41 @@ export async function startDesktopRelay() {
                 await request('/v1/companion/scene', projection, undefined, readerToken);
             }
             const screen = observer && await observer.screenContext(body.observing === true).catch(() => null);
-            const result = await request('/v1/messages', { text, ...(shareAs && { shareAs }), ...(screen && { screen }) }, id);
+            const lookable = credential && binding.entry === 'desktop' && screen?.on && await observer.canLook().catch(() => false);
+            const message = { text, ...(shareAs && { shareAs }), ...(screen && { screen }),
+                ...(lookable && { lookable: true }), ...(lookable && body.stream === true && { stream: true }) };
+            const stream = lookable && body.stream === true && req.headers.accept?.includes('text/event-stream');
+            const onDelta = stream ? text => writeEvent({ type: 'delta', text }) : undefined;
+            const controller = lookable ? new AbortController() : null;
+            if (controller) {
+                if (res.destroyed) controller.abort();
+                else res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+            }
+            let result = await request('/v1/messages', message, id, relayToken, controller?.signal, onDelta);
+            if (lookable && typeof result.look?.ticket === 'string') {
+                const { ticket } = result.look;
+                const observed = await observer.requestLook(controller.signal);
+                controller.signal.throwIfAborted();
+                result = await request('/v1/messages', { ...message, look: { ticket, ...observed } }, id, relayToken, controller.signal, onDelta);
+            }
             if (typeof result.reply !== 'string' || !result.reply.trim()) throw new Error('Missing reply.');
             store.save({ ...record, assistantText: result.reply, status: 'complete' });
-            return send(res, 200, { reply: result.reply, state: result.state, replySource: result.replySource,
-                ...(binding.entry && { sources: result.sources, sharedItem: result.sharedItem }) });
+            const reply = { reply: result.reply, state: result.state, replySource: result.replySource,
+                ...(binding.entry && { sources: result.sources, sharedItem: result.sharedItem }) };
+            if (stream) {
+                writeEvent({ type: 'end', ...reply });
+                return res.end();
+            }
+            return send(res, 200, reply);
         } catch {
             store.save({ ...record, status: 'error' });
-            return send(res, 502, { error: '这条消息没有收到回复。请检查模型连接后重试。' });
+            if (res.destroyed) return;
+            const error = '这条消息没有收到回复。请检查模型连接后重试。';
+            if (res.headersSent) {
+                writeEvent({ type: 'error', text: error });
+                return res.end();
+            }
+            return send(res, 502, { error });
         } finally {
             observer?.chatFinished();
         }
@@ -274,7 +319,7 @@ export async function startDesktopRelay() {
         const bound = supplied === bindingKey;
         const lifeRoute = url.pathname === '/api/life' || url.pathname.startsWith('/api/life/');
         const needsBinding = url.pathname === '/history' || url.pathname === '/api/chat' || lifeRoute
-            || (observationRoute && ![OBSERVE_PATH, FRAME_PATH].includes(url.pathname));
+            || (observationRoute && !SHELL_OBSERVE_PATHS.has(url.pathname));
         if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' });
         try {
             if (observationRoute) return await observeRoute(url, req, res);

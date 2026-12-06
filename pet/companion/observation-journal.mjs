@@ -62,6 +62,7 @@ export function createObservationJournal({ call, isActive, shell }) {
             const name = dreaming ? '这条梦境' : '这条观察';
             row.append(removeButton(item.id, name));
             const details = [stamp, CATEGORIES[item.category]];
+            if (item.requested) details.push('主动看');
             if (!item.skipped) {
                 details.push(item.app);
                 if (typeof item.sentToModel === 'boolean') details.push(item.sentToModel ? '已发给模型' : '仅在本机');

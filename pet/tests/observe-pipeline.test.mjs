@@ -6,11 +6,13 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import captureTools from '../observe/capture.cjs';
 import pipeline from '../observe/pipeline.cjs';
+import requestsTools from '../observe/requests.cjs';
 import settingsTools from '../observe/settings.cjs';
 import workerTools from '../observe/worker.cjs';
 
 const { createCapture, difference, grayscale, encodeJpeg } = captureTools;
 const { createObservePipeline } = pipeline;
+const { watchLookRequests } = requestsTools;
 const { createObserveWorker } = workerTools;
 const monitor = { left: -1920, top: 0, right: 0, bottom: 1080 };
 
@@ -124,6 +126,19 @@ test('the observe worker starts once, matches replies by id, and survives timeou
     worker.stop();
     assert.equal(worker.running, false);
     assert.equal(await createObserveWorker({ platform: 'linux', spawnProcess: assert.fail }).request('ocr', {}), null);
+});
+
+test('cancelling a look releases its capture while the worker is still starting', async t => {
+    const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), kill() { this.emit('close'); },
+    });
+    const worker = createObserveWorker({ platform: 'win32', spawnProcess: () => child });
+    t.after(worker.stop);
+    const controller = new AbortController();
+    const capture = worker.request('capture', {}, { signal: controller.signal });
+    controller.abort();
+    assert.equal(await capture, null);
+    assert.equal(child.stdin.readableLength, 0);
 });
 
 test('requires consent, a token and a loopback relay before capturing or reporting', async () => {
@@ -397,4 +412,214 @@ test('a password field found by the worker becomes a category-only skip and back
     assert.deepEqual(Object.keys(h.requests[0].body).sort(), ['app', 'at', 'category', 'id', 'skipped', 'v']);
     for (let at = 14_000; at < 30_000; at += 2000) await h.tick(at);
     assert.equal(captures, 1);
+});
+
+test('requested looks bypass dwell and rate limits and send the same OCR-checked frame', async t => {
+    const h = harness();
+    t.after(h.observe.reset);
+    await h.tick(0);
+    for (const [index, requested] of ['ticket-one', 'hotkey'].entries()) {
+        const task = h.observe.lookNow(requested);
+        await flush();
+        await h.tick((index + 1) * 2000);
+        await task;
+    }
+    assert.deepEqual(h.captures, ['large', 'large']);
+    assert.deepEqual(h.requests.map(it => it.url.split('/').at(-1)), ['observe', 'frame', 'observe', 'frame']);
+    assert.deepEqual(h.requests.filter(it => it.body.requested).map(it => it.body.requested), ['ticket-one', 'hotkey']);
+    for (const index of [0, 2]) {
+        const { body } = h.requests[index];
+        assert.ok(body.dwellSec < 10);
+        assert.equal(body.ocr, 'Notes from [邮箱]');
+        assert.equal(body.id, h.requests[index + 1].body.id);
+        assert.equal(h.requests[index + 1].body.image, 'data:image/jpeg;base64,' + Buffer.alloc(12, 12).toString('base64'));
+    }
+    assert.equal(h.looking.filter(Boolean).length, 2);
+});
+
+test('hotkeys and tickets share twenty actual captures per rolling hour across resets', async t => {
+    let attempts = 0;
+    const h = harness({ capture: async () => ++attempts === 1 ? null : fakeImage() });
+    t.after(h.observe.reset);
+    await h.tick(0);
+    await h.observe.lookNow('failed-capture');
+    assert.equal(h.requests.at(-1).body.skipped, '未能截取前台画面');
+    const pending = Array.from({ length: 20 }, (_, index) => h.observe.lookNow(index % 2 ? 'hotkey' : 'look-' + index));
+    await h.observe.lookNow('over-limit');
+    assert.equal(h.requests.at(-1).body.skipped, '本小时主动看已达上限');
+    assert.equal(attempts, 21);
+    await flush();
+    await h.tick(2000);
+    await Promise.all(pending);
+    assert.equal(h.requests.filter(row => row.body.ocr).length, 20);
+
+    h.observe.reset();
+    await h.tick(3_599_999, { processName: 'notepad.exe' });
+    await h.observe.lookNow('hotkey');
+    assert.equal(h.requests.at(-1).body.skipped, '本小时主动看已达上限');
+    assert.equal(attempts, 21);
+    await h.tick(3_600_000);
+    const next = h.observe.lookNow('next-hour');
+    await flush();
+    await h.tick(3_600_100);
+    await next;
+    assert.equal(attempts, 22);
+    assert.ok(h.requests.find(row => row.body.requested === 'next-hour')?.body.ocr);
+});
+
+test('a ticket delivered during pause receives a reason without reading the screen', async () => {
+    const h = harness();
+    await h.tick(0);
+    h.state.settings.pausedUntil = 'forever';
+    await h.observe.lookNow('before-pause');
+    assert.deepEqual(h.captures, []);
+    assert.deepEqual(h.looking, []);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.requested, 'before-pause');
+    assert.equal(h.requests[0].body.skipped, '观察已暂停或关闭');
+});
+
+test('requested privacy skips identify their ticket immediately without titles, OCR, or frames', async t => {
+    for (const [patch, reason] of [
+        [{ processId: process.pid }, '伙伴或主人后台'], [{ processName: 'Discord.exe' }, '在聊天'],
+        [{ title: 'InPrivate' }, '无痕浏览'], [{ isPassword: true }, '密码输入框'],
+        [{ fullscreen: true }, '全屏、会议或游戏中'], [{ processName: 'Zoom.exe' }, '全屏、会议或游戏中'],
+        [{ processName: 'game.exe', parentNames: ['Steam.exe'], fullscreen: true }, '全屏、会议或游戏中'],
+    ]) {
+        const h = harness();
+        t.after(h.observe.reset);
+        await h.tick(0);
+        await h.tick(100, patch);
+        await h.observe.lookNow('ticket-private');
+        const row = h.requests.at(-1).body;
+        assert.equal(row.requested, 'ticket-private');
+        assert.equal(row.skipped, reason);
+        assert.deepEqual(Object.keys(row).sort(), ['app', 'at', 'category', 'id', 'requested', 'skipped', 'v']);
+        assert.deepEqual(h.captures, []);
+        assert.deepEqual(h.looking, [true]);
+    }
+});
+
+test('a hotkey still sends redacted OCR and blinks with image sharing off', async t => {
+    const h = harness();
+    h.state.settings.vision = false;
+    t.after(h.observe.reset);
+    await h.tick(0);
+    const task = h.observe.lookNow('hotkey');
+    await flush();
+    await h.tick(2000);
+    await task;
+    assert.deepEqual(h.looking, [true]);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.visionAllowed, false);
+    assert.equal(h.requests[0].body.ocr, 'Notes from [邮箱]');
+    h.state.settings.pausedUntil = 'forever';
+    await h.observe.lookNow('hotkey');
+    assert.equal(h.requests.length, 1);
+});
+
+test('an unknown password-focus check rejects a requested capture before decoding, OCR, or upload', async t => {
+    const worker = { request: async (op, data) => {
+        assert.equal(op, 'capture');
+        assert.ok(data.foreground?.titleHash);
+        return { reason: 'focus-unknown' };
+    } };
+    const h = harness({
+        capture: createCapture({ worker, nativeImage: { createFromBuffer: assert.fail } }),
+        recognize: assert.fail,
+    });
+    t.after(h.observe.reset);
+    await h.tick(0);
+    await h.observe.lookNow('unknown-focus');
+    assert.equal(h.requests.length, 1);
+    const { body } = h.requests[0];
+    assert.equal(body.requested, 'unknown-focus');
+    assert.equal(body.category, 'private');
+    assert.equal(body.skipped, '无法确认焦点是否在密码输入框');
+    assert.deepEqual(Object.keys(body).sort(), ['app', 'at', 'category', 'id', 'requested', 'skipped', 'v']);
+});
+
+test('a requested capture failure and a foreground change release the ticket with a skip', async t => {
+    const blocked = harness({ capture: async () => null });
+    const changed = harness();
+    t.after(blocked.observe.reset);
+    t.after(changed.observe.reset);
+    await blocked.tick(0);
+    await blocked.observe.lookNow('missing');
+    assert.equal(blocked.requests.at(-1).body.skipped, '未能截取前台画面');
+    await changed.tick(0);
+    const task = changed.observe.lookNow('changed');
+    await flush();
+    await changed.tick(2000, { processId: process.pid });
+    await task;
+    assert.deepEqual(changed.requests.map(it => [it.body.requested, it.body.skipped]), [['changed', '前台或观察设置已变化']]);
+});
+
+test('a requested frame revoked at acknowledgement reports a skip for the same observation', async t => {
+    const rows = [];
+    const h = harness({ fetchImpl: async (url, init) => {
+        assert.ok(url.endsWith('/api/observe'));
+        rows.push(JSON.parse(init.body));
+        h.state.settings.vision = false;
+        return { ok: true, json: async () => ({ ok: true, wantImage: true }) };
+    } });
+    t.after(h.observe.reset);
+    await h.tick(0);
+    const task = h.observe.lookNow('revoked');
+    await flush();
+    await h.tick(2000);
+    await task;
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].id, rows[1].id);
+    assert.equal(rows[1].requested, 'revoked');
+    assert.equal(rows[1].skipped, '前台或观察设置已变化');
+    assert.deepEqual(Object.keys(rows[1]).sort(), ['app', 'at', 'category', 'id', 'requested', 'skipped', 'v']);
+});
+
+test('sensitive OCR from a requested look cannot be promoted to an image by the relay', async t => {
+    const h = harness({ recognize: async () => '余额' });
+    t.after(h.observe.reset);
+    await h.tick(0);
+    const task = h.observe.lookNow('sensitive');
+    await flush();
+    await h.tick(2000);
+    await task;
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].body.visionAllowed, false);
+});
+
+test('the authenticated SSE subscriber handles split events, reconnects, and stops on abort', { timeout: 4000 }, async t => {
+    const attempts = [];
+    const tickets = [];
+    const encoder = new TextEncoder();
+    const received = Promise.withResolvers();
+    const stop = watchLookRequests({
+        origin: 'http://127.0.0.1:1', token: 'fixture', reconnectMs: 1,
+        fetchImpl: async (url, options) => {
+            attempts.push({ url, options });
+            const stream = new ReadableStream({
+                start(controller) {
+                    controller.enqueue(encoder.encode(': ping\r\n\r\ndata: {"ti'));
+                    controller.enqueue(encoder.encode('cket":"look-' + attempts.length + '"}\r\n\r\n'));
+                    if (attempts.length === 1) controller.close();
+                    else options.signal.addEventListener('abort', () => controller.close(), { once: true });
+                },
+            });
+            return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+        },
+        lookNow: ticket => {
+            tickets.push(ticket);
+            if (tickets.length === 2) received.resolve();
+        },
+    });
+    t.after(stop);
+    await received.promise;
+    stop();
+    assert.deepEqual(tickets, ['look-1', 'look-2']);
+    for (const { url, options } of attempts) {
+        assert.equal(url, 'http://127.0.0.1:1/api/observe/requests');
+        assert.deepEqual(options.headers, { Authorization: 'Bearer fixture', Accept: 'text/event-stream' });
+        assert.equal(options.signal.aborted, true);
+        assert.equal(options.redirect, 'error');
+    }
 });
