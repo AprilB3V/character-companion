@@ -53,10 +53,16 @@ export class PortraitPainter {
     }
 
     async loadAssets() {
-        const paths = ['body.png', ...PORTRAIT_EMOTIONS.flatMap(emotion => ['open', 'closed', 'blink'].map(frame => `${emotion}_${frame}.png`))];
+        const { assetBase } = this.config;
+        let paths = ['body.png', ...PORTRAIT_EMOTIONS.flatMap(emotion => ['open', 'closed', 'blink'].map(frame => `${emotion}_${frame}.png`))];
+        try {
+            const response = await fetch(`${assetBase}/index.json`);
+            const frames = response.ok ? await response.json() : null;
+            if (Array.isArray(frames)) paths = paths.filter(path => frames.includes(path));
+        } catch { /* Asset packs without a readable manifest are probed below. */ }
         await Promise.all(paths.map(async path => {
             const image = new Image();
-            image.src = `${this.config.assetBase}/${path}`;
+            image.src = `${assetBase}/${path}`;
             try {
                 await image.decode();
                 this.images.set(path, image);

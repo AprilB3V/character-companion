@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 import test from 'node:test';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { listenSafeEndpoint } from './support/listen-safe.mjs';
+import { startService } from './support/services.mjs';
 // The kernel copy the cohost adapter imports (vendor submodule), so both share one module instance.
 const VENDOR = '../../vendor/CharacterLife-VideoCohost/vendor/characterlife/src';
 const { assembleRuntime, createApiServer } = await import(`${VENDOR}/api/index.ts`);
@@ -45,35 +45,38 @@ class RecordingMain extends MockProvider {
     }
 }
 
-async function withStack(run) {
+async function withStack(t, run) {
+    const defer = createTestCleanup(t);
     const directory = await mkdtemp(join(tmpdir(), 'jingjing-thinking-'));
+    defer(() => rm(directory, { recursive: true, force: true }));
     const knowledge = new JingjingKnowledge(fileURLToPath(new URL('../../vendor/CharacterLife-VideoCohost/tests/season/fixtures/knowledge.md', import.meta.url)));
     const thinker = new ScriptedThinker();
     const main = new RecordingMain({ mode: 'in-character' });
     const runtime = assembleRuntime({ dbPath: ':memory:', worldId: WORLD, template: jingjingTemplate, provider: main, thinkProvider: thinker,
         world: { enabled: true, worldIds: [WORLD], acceptObservations: true, allowedVerbs: [], allowedTargets: [] },
         configureInstance: (instance, context) => new JingjingGameAdapter({ instance, ...context, knowledge }) });
+    defer(() => runtime.close());
     const api = createApiServer({ runtime, port: 0, token: TOKEN, logger: () => {}, stIdentityUserId: 'jingjing-video', world: { token: 'test-world-token-123456' } });
-    const { url } = await api.listen();
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
+    const { url } = await listenSafeEndpoint(api);
+    defer(() => api.close());
     const eventLogPath = join(directory, 'events.jsonl');
-    const relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: url, CHARACTERLIFE_API_TOKEN: TOKEN, JINGJING_WORLD_TOKEN: '',
             JINGJING_GAME_STATE_PATH: join(directory, 'missing.json'), JINGJING_EVENT_LOG: eventLogPath,
             HISTORY_DB: join(directory, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(directory, 'empty') },
-        stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let errors = '';
-    relay.stderr.on('data', data => { errors += data; });
-    await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error(errors); })]);
-    const base = `http://127.0.0.1:${port}`;
+    defer(() => service.stop());
+    const base = service.origin;
     const events = [];
+    let collecting;
     const abort = new AbortController();
+    defer(async () => {
+        abort.abort();
+        await collecting;
+    });
     const stream = await fetch(base + '/events', { signal: abort.signal });
-    const collecting = (async () => {
+    collecting = (async () => {
         let buffer = '';
         const decoder = new TextDecoder();
         try {
@@ -98,20 +101,11 @@ async function withStack(run) {
         while (Date.now() - started < timeoutMs) { if (predicate(events)) return; await sleep(50); }
         throw new Error(`Timed out. Events: ${JSON.stringify(events.map(event => event.type))}`);
     };
-    try {
-        await run({ say, waitFor, events, thinker, main, base, eventLogPath });
-    } finally {
-        abort.abort();
-        await collecting;
-        if (relay.exitCode === null) { const exited = once(relay, 'exit'); relay.kill(); await exited; }
-        await api.close();
-        runtime.close();
-        await rm(directory, { recursive: true, force: true });
-    }
+    await run({ say, waitFor, events, thinker, main, base, eventLogPath });
 }
 
-test('she can think and stay silent: no reply, a silent record, and the line joins the next spoken turn', { timeout: 30000 }, async () => {
-    await withStack(async ({ say, waitFor, events, thinker, main, base, eventLogPath }) => {
+test('she can think and stay silent: no reply, a silent record, and the line joins the next spoken turn', { timeout: 30000 }, async t => {
+    await withStack(t, async ({ say, waitFor, events, thinker, main, base, eventLogPath }) => {
         thinker.script.push({ json: { heard: '我去理货了', meant: '我去理货了', decision: 'silent' } });
         // The page reports that the speech ended 1.2 s ago, so the complete sentence flushes at once.
         await say('我去理货了。', { speechEndAt: Date.now() - 1200 });
@@ -134,8 +128,8 @@ test('she can think and stay silent: no reply, a silent record, and the line joi
     });
 });
 
-test('speech while she thinks joins the same turn and continues the thought', { timeout: 30000 }, async () => {
-    await withStack(async ({ say, waitFor, events, thinker, main }) => {
+test('speech while she thinks joins the same turn and continues the thought', { timeout: 30000 }, async t => {
+    await withStack(t, async ({ say, waitFor, events, thinker, main }) => {
         thinker.script.push({ json: { heard: '房租交了', decision: 'silent' }, delayMs: 1500 });
         thinker.script.push({ json: { heard: '还有一件事', meant: '还有一件事', turn: 'asking_me', decision: 'reply' } });
         await say('房租交了。', { speechEndAt: Date.now() - 1200 });
@@ -153,8 +147,8 @@ test('speech while she thinks joins the same turn and continues the thought', { 
     });
 });
 
-test('interrupting a reply: the new turn waits for CL to finish the old one, then goes through', { timeout: 30000 }, async () => {
-    await withStack(async ({ say, waitFor, events, thinker, main }) => {
+test('interrupting a reply: the new turn waits for CL to finish the old one, then goes through', { timeout: 30000 }, async t => {
+    await withStack(t, async ({ say, waitFor, events, thinker, main }) => {
         main.delayMs = 1500;
         thinker.script.push({ json: { heard: '鲸鲸你看呢', turn: 'asking_me', decision: 'reply' } });
         thinker.script.push({ json: { heard: '算了先不说这个', turn: 'asking_me', decision: 'reply' } });

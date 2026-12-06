@@ -5,7 +5,20 @@ import { dirname, extname, join, relative, sep, isAbsolute } from 'node:path';
 import { loadDesktopCharacter } from './desktop-character.mjs';
 import { ConversationStore } from './history-store.mjs';
 import { getModelStatus } from './model-status.mjs';
+import { servePresentation } from './presentation-http.mjs';
 import { createTradeRuntime, receiptAction, tradeGrant, tradingMode, tradeSupported, TradeJournal } from './trade-context.mjs';
+
+const COMPANION_MODULES = new Set(['/companion/app.mjs', '/companion/model.mjs', '/companion/stage.mjs']);
+const SPRITE_MODULES = new Set(['/presentation-painter.mjs', '/presentation-model.mjs', '/presentation-contract.mjs']);
+const attribute = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+// The shared /companion page learns which relay and character it serves from attributes on <body>.
+export function companionPage(html, { name, bindingKey, entry, entryName, figure, portrait }) {
+    const data = { desk: '1', binding: bindingKey, entry: entry ?? '', 'entry-name': entryName, name, figure, portrait: portrait ? '1' : '0' };
+    const attributes = Object.entries(data).map(([key, value]) => ` data-${key}="${attribute(value)}"`).join('');
+    return html.replace('<body>', () => `<body${attributes}>`)
+        .replace(/<title>[^<]*<\/title>/, () => `<title>${attribute(name)} · ${attribute(entryName)}</title>`);
+}
 
 async function packPortrait(pack) {
     if (pack.manifest.id === 'jingjing') {
@@ -65,8 +78,14 @@ export async function startDesktopRelay() {
     };
     const page = (await readFile(new URL('./desktop-overlay.html', import.meta.url), 'utf8'))
         .replace(/__(?:CHARACTER_NAME|BINDING|PORTRAIT|ENTRY|ENTRY_NAME)__/g, token => replacements[token]);
+    // Jingjing's named lives keep her layered sprites; other packs get the portrait card.
+    const sprites = pack.manifest.id === 'jingjing';
+    const companion = companionPage(await readFile(new URL('./companion.html', import.meta.url), 'utf8'), {
+        name: pack.template.profile.name, bindingKey, entry: binding.entry, entryName: replacements.__ENTRY_NAME__,
+        figure: sprites ? 'sprites' : 'card', portrait: Boolean(portrait),
+    });
     const upstream = new URL(process.env.CL_URL ?? 'http://127.0.0.1:8787');
-    const port = Number(process.env.PORT ?? 8790);
+    let port = Number(process.env.PORT ?? 8790);
     let instance = null;
     const journal = game ? new TradeJournal(join(dataDir, 'trade-actions.sqlite')) : null;
     async function tradeAccess() {
@@ -184,11 +203,17 @@ export async function startDesktopRelay() {
         const bound = supplied === bindingKey;
         const lifeRoute = url.pathname === '/api/life' || url.pathname.startsWith('/api/life/');
         const needsBinding = url.pathname === '/history' || url.pathname === '/api/chat' || lifeRoute;
-        if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { error: '当前角色已切换，请重新打开浮窗。' });
+        if (!bound && (supplied !== undefined || needsBinding)) return send(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' });
         try {
             if (lifeRoute && binding.entry && (await status(true)).namedLife) return await lifeAction(url.pathname, req, res);
             if (req.method === 'GET') {
-                if (url.pathname === '/overlay' || url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
+                if (url.pathname === '/companion' || url.pathname === '/') return send(res, 200, companion, 'text/html; charset=utf-8');
+                // Legacy panel, kept for JINGJING_LEGACY_OVERLAY=1.
+                if (url.pathname === '/overlay') return send(res, 200, page, 'text/html; charset=utf-8');
+                if (COMPANION_MODULES.has(url.pathname)) {
+                    return send(res, 200, await readFile(new URL('.' + url.pathname, import.meta.url)), 'text/javascript; charset=utf-8');
+                }
+                if (sprites && (SPRITE_MODULES.has(url.pathname) || url.pathname.startsWith('/assets/jingjing/')) && await servePresentation(req, res)) return;
                 if (url.pathname === '/portrait' && portrait) return send(res, 200, portrait.bytes, portrait.mime);
                 if (url.pathname === '/history') return send(res, 200, { conversations: store.list(url.searchParams.get('q') ?? '') });
                 if (url.pathname === '/api/status') return send(res, 200, {
@@ -205,7 +230,12 @@ export async function startDesktopRelay() {
             return send(res, 500, { error: '本地服务暂时不可用。' });
         }
     });
-    server.listen(port, '127.0.0.1', () => console.log(`Desktop overlay ready at http://127.0.0.1:${port}/overlay`));
+    server.listen(port, '127.0.0.1', () => {
+        // PORT=0 lets the OS pick a free port; the host check and trade grant use the bound one.
+        port = server.address().port;
+        process.env.PORT = String(port);
+        console.log(`Desktop companion ready at http://127.0.0.1:${port}/companion`);
+    });
     const poll = trader && setInterval(() => { void trader.poll().catch(error => console.error('Trade poll:', error.message)); }, 2000);
     poll?.unref?.();
     server.on('close', () => { clearInterval(poll); journal?.close(); store.close(); });

@@ -11,6 +11,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
+import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
 const exec = promisify(execCallback);
@@ -84,13 +85,15 @@ test('normal Windows entries preserve selected lives, native browser sessions an
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ...envelope, choices: [{ message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }));
     });
-    const modelUrl = 'http://127.0.0.1:' + await listen(model);
+    const modelUrl = 'http://127.0.0.1:' + await listenSafe(model);
+    t.after(() => closeHttpServer(model));
     await writeFile(env.CHARACTER_COMPANION_CONFIG, 'CHARACTERLIFE_API_TOKEN=menu-four-fixture\nDEEPSEEK_API_KEY=local-fixture\nDEEPSEEK_MODEL=menu-model\nDEEPSEEK_BASE_URL=' + modelUrl + '/v1\n');
     const ports = [];
     for (let i = 0; i < 3; i++) { const temp = createServer(); ports.push(await listen(temp)); await new Promise(done => temp.close(done)); }
     [env.PORT, env.CHARACTERLIFE_PORT, env.CHARACTERLIFE_CONSOLE_PORT] = ports.map(String);
     const command = (entry, args = []) => spawn('cmd.exe', ['/d', '/c', entry, ...args], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
     const browser = await chromium.launch({ executablePath: findBrowser(), headless: true });
+    t.after(() => browser.close());
     const context = await browser.newContext();
     let app, nativeProcess;
     async function menu(entry = 'CharacterCompanion.cmd', args = []) {
@@ -263,7 +266,6 @@ test('normal Windows entries preserve selected lives, native browser sessions an
             JSON.stringify({ entry: root, steps, character: char.id, a, b, fileId: original.fileId, instanceId: original.instanceId, nativeSession: prior }, null, 4));
     } finally {
         if (nativeProcess?.pid && nativeProcess.exitCode === null) await exec('taskkill', ['/pid', String(nativeProcess.pid), '/T', '/F'], { windowsHide: true }).catch(() => {});
-        try { if (app?.child.exitCode === null) { await app.api('leave', {}); await quit(); } }
-        finally { await browser.close(); model.closeAllConnections(); await new Promise(done => model.close(done)); }
+        if (app?.child.exitCode === null) { await app.api('leave', {}); await quit(); }
     }
 });

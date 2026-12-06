@@ -172,7 +172,7 @@
             <button class="action" id="historyClose" type="button">返回</button>
         </header>
         <input class="search" id="historySearch" type="search" placeholder="搜索你或鲸鲸说过的话" aria-label="搜索对话记录">
-        <div class="history-note" id="historyNote">记录保存在这台电脑上；演示消息不会保存。</div>
+        <div class="history-note" id="historyNote">对话记录保存在这台电脑上。测试按钮发出的消息不会保存。</div>
         <div class="history-list" id="historyList"></div>
     </section>
     <section class="history" id="micSettingsPanel" aria-label="收音设置" hidden>
@@ -436,7 +436,7 @@
             const searchText = historySearch.value.trim().toLocaleLowerCase();
             const records = savedConversations.filter(item => `${item.userText}\n${item.assistantText}`.toLocaleLowerCase().includes(searchText));
             historyList.replaceChildren();
-            document.getElementById('historyNote').textContent = `${records.length} 条对话 · 本机保存 · 演示消息不存入记录`;
+            document.getElementById('historyNote').textContent = `${records.length} 条对话 · 本机保存 · 测试按钮发出的消息不会保存`;
             if (!records.length) {
                 const empty = document.createElement('div');
                 empty.className = 'history-empty';

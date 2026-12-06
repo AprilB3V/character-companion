@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
+import { listenSafe } from './support/listen-safe.mjs';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 import { sendFromDshWeb, shareFromDesktop } from './fixtures/dsh-web.mjs';
 import { execFile, spawn } from 'node:child_process';
@@ -34,6 +35,8 @@ async function listen(server) {
 async function modelFixture(req, res) {
     let text = '';
     for await (const chunk of req) text += chunk;
+    // Reachability probes reach the base URL as bodiless GETs; only chat completions carry messages.
+    if (req.method !== 'POST' || !text) { res.writeHead(404); return res.end(); }
     const { messages } = JSON.parse(text);
     const context = messages.map(message => message.content).join('\n');
     MODEL_REQUESTS.push(context);
@@ -101,7 +104,7 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
     });
     let app, secondLauncher;
     try {
-        const endpoint = await listen(model);
+        const endpoint = await listenSafe(model);
         const configDir = join(home, 'config');
         await mkdir(configDir);
         const config = join(configDir, '.env.video.local');
@@ -110,7 +113,8 @@ test('two lives of one nonhuman OC keep their seed, memories and history across 
             'DEEPSEEK_BASE_URL=http://127.0.0.1:' + endpoint, 'DEEPSEEK_MODEL=desktop-fixture', '',
         ].join('\n'));
         const reservations = [createServer(), createServer()];
-        const [relayPort, clPort, consolePort] = await Promise.all([otherWindow, ...reservations].map(listen));
+        const relayPort = await listenSafe(otherWindow);
+        const [clPort, consolePort] = await Promise.all(reservations.map(listen));
         await Promise.all(reservations.map(closeServer));
         const env = { ...process.env, CHARACTER_COMPANION_HOME: home, CHARACTER_COMPANION_CONFIG: config,
             PORT: String(relayPort), CHARACTERLIFE_PORT: String(clPort), CHARACTERLIFE_CONSOLE_PORT: String(consolePort) };

@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
+import { startService } from './support/services.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Spin up a relay against a stub CL. Upstream replies are JSON; the first request can be made slow.
-async function withRelay(run, { firstReplyDelayMs = 0, replyFor = () => '好的，我记下了。' } = {}) {
+async function withRelay(t, run, { firstReplyDelayMs = 0, replyFor = () => '好的，我记下了。' } = {}) {
+    const defer = createTestCleanup(t);
     const tempDir = mkdtempSync(join(tmpdir(), 'jingjing-gate-'));
+    defer(() => rmSync(tempDir, { recursive: true, force: true }));
     const upstreamRequests = [];
     const upstreamNotices = [];
     const upstream = http.createServer(async (request, response) => {
@@ -29,30 +31,29 @@ async function withRelay(run, { firstReplyDelayMs = 0, replyFor = () => '好的�
         response.writeHead(200, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify({ reply: replyFor(message.text) }));
     });
-    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-    const reservation = http.createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
+    const upstreamPort = await listenSafe(upstream);
+    defer(() => closeHttpServer(upstream));
 
-    const relay = spawn(process.execPath, [fileURLToPath(new URL('../relay.mjs', import.meta.url))], {
-        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: String(port), CL_URL: `http://127.0.0.1:${upstream.address().port}`,
+    // The relay binds port 0 itself; its ready line reports the real port.
+    const service = await startService('relay.mjs', {
+        env: { ...process.env, JINGJING_PROACTIVE: '0', PORT: '0', CL_URL: `http://127.0.0.1:${upstreamPort}`,
             HISTORY_DB: join(tempDir, 'history.sqlite'), FRONTEND_HISTORY_DIR: join(tempDir, 'empty'),
             MIC_SETTINGS_PATH: join(tempDir, 'microphone.json'), JINGJING_WORLD_TOKEN: '',
-            CHARACTERLIFE_API_TOKEN: 'test-only-token', ASR_URL: `http://127.0.0.1:${upstream.address().port}` },
-        stdio: ['ignore', 'pipe', 'pipe'],
+            CHARACTERLIFE_API_TOKEN: 'test-only-token', ASR_URL: `http://127.0.0.1:${upstreamPort}` },
     });
-    await Promise.race([
-        once(relay.stdout, 'data'),
-        once(relay, 'exit').then(([code]) => { throw new Error(`Relay exited ${code}`); }),
-    ]);
-    const baseUrl = `http://127.0.0.1:${port}`;
+    defer(service.stop);
+    const baseUrl = service.origin;
 
     // Collect SSE events in the background.
     const events = [];
     const eventsAbort = new AbortController();
+    let collecting;
+    defer(async () => {
+        eventsAbort.abort();
+        await collecting;
+    });
     const eventResponse = await fetch(baseUrl + '/events', { signal: eventsAbort.signal });
-    const collecting = (async () => {
+    collecting = (async () => {
         let buffer = '';
         const decoder = new TextDecoder();
         try {
@@ -85,21 +86,11 @@ async function withRelay(run, { firstReplyDelayMs = 0, replyFor = () => '好的�
         throw new Error(`Timed out. Events: ${JSON.stringify(events.map(event => event.type))}`);
     };
 
-    try {
-        await run({ say, waitFor, events, upstreamRequests, upstreamNotices, baseUrl });
-    } finally {
-        eventsAbort.abort();
-        await collecting;
-        relay.kill();
-        await once(relay, 'exit').catch(() => {});
-        upstream.closeAllConnections();
-        await new Promise(resolve => upstream.close(resolve));
-        rmSync(tempDir, { recursive: true, force: true });
-    }
+    await run({ say, waitFor, events, upstreamRequests, upstreamNotices, baseUrl });
 }
 
-test('a filler-ended utterance waits and merges with the next one into a single turn', { timeout: 20000 }, async () => {
-    await withRelay(async ({ say, waitFor, events, upstreamRequests }) => {
+test('a filler-ended utterance waits and merges with the next one into a single turn', { timeout: 20000 }, async t => {
+    await withRelay(t, async ({ say, waitFor, events, upstreamRequests }) => {
         await say('我们准备开始了，然后');
         await sleep(1000);
         await say('先看看账本');
@@ -111,8 +102,8 @@ test('a filler-ended utterance waits and merges with the next one into a single 
     });
 });
 
-test('speech during generation cancels the reply and merges it into the next turn', { timeout: 20000 }, async () => {
-    await withRelay(async ({ say, waitFor, events, upstreamRequests, upstreamNotices, baseUrl }) => {
+test('speech during generation cancels the reply and merges it into the next turn', { timeout: 20000 }, async t => {
+    await withRelay(t, async ({ say, waitFor, events, upstreamRequests, upstreamNotices, baseUrl }) => {
         await say('房租交了。');
         // The first reply is slow, so the host speaks again while generation is still running.
         await waitFor(list => list.some(event => event.type === 'start'));
@@ -135,8 +126,8 @@ test('speech during generation cancels the reply and merges it into the next tur
     }, { firstReplyDelayMs: 2500 });
 });
 
-test('speech while the reply is on screen yields, with the "你先说" line only once', { timeout: 20000 }, async () => {
-    await withRelay(async ({ say, waitFor, events }) => {
+test('speech while the reply is on screen yields, with the "你先说" line only once', { timeout: 20000 }, async t => {
+    await withRelay(t, async ({ say, waitFor, events }) => {
         await say('第一句。', 300);
         await waitFor(list => list.some(event => event.type === 'end'));
         await sleep(200);
@@ -148,8 +139,8 @@ test('speech while the reply is on screen yields, with the "你先说" line only
     });
 });
 
-test('speechEndAt from the page lets a finished sentence reply without an extra wait', { timeout: 20000 }, async () => {
-    await withRelay(async ({ say, waitFor, events }) => {
+test('speechEndAt from the page lets a finished sentence reply without an extra wait', { timeout: 20000 }, async t => {
+    await withRelay(t, async ({ say, waitFor, events }) => {
         const sentAt = Date.now();
         // The segmenter already waited 1.2 s of silence before handing this over.
         await say('房租交了。', 800, { speechEndAt: sentAt - 1200 });
@@ -159,8 +150,8 @@ test('speechEndAt from the page lets a finished sentence reply without an extra 
     });
 });
 
-test('recognition originals are shown with the merged turn', { timeout: 20000 }, async () => {
-    await withRelay(async ({ say, waitFor, events }) => {
+test('recognition originals are shown with the merged turn', { timeout: 20000 }, async t => {
+    await withRelay(t, async ({ say, waitFor, events }) => {
         await say('收表多少钱？', 500, { original: '手表多少钱？' });
         await waitFor(list => list.some(event => event.type === 'user'));
         assert.equal(events.find(event => event.type === 'user').original, '手表多少钱？');

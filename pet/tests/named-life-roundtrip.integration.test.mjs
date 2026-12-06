@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
 const PET = fileURLToPath(new URL('../', import.meta.url));
@@ -81,11 +82,25 @@ async function enter(app, browser, saveId, world, button = '#enterBtn') {
     const { session } = await app.api('catalog');
     assert.equal(session.active.saveId, saveId);
     assert.equal(session.active.worldId, world);
-    const overlay = await browser.newPage();
-    await overlay.goto('http://127.0.0.1:' + session.ports.relay + '/overlay');
-    await overlay.locator('#send:enabled').waitFor();
-    await overlay.locator('#life summary').click();
+    // The desktop window's page: the companion journal, opened, on the life's records tab.
+    const overlay = await browser.newPage({ viewport: { width: 740, height: 700 } });
+    await overlay.goto('http://127.0.0.1:' + session.ports.relay + '/companion');
+    await overlay.waitForFunction(() => window.__companion);
+    await overlay.evaluate(() => window.__companion.setSurface('expanded'));
+    await overlay.locator('#journalSend:enabled').waitFor();
+    await overlay.locator('#tabLife').click();
     return overlay;
+}
+
+async function diaryTab(page) {
+    await page.locator('#tabDiary').click();
+    if (await page.locator('#search').isHidden()) await page.locator('#searchBtn').click();
+}
+
+// Her answer is typed out in the live entry first, then lands in the journal page from /history.
+async function journalReply(page, text) {
+    await page.locator('#tabDiary').click();
+    await page.locator('#pages > .entry.hers').filter({ hasText: text }).first().waitFor({ timeout: 60000 });
 }
 
 async function overlayRequest(page, path, body, binding) {
@@ -99,24 +114,25 @@ async function overlayRequest(page, path, body, binding) {
 
 async function chat(page, text, share = false) {
     await page.locator('#shareNext').setChecked(share);
-    await page.locator('#message').fill(text);
+    await page.locator('#journalInput').fill(text);
     const response = page.waitForResponse(r => r.url().endsWith('/api/chat'));
-    await page.locator('#send').click();
+    await page.locator('#journalSend').click();
     const result = await response;
     const data = await result.json();
     assert.equal(result.status(), 200, JSON.stringify(data));
-    await page.locator('#send:enabled').waitFor();
+    await page.locator('#journalSend:enabled').waitFor();
     return data;
 }
 
 async function searchHistory(page, text, expectMatch) {
+    await diaryTab(page);
     const response = page.waitForResponse(r => new URL(r.url()).pathname === '/history' && new URL(r.url()).searchParams.get('q') === text);
-    await page.locator('#historySearch').fill(text);
+    await page.locator('#search').fill(text);
     const { conversations } = await (await response).json();
     assert.equal(conversations.length > 0, expectMatch);
-    if (expectMatch) await page.locator('#history article').filter({ hasText: text }).first().waitFor();
-    else await page.locator('#history .empty').waitFor();
-    await page.locator('#historySearch').fill('');
+    if (expectMatch) await page.locator('#pages > .entry').filter({ hasText: text }).first().waitFor();
+    else await page.locator('#pages .empty').waitFor();
+    await page.locator('#search').fill('');
 }
 
 // Capture what reached the HTTP model endpoint, independently of the host's source list.
@@ -153,6 +169,8 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
     const model = createServer(async (req, res) => {
         let input = '';
         for await (const chunk of req) input += chunk;
+        // Reachability probes reach the base URL as bodiless GETs; only chat completions carry messages.
+        if (req.method !== 'POST' || !input) { res.writeHead(404); return res.end(); }
         const { messages } = JSON.parse(input);
         const data = messages.map(m => m.content).join('\n');
         const thinking = messages[0].content.includes('做一次内部判断');
@@ -169,7 +187,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
     let browser, app, reader;
     try {
         const config = join(home, 'config.env');
-        const modelConfig = { DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + await listen(model),
+        const modelConfig = { DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + await listenSafe(model),
             DEEPSEEK_MODEL: 'cl027-loopback', DEEPSEEK_API_KEY: 'temporary-test-key', CHARACTERLIFE_API_TOKEN: 'temporary-menu-token' };
         await writeFile(config, Object.entries(modelConfig).map(([k, v]) => k + '=' + v).join('\n'));
         const reservations = [createServer(), createServer(), createServer()];
@@ -240,7 +258,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
         assert.equal(wrongTool.code, 404);
         const answer = await chat(page, '上回在柜台收了什么？那天我答应了哪件事？');
         assert.ok(answer.reply.includes('台灯') && answer.reply.includes(PROMISE), answer.reply);
-        await page.locator('#history article').filter({ hasText: answer.reply }).first().waitFor();
+        await journalReply(page, answer.reply);
         assert.ok(!requests.at(-1).includes(PRIVATE) && !requests.at(-1).includes('纸夹') && !requests.at(-1).includes(LURE));
         for (const value of [receipt.item.id, promise.sharedItem.id]) assert.ok(answer.sources.some(source => source.id === value));
         const observed = observedSources(requests.at(-1), answer.sources);
@@ -268,7 +286,7 @@ test('named Jingjing returns through the launcher with an approved Mod receipt, 
         await station('A shop return');
         const returned = await chat(page, '在另一个入口离开前，我给你留下了哪条记号？');
         assert.ok(returned.reply.includes(MARKER));
-        await page.locator('#history article').filter({ hasText: returned.reply }).first().waitFor();
+        await journalReply(page, returned.reply);
         assert.ok(returned.sources.some(source => source.id === mark.sharedItem.id));
         evidence.return = { reply: returned.reply, sources: returned.sources, observedAtModel: observedSources(requests.at(-1), returned.sources) };
         await page.screenshot({ path: join(home, 'A-shop-return.png') });

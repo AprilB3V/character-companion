@@ -30,6 +30,7 @@ import { AsrCorrector, DEFAULT_GLOSSARY, glossaryHints, knowledgeHints, loadCorp
 import { getModelStatus } from './model-status.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const COMPANION_MODULES = new Set(['/companion/app.mjs', '/companion/model.mjs', '/companion/stage.mjs'])
 const { saveFileIdFromStat } = await loadCharacterCore()
 const companionHome = resolve(process.env.CHARACTER_COMPANION_HOME
     || join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'CharacterCompanion'))
@@ -1004,7 +1005,7 @@ function isLoopbackHost(host) {
 const server = http.createServer(async (req, res) => {
   const path = req.url.split('?')[0]
   if (!isLoopbackHost(req.headers.host)) return sendJson(res, 403, { error: '只接受本机访问。' })
-  if (req.headers['x-companion-binding'] && req.headers['x-companion-binding'] !== 'jingjing') return sendJson(res, 409, { error: '当前角色已切换，请重新打开浮窗。' })
+  if (req.headers['x-companion-binding'] && req.headers['x-companion-binding'] !== 'jingjing') return sendJson(res, 409, { code: 'binding-switched', error: '当前角色已切换，请重新打开浮窗。' })
   if (await servePresentation(req, res)) return
   if (path.startsWith('/api/')) {
     try { return await handleLocalApi(req, res, path) } catch {
@@ -1017,6 +1018,15 @@ const server = http.createServer(async (req, res) => {
     const html = await readFile(join(here, 'overlay.html'))
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
     return res.end(html)
+  }
+  // Desktop companion page (buddy + journal); only the listed modules are served.
+  if (req.method === 'GET' && path === '/companion') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+    return res.end(await readFile(join(here, 'companion.html')))
+  }
+  if (req.method === 'GET' && COMPANION_MODULES.has(path)) {
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+    return res.end(await readFile(join(here, path.slice(1))))
   }
   if (req.method === 'GET' && path === '/events') return openEvents(req, res)
   if (req.method === 'GET' && path === '/demo') return demo(res)
@@ -1049,10 +1059,13 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
+  // PORT=0 lets the OS pick a free port; report and publish the bound one.
+  const { port } = server.address()
+  process.env.PORT = String(port)
   console.log(`鲸鲸浮窗中转已启动`)
-  console.log(`  语音前端的 LLM 地址填：http://127.0.0.1:${PORT}/v1   （token 不变）`)
-  console.log(`  浮窗页面：           http://127.0.0.1:${PORT}/overlay`)
-  console.log(`  测试一条消息：       http://127.0.0.1:${PORT}/demo`)
+  console.log(`  语音前端的 LLM 地址填：http://127.0.0.1:${port}/v1   （token 不变）`)
+  console.log(`  浮窗页面：           http://127.0.0.1:${port}/overlay`)
+  console.log(`  测试一条消息：       http://127.0.0.1:${port}/demo`)
   console.log(`  转发到 CL：          ${UPSTREAM.origin}`)
 })
 

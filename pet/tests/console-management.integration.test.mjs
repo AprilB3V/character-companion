@@ -12,6 +12,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 
 const root = process.env.CL_TEST_PACKAGE || resolve(import.meta.dirname, '../..');
@@ -43,6 +45,7 @@ async function until(fn) {
 test('normal menu binds QQ and companion consoles, restores scoped connections and rejects stale sessions', {
     skip: process.platform !== 'win32', timeout: 420000,
 }, async t => {
+    const defer = createTestCleanup(t);
     const home = await mkdtemp(join(tmpdir(), 'cl-owner-fixture-'));
     const profiles = join(home, 'qq');
     await mkdir(profiles);
@@ -64,8 +67,10 @@ test('normal menu binds QQ and companion consoles, restores scoped connections a
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 42, nickname: '测试成员' } }));
     });
-    const baseUrl = 'http://127.0.0.1:' + await listen(vendor) + '/v1';
-    const gw = await listen(gateway);
+    const baseUrl = 'http://127.0.0.1:' + await listenSafe(vendor) + '/v1';
+    defer(() => closeHttpServer(vendor));
+    const gw = await listenSafe(gateway);
+    defer(() => closeHttpServer(gateway));
     const report = await freePort();
     const admin = await freePort();
     const reportB = await freePort();
@@ -93,12 +98,11 @@ test('normal menu binds QQ and companion consoles, restores scoped connections a
     const child = spawn('cmd.exe', ['/d', '/c', 'CharacterCompanion.cmd', '--no-window', '--no-overlay'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let browser, menu;
     const started = new Set();
-    t.after(async () => {
+    defer(async () => {
         await browser?.close();
         if (menu) { await menu('leave', {}).catch(() => {}); await menu('close', {}).catch(() => {}); }
         if (!menu) child.kill();
         for (const name of started) await ctl('stop', name).catch(() => {});
-        vendor.close(); gateway.close();
     });
     const lines = createInterface({ input: child.stdout });
     let launch;

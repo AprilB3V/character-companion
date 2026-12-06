@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { listenSafe } from './support/listen-safe.mjs';
 import { findBrowser } from '../render-overlay.mjs';
 import { writeState } from '../launcher/session.mjs';
 
@@ -99,9 +100,8 @@ test('the normal menu keeps the selected life on enter, double-click and continu
         }
         response.writeHead(404).end();
     });
-    await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
+    const port = await listenSafe(relay);
     try {
-        const port = relay.address().port;
         await writeFile(join(home, 'running-processes.json'), JSON.stringify({ installed: true, relay: process.pid, relayPort: port }));
         await writeState(join(home, 'launcher', 'state.json'), { active: pair, last: pair, ports: { relay: port, cl: 8787, console: 8788 } });
         await page.reload();

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { createTestCleanup } from './support/cleanup.mjs';
+import { closeHttpServer, listenSafe } from './support/listen-safe.mjs';
+import { startService } from './support/services.mjs';
 import { loadCharacterCore } from '../launcher/character-core.mjs';
 
 const QUESTION = '刚才是谁买了台灯？';
@@ -16,10 +17,13 @@ const CHECKED = '其他操作者买入了台灯，成交价 120。';
 const OWNER = { platform: 'sillytavern', platformUserId: 'jingjing-video', instanceId: 'inst-shop', boundAt: '2026-01-01' };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('original relay checks all public chat formats and both overlay reply paths before publishing attribution', { timeout: 25000 }, async () => {
+test('original relay checks all public chat formats and both overlay reply paths before publishing attribution', { timeout: 25000 }, async t => {
+    const defer = createTestCleanup(t);
     const directory = await mkdtemp(join(tmpdir(), 'original-trade-relay-'));
+    defer(() => rm(directory, { recursive: true, force: true }));
     const dbPath = join(directory, 'owner.sqlite');
     const database = new DatabaseSync(dbPath);
+    defer(() => database.close());
     database.exec('CREATE TABLE platform_identities(platform TEXT,platform_user_id TEXT,instance_id TEXT,created_at TEXT)');
     database.prepare('INSERT INTO platform_identities VALUES (?,?,?,?)').run(OWNER.platform, OWNER.platformUserId, OWNER.instanceId, OWNER.boundAt);
     const { inspectSaveFileId } = await loadCharacterCore();
@@ -81,12 +85,10 @@ test('original relay checks all public chat formats and both overlay reply paths
             res.end('data: [DONE]\n\n');
         } else { frame({ type: 'end', ...native }); res.end(); }
     });
-    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-    const reserve = http.createServer();
-    await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
-    const port = reserve.address().port;
-    await new Promise(resolve => reserve.close(resolve));
-    const base = 'http://127.0.0.1:' + port;
+    const upstreamPort = await listenSafe(upstream);
+    defer(() => closeHttpServer(upstream));
+    // The relay binds port 0 itself; the grant file is rewritten with the real port once it is known.
+    let port = 0;
     const settingsPath = join(directory, 'settings.json');
     const setSettings = enabled => writeFile(settingsPath, JSON.stringify({ active: { worldId: 'probably-stolen', characterId: 'jingjing' },
         ports: { relay: port }, settings: { 'probably-stolen': { 'game-actions': enabled } } }));
@@ -108,107 +110,102 @@ test('original relay checks all public chat formats and both overlay reply paths
             return result;
         };
         syncBuiltinESMExports();`);
-    const relay = spawn(process.execPath, ['--import', pathToFileURL(hookPath).href, fileURLToPath(new URL('../jingjing-relay.mjs', import.meta.url))], {
-        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, PORT: String(port), CL_URL: 'http://127.0.0.1:' + upstream.address().port, CHARACTERLIFE_API_TOKEN: 'owner',
+    const service = await startService('jingjing-relay.mjs', {
+        execArgv: ['--import', pathToFileURL(hookPath).href],
+        env: { ...process.env, PORT: '0', CL_URL: 'http://127.0.0.1:' + upstreamPort, CHARACTERLIFE_API_TOKEN: 'owner',
             CHARACTER_COMPANION_HOME: directory, JINGJING_GAME_STATE_PATH: statePath, JINGJING_DATA_DIR: directory, FRONTEND_HISTORY_DIR: join(directory, 'empty'),
             JINGJING_PROACTIVE: '0', JINGJING_WORLD_TOKEN: 'world', CHARACTERLIFE_VIDEO_DB: dbPath, JINGJING_THINKING: '1',
             CL_TRADE_SETTINGS_PATH: settingsPath, JINGJING_ALLOW_MOCK: '0', DEEPSEEK_API_KEY: 'isolated-test',
-            DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + upstream.address().port, JINGJING_GAME_ACTIONS: '0' },
+            DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + upstreamPort, JINGJING_GAME_ACTIONS: '0' },
     });
+    defer(service.stop);
+    const base = service.origin;
+    port = service.port;
+    await setSettings(false);
     const post = (path, input, token = 'owner') => fetch(base + path, { method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-request-id': 'keep-me' }, body: JSON.stringify(input) });
     const events = [];
     const controller = new AbortController();
     let collecting;
-    try {
-        await Promise.race([once(relay.stdout, 'data'), once(relay, 'exit').then(() => { throw new Error('Relay failed to start'); })]);
-        const response = await fetch(base + '/events?presentation=1', { signal: controller.signal });
-        collecting = (async () => {
-            const decoder = new TextDecoder();
-            let tail = '';
-            try {
-                for await (const chunk of response.body) {
-                    tail += decoder.decode(chunk, { stream: true });
-                    const lines = tail.split('\n');
-                    tail = lines.pop();
-                    for (const line of lines) if (line.startsWith('data:')) events.push(JSON.parse(line.slice(5)));
-                }
-            } catch (error) { if (!controller.signal.aborted) throw error; }
-        })();
-        const routes = [
-            ['/v1/chat/completions', { messages: [{ role: 'user', content: QUESTION }] }],
-            ['/v1/messages', { text: QUESTION }], ['/v1/think', { inputs: [{ kind: 'speech', text: QUESTION }] }],
-        ];
-        for (const [path, body] of routes) {
-            for (const stream of [true, false]) {
-                const result = await post(path, { ...body, stream });
-                assert.equal(result.status, 200);
-                const raw = await result.text();
-                assert.ok(raw.includes(CHECKED), raw);
-                assert.doesNotMatch(raw, /底牌|是我买的台灯/);
-                if (stream && path.endsWith('/completions')) assert.match(raw, /finish_reason":"stop".*\n\ndata: \[DONE\]/su);
-                if (path !== '/v1/chat/completions') assert.match(raw, /session-A/u);
-            }
-        }
-        assert.ok(projections.some(event => event.instanceId === OWNER.instanceId && event.facts.some(fact => fact.value === CHECKED)));
-        assert.ok(seenRequests.every(call => call.authorization === 'Bearer owner' && call.requestId === 'keep-me'));
-        const capability = { text: '你现在有交易权限吗？' };
-        assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
-        await setSettings(true);
-        const { bindingOffer } = await (await fetch(base + '/api/game/trades')).json();
-        assert.equal(bindingOffer.runId, '1:run-A');
-        assert.equal((await post('/api/game/bind', bindingOffer)).status, 200);
-        revokeDuringCompletion = true;
-        assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
-        assert.ok(projections.some(event => /自动交易已开启/u.test(event.summary)), 'the model started while permission was on');
-        await setSettings(true);
-        await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now(), scene: { id: 'store' },
-            client: { id: 'vendor', name: '来客', visitKey: 'reader:1:run-A:1', intent: 'sell', businessComplete: false },
-            items: [{ id: 'lamp', name: '台灯', owner: 'client', location: 'inner-counter', quantity: 1, offer: 120, quoteId: 'quote-lamp' }] }));
-        await post('/v1/messages', capability);
-        const refused = await post('/api/game/action', { action: 'buy', itemId: 'lamp' });
-        assert.equal(refused.status, 409);
-        assert.equal((await refused.json()).reason, 'permission_changed');
-        const files = await readdir(directory);
-        assert.ok(files.includes('revoked-at-temp'));
-        assert.ok(!files.some(name => name.startsWith('command.json')), 'neither command nor temporary command remains');
-        assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
-        await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() - 60000 }));
-        assert.match((await (await post('/v1/messages', capability)).json()).reply, /未连接或快照已过期/u);
-        await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() }));
-        const query = { text: QUESTION };
-        assert.equal((await post('/v1/messages', query, 'wrong')).status, 401);
-        assert.equal((await post('/v1/messages', { ...query, identity: 'other' })).status, 403);
-        const foreign = await (await post('/v1/messages', query, 'other-valid')).text();
-        assert.ok(!foreign.includes(CHECKED) && !foreign.includes(FALSE_REPLY));
-        database.prepare('UPDATE platform_identities SET instance_id=?').run('different-store');
-        const mismatch = await (await post('/v1/messages', query)).text();
-        assert.ok(!mismatch.includes(CHECKED) && !mismatch.includes(FALSE_REPLY));
-        database.prepare('UPDATE platform_identities SET instance_id=?').run(OWNER.instanceId);
-        for (const prefix of ['思考', '直答']) {
-            thinkDisabled = prefix === '直答';
-            const text = prefix + QUESTION;
-            assert.equal((await post('/api/chat', { text, speechEndAt: Date.now() - 1800 })).status, 202);
-            let done;
-            for (let i = 0; i < 140 && !done; i++) {
-                const user = events.find(event => event.type === 'user' && event.text === text);
-                done = user && events.find(event => event.type === 'end' && event.turn === user.turn);
-                if (!done) await wait(50);
-            }
-            assert.equal(done?.text, CHECKED);
-            assert.equal(events.filter(event => event.turn === done.turn && event.type === 'delta').map(event => event.text).join(''), CHECKED);
-            assert.doesNotMatch(JSON.stringify(events), /底牌|是我买的台灯/);
-        }
-    } finally {
+    defer(async () => {
         controller.abort();
         await collecting;
-        const closed = once(relay, 'exit');
-        relay.kill();
-        await closed;
-        upstream.closeAllConnections();
-        await new Promise(resolve => upstream.close(resolve));
-        database.close();
-        await rm(directory, { recursive: true, force: true });
+    });
+    const response = await fetch(base + '/events?presentation=1', { signal: controller.signal });
+    collecting = (async () => {
+        const decoder = new TextDecoder();
+        let tail = '';
+        try {
+            for await (const chunk of response.body) {
+                tail += decoder.decode(chunk, { stream: true });
+                const lines = tail.split('\n');
+                tail = lines.pop();
+                for (const line of lines) if (line.startsWith('data:')) events.push(JSON.parse(line.slice(5)));
+            }
+        } catch (error) { if (!controller.signal.aborted) throw error; }
+    })();
+    const routes = [
+        ['/v1/chat/completions', { messages: [{ role: 'user', content: QUESTION }] }],
+        ['/v1/messages', { text: QUESTION }], ['/v1/think', { inputs: [{ kind: 'speech', text: QUESTION }] }],
+    ];
+    for (const [path, body] of routes) {
+        for (const stream of [true, false]) {
+            const result = await post(path, { ...body, stream });
+            assert.equal(result.status, 200);
+            const raw = await result.text();
+            assert.ok(raw.includes(CHECKED), raw);
+            assert.doesNotMatch(raw, /底牌|是我买的台灯/);
+            if (stream && path.endsWith('/completions')) assert.match(raw, /finish_reason":"stop".*\n\ndata: \[DONE\]/su);
+            if (path !== '/v1/chat/completions') assert.match(raw, /session-A/u);
+        }
+    }
+    assert.ok(projections.some(event => event.instanceId === OWNER.instanceId && event.facts.some(fact => fact.value === CHECKED)));
+    assert.ok(seenRequests.every(call => call.authorization === 'Bearer owner' && call.requestId === 'keep-me'));
+    const capability = { text: '你现在有交易权限吗？' };
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
+    await setSettings(true);
+    const { bindingOffer } = await (await fetch(base + '/api/game/trades')).json();
+    assert.equal(bindingOffer.runId, '1:run-A');
+    assert.equal((await post('/api/game/bind', bindingOffer)).status, 200);
+    revokeDuringCompletion = true;
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
+    assert.ok(projections.some(event => /自动交易已开启/u.test(event.summary)), 'the model started while permission was on');
+    await setSettings(true);
+    await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now(), scene: { id: 'store' },
+        client: { id: 'vendor', name: '来客', visitKey: 'reader:1:run-A:1', intent: 'sell', businessComplete: false },
+        items: [{ id: 'lamp', name: '台灯', owner: 'client', location: 'inner-counter', quantity: 1, offer: 120, quoteId: 'quote-lamp' }] }));
+    await post('/v1/messages', capability);
+    const refused = await post('/api/game/action', { action: 'buy', itemId: 'lamp' });
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json()).reason, 'permission_changed');
+    const files = await readdir(directory);
+    assert.ok(files.includes('revoked-at-temp'));
+    assert.ok(!files.some(name => name.startsWith('command.json')), 'neither command nor temporary command remains');
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /开关关闭/u);
+    await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() - 60000 }));
+    assert.match((await (await post('/v1/messages', capability)).json()).reply, /未连接或快照已过期/u);
+    await writeFile(statePath, JSON.stringify({ ...state, capturedAt: Date.now() }));
+    const query = { text: QUESTION };
+    assert.equal((await post('/v1/messages', query, 'wrong')).status, 401);
+    assert.equal((await post('/v1/messages', { ...query, identity: 'other' })).status, 403);
+    const foreign = await (await post('/v1/messages', query, 'other-valid')).text();
+    assert.ok(!foreign.includes(CHECKED) && !foreign.includes(FALSE_REPLY));
+    database.prepare('UPDATE platform_identities SET instance_id=?').run('different-store');
+    const mismatch = await (await post('/v1/messages', query)).text();
+    assert.ok(!mismatch.includes(CHECKED) && !mismatch.includes(FALSE_REPLY));
+    database.prepare('UPDATE platform_identities SET instance_id=?').run(OWNER.instanceId);
+    for (const prefix of ['思考', '直答']) {
+        thinkDisabled = prefix === '直答';
+        const text = prefix + QUESTION;
+        assert.equal((await post('/api/chat', { text, speechEndAt: Date.now() - 1800 })).status, 202);
+        let done;
+        for (let i = 0; i < 140 && !done; i++) {
+            const user = events.find(event => event.type === 'user' && event.text === text);
+            done = user && events.find(event => event.type === 'end' && event.turn === user.turn);
+            if (!done) await wait(50);
+        }
+        assert.equal(done?.text, CHECKED);
+        assert.equal(events.filter(event => event.turn === done.turn && event.type === 'delta').map(event => event.text).join(''), CHECKED);
+        assert.doesNotMatch(JSON.stringify(events), /底牌|是我买的台灯/);
     }
 });

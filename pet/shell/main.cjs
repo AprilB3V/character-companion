@@ -1,15 +1,19 @@
-// Jingjing desktop overlay shell (Electron): transparent always-on-top window that loads the relay's /overlay page.
+// Desktop companion shell (Electron): transparent always-on-top window that loads the relay's /companion page
+// (built-in Jingjing and custom characters alike; JINGJING_LEGACY_OVERLAY=1 restores the old /overlay panel).
 // Unlike the pywebview window, per-pixel alpha works here, so the panel can be translucent while the portrait stays opaque.
 const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, screen, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const geometry = require('./companion-geometry.cjs');
 
 const OVERLAY_DIR = path.resolve(__dirname, '..');
 const RELAY_ORIGIN = process.env.JINGJING_RELAY_ORIGIN || 'http://127.0.0.1:8790';
 const ELECTRON_DATA_DIR = process.env.JINGJING_ELECTRON_DATA || path.join(OVERLAY_DIR, 'electron-data');
 const STATE_PATH = path.join(ELECTRON_DATA_DIR, 'window-state.json');
 const CUSTOM_CHARACTER = Boolean(process.env.CL_COMPANION_PACK);
+const COMPANION = process.env.JINGJING_LEGACY_OVERLAY !== '1';
+const BUDDY_SIZE = { width: 640, height: 560 };
 const CHARACTER_NAME = CUSTOM_CHARACTER ? process.env.CL_COMPANION_NAME || '桌面角色' : '鲸鲸';
 const DEFAULT_STATE = { width: 420, height: 520, x: null, y: null, compact: false, panelAlpha: 0.78, alwaysOnTop: true, clickThrough: false };
 const COMPACT_SIZE = { width: 260, height: 300 };
@@ -36,6 +40,13 @@ let characterIcon;
 let saveTimer = null;
 let pointerTask = null;
 let quitting = false;
+let surface = 'compact';
+let side = 'right';
+let characterWidth = BUDDY_SIZE.width;
+// Transparent margin the page asks for beside and below her (room for the right-click ring).
+let gutter = { x: 0, y: 0 };
+let hit = false;
+let ignoringMouse = null;
 
 function loadState() {
     try { return { ...DEFAULT_STATE, ...JSON.parse(fs.readFileSync(STATE_PATH, 'utf8')) }; }
@@ -53,6 +64,11 @@ function saveStateSoon() {
 function rememberBounds() {
     if (!win || win.isDestroyed() || win.isMinimized()) return;
     const bounds = win.getBounds();
+    if (COMPANION) {
+        state.companion = geometry.anchor(bounds, side, gutter);
+        saveStateSoon();
+        return;
+    }
     state.x = bounds.x; state.y = bounds.y;
     // Compact mode has its own fixed-ish size; keep the full-mode size for when it returns.
     if (state.compact) { state.compactWidth = bounds.width; state.compactHeight = bounds.height; }
@@ -72,6 +88,7 @@ function visibleBounds(bounds) {
 }
 
 function overlayUrl() {
+    if (COMPANION) return `${RELAY_ORIGIN}/companion?shell=1`;
     const params = new URLSearchParams({ size: '20', turns: '3', shell: 'electron', panelAlpha: String(state.panelAlpha) });
     if (state.compact) params.set('compact', '1');
     // Bigger caption box for backends that talk longer (the dsh edition sets these).
@@ -81,24 +98,49 @@ function overlayUrl() {
 }
 
 function pushState() {
-    win?.webContents.send('shell:state', { compact: state.compact, panelAlpha: state.panelAlpha, alwaysOnTop: state.alwaysOnTop, clickThrough: state.clickThrough, visible: win.isVisible() });
+    win?.webContents.send('shell:state', { compact: COMPANION ? surface === 'compact' : state.compact, ...(COMPANION ? { surface, side } : {}), panelAlpha: state.panelAlpha, alwaysOnTop: state.alwaysOnTop, clickThrough: state.clickThrough, visible: win.isVisible() });
     rebuildTrayMenu();
+}
+
+function companionBounds(size, saved) {
+    const valid = ['left', 'right'].includes(saved?.side) && Number.isFinite(saved.anchorX) && Number.isFinite(saved.anchorY);
+    const area = (valid ? screen.getDisplayNearestPoint({ x: saved.anchorX - (saved.side === 'right' ? 1 : 0), y: saved.anchorY - 1 }) : screen.getPrimaryDisplay()).workArea;
+    side = valid ? saved.side : 'right';
+    return geometry.fromAnchor(valid ? saved : { side, anchorX: area.x + area.width - 24, anchorY: area.y + area.height - 24 }, size, area, gutter);
+}
+
+function layoutCompanion(size, nextGutter = gutter) {
+    const bounds = win.getBounds();
+    const area = screen.getDisplayMatching(geometry.characterStrip(bounds, side, characterWidth, gutter)).workArea;
+    const next = geometry.layout(bounds, side, characterWidth, size, area, gutter, nextGutter);
+    side = next.side;
+    gutter = nextGutter;
+    win.setBounds(next.bounds);
+    rememberBounds();
+    pushState();
+}
+
+function applyHit() {
+    const ignore = state.clickThrough || (!pointerTask && !hit);
+    if (ignore === ignoringMouse) return;
+    win.setIgnoreMouseEvents(ignore, { forward: true });
+    ignoringMouse = ignore;
 }
 
 function createWindow() {
     const size = state.compact
         ? { width: state.compactWidth ?? COMPACT_SIZE.width, height: state.compactHeight ?? COMPACT_SIZE.height }
         : { width: state.width, height: state.height };
-    const bounds = visibleBounds({ x: state.x, y: state.y, ...size });
+    const bounds = COMPANION ? companionBounds(BUDDY_SIZE, state.companion) : visibleBounds({ x: state.x, y: state.y, ...size });
     win = new BrowserWindow({
         ...bounds,
-        minWidth: (state.compact ? MIN_SIZE : MIN_FULL_SIZE).width,
-        minHeight: (state.compact ? MIN_SIZE : MIN_FULL_SIZE).height,
+        minWidth: COMPANION ? 0 : (state.compact ? MIN_SIZE : MIN_FULL_SIZE).width,
+        minHeight: COMPANION ? 0 : (state.compact ? MIN_SIZE : MIN_FULL_SIZE).height,
         frame: false,
         transparent: true,
         backgroundColor: '#00000000',
         hasShadow: false,
-        resizable: true,
+        resizable: !COMPANION,
         maximizable: false,
         fullscreenable: false,
         alwaysOnTop: state.alwaysOnTop,
@@ -112,7 +154,8 @@ function createWindow() {
     win.setBounds(bounds);
     // 'screen-saver' level stays above full-screen-windowed games.
     if (state.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
-    if (state.clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
+    if (COMPANION) applyHit();
+    else if (state.clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
     win.loadURL(overlayUrl());
     win.webContents.on('did-fail-load', () => setTimeout(() => win && !win.isDestroyed() && win.loadURL(overlayUrl()), 2000));
     win.webContents.on('did-finish-load', pushState);
@@ -121,7 +164,10 @@ function createWindow() {
     win.webContents.on('will-redirect', (event, url) => { if (!isRelayUrl(url)) event.preventDefault(); });
     // A drag must never outlive the page that started it.
     win.webContents.on('render-process-gone', () => stopPointerTask());
-    win.webContents.on('did-start-navigation', () => stopPointerTask());
+    win.webContents.on('did-start-navigation', details => {
+        if (COMPANION && details.isMainFrame && !details.isSameDocument) { hit = false; applyHit(); }
+        stopPointerTask();
+    });
     win.on('hide', () => stopPointerTask());
     win.on('moved', rememberBounds);
     win.on('resized', rememberBounds);
@@ -143,7 +189,7 @@ function toggleVisible(force) {
 }
 
 function setCompact(compact) {
-    if (CUSTOM_CHARACTER || !win || state.compact === compact) return;
+    if (COMPANION || CUSTOM_CHARACTER || !win || state.compact === compact) return;
     rememberBounds();
     state.compact = compact;
     const current = win.getBounds();
@@ -162,7 +208,10 @@ function setCompact(compact) {
 
 function setClickThrough(enabled) {
     state.clickThrough = enabled;
-    win?.setIgnoreMouseEvents(enabled, { forward: true });
+    if (COMPANION) {
+        if (enabled) { hit = false; stopPointerTask(); }
+        applyHit();
+    } else win?.setIgnoreMouseEvents(enabled, { forward: true });
     saveStateSoon();
     pushState();
 }
@@ -181,6 +230,13 @@ function setPanelAlpha(alpha) {
 }
 
 function resetPosition() {
+    if (COMPANION) {
+        win.setBounds(companionBounds(win.getBounds()));
+        rememberBounds();
+        toggleVisible(true);
+        pushState();
+        return;
+    }
     state.x = null; state.y = null;
     const bounds = win.getBounds();
     win.setBounds(visibleBounds({ x: null, y: null, width: bounds.width, height: bounds.height }));
@@ -193,7 +249,10 @@ function menuTemplate() {
     }));
     return [
         { label: (win.isVisible() ? '隐藏' : '显示') + CHARACTER_NAME + '\t' + SHORTCUT_TOGGLE, click: () => toggleVisible() },
-        ...(!CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
+        ...(COMPANION ? [{ label: '摊开日记', type: 'checkbox', checked: surface === 'expanded', click: () => {
+            win.webContents.send('shell:request', surface === 'expanded' ? 'collapse' : 'expand');
+            rebuildTrayMenu();
+        } }] : !CUSTOM_CHARACTER ? [{ label: '紧凑模式（只看立绘）', type: 'checkbox', checked: state.compact, click: item => setCompact(item.checked) }] : []),
         { label: '置顶', type: 'checkbox', checked: state.alwaysOnTop, click: item => setAlwaysOnTop(item.checked) },
         { label: `鼠标穿透\t${SHORTCUT_CLICK_THROUGH}`, type: 'checkbox', checked: state.clickThrough, click: item => setClickThrough(item.checked) },
         { label: '面板背景', submenu: alphaItems },
@@ -248,11 +307,12 @@ function createTray() {
 // Window drag and resize follow the system cursor from the main process, so they keep working over the
 // portrait iframe and on transparent windows, where native edge resizing is unreliable on Windows.
 function startPointerTask(kind, edge) {
+    if (COMPANION && state.clickThrough) return;
     stopPointerTask();
     const start = screen.getCursorScreenPoint();
     const origin = win.getBounds();
     const [minWidth, minHeight] = win.getMinimumSize();
-    const timer = setInterval(() => {
+    const updateBounds = () => {
         if (!win || win.isDestroyed()) return stopPointerTask();
         const cursor = screen.getCursorScreenPoint();
         const dx = cursor.x - start.x;
@@ -265,22 +325,41 @@ function startPointerTask(kind, edge) {
         if (edge.includes('w')) { width = Math.max(minWidth, origin.width - dx); x = origin.x + origin.width - width; }
         if (edge.includes('n')) { height = Math.max(minHeight, origin.height - dy); y = origin.y + origin.height - height; }
         win.setBounds({ x, y, width, height });
-    }, 16);
+    };
+    const timer = setInterval(updateBounds, 16);
     // Safety net: never keep following the cursor if the renderer missed pointerup.
-    pointerTask = { timer, guard: setTimeout(stopPointerTask, 30000) };
+    pointerTask = { kind, timer, updateBounds, guard: setTimeout(stopPointerTask, 30000) };
+    if (COMPANION) applyHit();
 }
 
 function stopPointerTask() {
     if (!pointerTask) return;
     clearInterval(pointerTask.timer);
     clearTimeout(pointerTask.guard);
+    const { kind } = pointerTask;
     pointerTask = null;
+    if (COMPANION && win && !win.isDestroyed()) {
+        applyHit();
+        if (kind === 'move') { layoutCompanion(win.getBounds()); return; }
+    }
     rememberBounds();
 }
 
 ipcMain.on('shell:command', (event, command, value) => {
     if (!win || event.sender !== win.webContents || !isRelayUrl(event.senderFrame?.url ?? '')) return;
     switch (command) {
+        case 'surface':
+            if (!COMPANION || !['compact', 'expanded'].includes(value?.mode) || ![value.width, value.height, value.characterWidth].every(Number.isFinite) || value.characterWidth <= 0) break;
+            if (!['gutterX', 'gutterY'].every(key => !Object.hasOwn(value, key)
+                || (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 400))) break;
+            if (pointerTask) stopPointerTask();
+            surface = value.mode;
+            characterWidth = value.characterWidth;
+            layoutCompanion(value, geometry.normalGutter({ x: value.gutterX, y: value.gutterY }));
+            break;
+        case 'hit':
+            if (COMPANION && !state.clickThrough && typeof value === 'boolean') { hit = value; applyHit(); }
+            break;
         case 'hide': toggleVisible(false); break;
         case 'minimize': win.minimize(); break;
         case 'compact': setCompact(Boolean(value)); break;
@@ -289,7 +368,10 @@ ipcMain.on('shell:command', (event, command, value) => {
         case 'panelAlpha': setPanelAlpha(value); break;
         case 'moveStart': startPointerTask('move'); break;
         case 'resizeStart': if (/^(n|s|e|w|ne|nw|se|sw)$/.test(String(value))) startPointerTask('resize', String(value)); break;
-        case 'pointerEnd': stopPointerTask(); break;
+        case 'pointerEnd':
+            if (COMPANION) pointerTask?.updateBounds();
+            stopPointerTask();
+            break;
         case 'menu': Menu.buildFromTemplate(menuTemplate()).popup({ window: win }); break;
         case 'state': pushState(); break;
     }
