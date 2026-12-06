@@ -260,7 +260,8 @@ if (!(Get-ListenerProcess $relayPort)) {
     $observeBytes = New-Object byte[] 32
     $observeRng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $observeRng.GetBytes($observeBytes) } finally { $observeRng.Dispose() }
-    $env:JINGJING_OBSERVE_TOKEN = [BitConverter]::ToString($observeBytes).Replace('-', '').ToLowerInvariant()
+    $observeHex = [BitConverter]::ToString($observeBytes).Replace('-', '').ToLowerInvariant()
+    $env:JINGJING_OBSERVE_TOKEN = $observeHex
     $relayArgs = @($envFileArgument, 'relay.mjs')
     if ($Installed) { $relayArgs += $homeMarker }
     $relayProcess = Start-Background $nodePath $relayArgs $overlayDir 'relay'
