@@ -224,9 +224,16 @@ function syncSampler() {
 
 function initObserve() {
     const file = path.join(ELECTRON_DATA_DIR, 'observe-settings.json');
-    const available = Boolean(localOrigin(RELAY_ORIGIN) && OBSERVE_TOKEN && process.env.CL_COMPANION_SAVE_ID && process.env.CL_COMPANION_ENTRY);
+    const legacyLife = process.env.CL_COMPANION_LIFE_LEGACY === '1';
+    const available = Boolean(localOrigin(RELAY_ORIGIN) && OBSERVE_TOKEN && process.env.CL_COMPANION_SAVE_ID && process.env.CL_COMPANION_ENTRY && !legacyLife);
+    // Tell the owner why the switch is greyed out: v1 only observes inside an upgraded named life.
+    const unavailableHint = available ? null
+        : !process.env.CL_COMPANION_SAVE_ID ? 'need-life'
+        : !process.env.CL_COMPANION_ENTRY ? 'need-entry'
+        : legacyLife ? 'legacy-life'
+        : 'reenter';
     observe = createObserveControls({
-        file, available, lookNow: lookFromHotkey, openPath: target => shell.openPath(target),
+        file, available, unavailableHint, lookNow: lookFromHotkey, openPath: target => shell.openPath(target),
         onChange: () => {
             if (quitting) return;
             pipeline.reset();

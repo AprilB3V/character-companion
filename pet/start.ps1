@@ -226,6 +226,12 @@ if ($previousState -and $restart) {
     foreach ($role in @('window', 'relay', 'cl', 'asr')) { Stop-CompanionProcess $owned[$role] }
     $owned = @{}
 }
+# The observation token lives only in the relay and the shell started with it. A new Electron window cannot pair
+# with a relay that is still running from an earlier launch, so restart that relay (not the kernel) to share a fresh token.
+if (!$NoWindow -and !$owned.window -and $owned.relay -and !$LegacyWindow -and (Test-Path -LiteralPath $electronExe)) {
+    Stop-CompanionProcess $owned.relay
+    $owned.relay = $null
+}
 $state.relayPort = $relayPort
 $state.clPort = $clPort
 $state.consolePort = $consolePort
@@ -254,6 +260,13 @@ if ($useSpeech -and !(Get-ListenerProcess 8791)) {
 }
 if ($useSpeech) { if (!$state.asr -or (Get-ListenerProcess 8791) -ne $state.asr) { throw "Unexpected asr listener." } }
 
+# Lives created before the named-life host still run on the generic API, which cannot observe the screen.
+# Tell the shell so its menu explains that instead of offering a switch that can never work.
+Remove-Item Env:CL_COMPANION_LIFE_LEGACY -ErrorAction SilentlyContinue
+if ($entry) {
+    $kernelHealth = Invoke-RestMethod -Uri "$env:CL_URL/healthz" -TimeoutSec 15
+    if ($kernelHealth.namedLife -ne $true) { $env:CL_COMPANION_LIFE_LEGACY = '1' }
+}
 Remove-Item Env:JINGJING_OBSERVE_TOKEN -ErrorAction SilentlyContinue
 if (!(Get-ListenerProcess $relayPort)) {
     # The relay and its shell inherit one launch-scoped token. Never persist it in the process record.

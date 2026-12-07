@@ -8,7 +8,15 @@ function observationPolicy(settings) {
     return Object.fromEntries(POLICY_FIELDS.map(key => [key, settings[key]]));
 }
 
-function createObserveControls({ file, available, onChange, requestConsent, openPath, lookNow }) {
+// Why the switch is greyed out, keyed by the reason main.cjs reports.
+const UNAVAILABLE = {
+    'need-life': { title: '需要人生存档', detail: '在启动器里给角色新建或选择一个“人生”再进入，就能开启' },
+    'need-entry': { title: '需要从世界进入', detail: '在启动器里选这段人生和一个世界进入，就能开启' },
+    'legacy-life': { title: '旧人生尚未升级', detail: '这段人生建于屏幕观察之前，还在用旧服务；新建一个人生可以使用' },
+    reenter: { title: '需要重新进入', detail: '在启动器里先退出这个世界，再重新进入' },
+};
+
+function createObserveControls({ file, available, unavailableHint = null, onChange, requestConsent, openPath, lookNow }) {
     let settings = defaultSettings();
     let pending = false;
     let looking = false;
@@ -97,7 +105,11 @@ function createObserveControls({ file, available, onChange, requestConsent, open
     function menu() {
         const current = state();
         const active = current.enabled && current.consented;
-        return { label: '屏幕观察', submenu: [
+        // Say why the switch is greyed out instead of leaving it silent.
+        const reason = available ? null : UNAVAILABLE[unavailableHint] ?? UNAVAILABLE.reenter;
+        const hint = available ? [] : [{ label: reason.detail, enabled: false }, { type: 'separator' }];
+        return { label: available ? '屏幕观察' : `屏幕观察（${reason.title}）`, submenu: [
+            ...hint,
             { label: '开启屏幕观察', type: 'checkbox', checked: current.enabled, enabled: available, click: item => enable(item.checked) },
             { label: '让她看一眼', enabled: active && !current.paused, click: lookNow },
             { label: '允许她看截图（发给模型）', type: 'checkbox', checked: current.vision, enabled: active,

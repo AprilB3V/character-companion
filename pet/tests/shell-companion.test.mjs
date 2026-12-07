@@ -90,7 +90,8 @@ async function shell(env = {}, saved = legacyState) {
     };
     openShells.add(result.quit);
     result.item = label => result.menu.find(item => item.label === label);
-    result.observeItem = label => result.item('屏幕观察').submenu.find(item => item.label === label);
+    result.observeMenu = () => result.menu.find(item => item.label?.startsWith('屏幕观察'));
+    result.observeItem = label => result.observeMenu().submenu.find(item => item.label === label);
     return result;
 }
 
@@ -393,9 +394,13 @@ test('tray, file edits and the pause shortcut update persisted observation polic
 });
 
 test('observation stays off without a token, on another origin, and for the original save', async () => {
-    for (const override of [{ JINGJING_OBSERVE_TOKEN: '' }, { JINGJING_RELAY_ORIGIN: 'http://example.test' }, { CL_COMPANION_SAVE_ID: '' }]) {
+    const titles = new Map([['JINGJING_OBSERVE_TOKEN', '需要重新进入'], ['JINGJING_RELAY_ORIGIN', '需要重新进入'],
+        ['CL_COMPANION_SAVE_ID', '需要人生存档'], ['CL_COMPANION_ENTRY', '需要从世界进入'], ['CL_COMPANION_LIFE_LEGACY', '旧人生尚未升级']]);
+    for (const override of [{ JINGJING_OBSERVE_TOKEN: '' }, { JINGJING_RELAY_ORIGIN: 'http://example.test' }, { CL_COMPANION_SAVE_ID: '' },
+        { CL_COMPANION_ENTRY: '' }, { CL_COMPANION_LIFE_LEGACY: '1' }]) {
         const runtime = await shell({ ...observeEnv, ...override });
         assert.equal(runtime.observeItem('开启屏幕观察').enabled, false);
+        assert.equal(runtime.observeMenu().label, `屏幕观察（${titles.get(Object.keys(override)[0])}）`);
         runtime.observeItem('开启屏幕观察').click({ checked: true });
         runtime.send('observeConsent', true);
         runtime.shortcuts.get('Control+Alt+O')();
