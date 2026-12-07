@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { claimNamedLifeOwner } from './named-life-owner.mjs';
 import { desktopOwnerSubject } from './desktop-character.mjs';
+import { SOURCE_REF_PREFIX } from './memory-bridge.mjs';
 import { validFrameImage } from './observe-relay/input.mjs';
 import { balanceReply, checkedCapability, checkedTradeReply, claimsTradeCapability, playerTradeMention, selectActions, tradeQuestion } from './trade-reply.mjs';
 import { actionSentence, capabilityText, ownerKey, receiptAction, tradePermission, TRADE_RULE, TradeJournal } from './trade-context.mjs';
@@ -145,11 +146,13 @@ function resolveOwner(runtime, subject) {
     return { life: runtime.runtimeManager.get(owner.id) };
 }
 
+function desktopMemoryRow(memory) {
+    return { id: memory.id, kind: 'memory', sourceRef: memory.sourceRef || memory.id, sourceWorld: 'desktop', shared: false };
+}
+
 function initialState(workspace) {
     // Existing named desktop lives had one verified principal and no game reader.
-    const items = workspace.memory.list({ limit: ALL }).map(memory => ({
-        id: memory.id, kind: 'memory', sourceRef: memory.sourceRef || memory.id, sourceWorld: 'desktop', shared: false,
-    }));
+    const items = workspace.memory.list({ limit: ALL }).map(desktopMemoryRow);
     for (const promise of workspace.motivation.commitments()) {
         const candidates = items.filter(row => {
             const memory = workspace.memory.get(row.id);
@@ -233,7 +236,20 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             shared: row.shared, text: action ? actionSentence(action) : promise?.text ?? memory.content, ...(promise && { status: promise.status }),
             ...(action && { runId: row.receipt.runId, action }) };
     }
-    const visible = (channel = entry) => state.items.filter(row => row.shared || row.sourceWorld === channel).map(view).filter(Boolean);
+    function channelRows(channel) {
+        const rows = state.items.filter(row => row.shared || row.sourceWorld === channel);
+        if (!generic && channel === 'desktop') {
+            // The bridge writes independently of chat. Only explicit shares need a persistent world entry.
+            const indexed = new Set(state.items.map(row => row.id));
+            for (const memory of workspace.memory.list({ tags: ['from:qq'], limit: ALL }).reverse()) {
+                if (memory.origin === 'import' && memory.sourceRef?.startsWith(SOURCE_REF_PREFIX) && !indexed.has(memory.id)) {
+                    rows.push(desktopMemoryRow(memory));
+                }
+            }
+        }
+        return rows;
+    }
+    const visible = (channel = entry) => channelRows(channel).map(view).filter(Boolean);
     const status = () => ({ character: { id: pack.template.id, name: pack.template.profile.name },
         memories: visible().filter(item => workspace.memory.get(item.id)?.deletedAtSim === null).length, instanceId });
     function storeItem({ kind, text, sourceRef, shared = false, receipt, promiseId, input, channel = entry }) {
@@ -297,9 +313,13 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         return { scene };
     }
     function share(body) {
-        const row = state.items.find(item => item.id === field(body.id) && item.sourceWorld === entry);
+        const id = field(body.id);
+        const row = channelRows(entry).find(item => item.id === id && item.sourceWorld === entry);
         if (!row || !view(row)) fail(404, '当前入口没有这条经历。');
-        if (!row.shared) commit(() => { row.shared = true; });
+        if (!row.shared) commit(() => {
+            row.shared = true;
+            if (!state.items.includes(row)) state.items.push(row);
+        });
         return { item: view(row) };
     }
     function currentScene() {

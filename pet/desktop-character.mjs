@@ -7,6 +7,7 @@ import { loadCatalog } from './launcher/catalog.mjs';
 import { loadCharacterCore, loadOwnerConsole } from './launcher/character-core.mjs';
 import { loadSave } from './launcher/instance-saves.mjs';
 import { seedDescription } from './launcher/personality-points.mjs';
+import { startMemoryBridge } from './memory-bridge.mjs';
 import { inspectNamedLifeOwner, verifyNamedLifeDatabase } from './named-life-owner.mjs';
 
 // Both desktop and shop sessions inherit the identity used by the original desktop save.
@@ -165,15 +166,17 @@ export async function startDesktopKernel(modelStatus) {
         modelId: core.packModelId(pack.manifest),
     });
     let ownerConsole;
+    const selfUrls = [];
     try {
         if (process.env.CHARACTERLIFE_CONSOLE_TOKEN) {
             const { createConsoleServer } = await loadOwnerConsole();
             ownerConsole = createConsoleServer({ runtime, token: process.env.CHARACTERLIFE_CONSOLE_TOKEN,
                 port: Number(process.env.CHARACTERLIFE_CONSOLE_PORT || 8788),
                 label: (binding.entry === 'probably-stolen' ? '当铺' : '桌面') + ' · ' + pack.template.profile.name + ' · ' + (binding.saveId || '原始档') });
-            await ownerConsole.listen();
+            selfUrls.push((await ownerConsole.listen()).url);
         }
         const address = await api.listen();
+        selfUrls.push(address.url);
         if (bridgeToken && api.bridgeIdentity) {
             const file = join(dataDir, 'dsh-binding.json');
             const temp = file + '.' + bridgeToken.slice(0, 12) + '.tmp';
@@ -187,7 +190,15 @@ export async function startDesktopKernel(modelStatus) {
         runtime.close();
         throw error;
     }
-    const stop = () => { void Promise.all([api.close(), ownerConsole?.close()]).finally(() => { runtime.close(); process.exit(0); }); };
+    const memoryBridge = binding.characterId === 'jingjing' && binding.entry !== 'probably-stolen'
+        ? startMemoryBridge({ runtime, subject, selfUrls }) : null;
+    const stop = () => {
+        void Promise.all([memoryBridge?.then(stopBridge => stopBridge()), api.close(), ownerConsole?.close()]).finally(async () => {
+            await runtime.close();
+            process.exit(0);
+        });
+    };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    await memoryBridge;
 }

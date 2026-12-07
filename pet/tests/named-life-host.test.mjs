@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { listenSafeEndpoint } from './support/listen-safe.mjs';
-import { jingjingPackDirectory, loadCharacterCore } from '../launcher/character-core.mjs';
+import { jingjingPackDirectory, loadCharacterCore, loadOwnerConsole } from '../launcher/character-core.mjs';
 import { createNamedLifeHost } from '../named-life-host.mjs';
+import { startMemoryBridge } from '../memory-bridge.mjs';
 import { readNativeReply } from '../native-stream.mjs';
 import { desktopOwnerSubject } from '../desktop-character.mjs';
 import { inspectNamedLifeOwner } from '../named-life-owner.mjs';
@@ -655,6 +656,78 @@ test('an unrelated trade question can still create the player\'s original promis
     assert.equal((await host.call('/v1/messages', { body: { text } })).code, 200);
     const { items } = (await host.call('/v1/companion/items')).data;
     assert.ok(items.some(item => item.kind === 'promise' && item.text === text && !item.shared));
+});
+
+test('QQ notes imported after startup reach desktop chat and require a desktop share to reach the shop', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'jingjing-qq-notes-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const dbPath = join(dir, 'characterlife.db');
+    const qq = '123456';
+    const qqPath = join(home, 'onebot.db');
+    const calls = [];
+    let host;
+    const source = openRuntime(qqPath, []);
+    const { createConsoleServer } = await loadOwnerConsole();
+    const token = 'test-console-qq-notes';
+    const server = createConsoleServer({ runtime: source, token, port: 0 });
+    t.after(async () => {
+        await host?.close();
+        await server.close();
+        await source.close();
+        await rm(home, { recursive: true, force: true });
+    });
+    const { url } = await server.listen();
+    function updateQQ(change) {
+        const owner = source.identityService.resolveOrCreate('onebot', core.anonymizeUserId(qq)).instance;
+        return change(source.runtimeManager.get(owner.id).workspace);
+    }
+    async function enter(entry) {
+        await host?.close();
+        host = null;
+        host = await openHost(dbPath, A, entry, calls);
+    }
+    async function sync() {
+        const logs = [];
+        const stop = await startMemoryBridge({ runtime: host.runtime, subject: desktopOwnerSubject(A), env: {
+            JINGJING_MEMORY_BRIDGE_URL: url, JINGJING_MEMORY_BRIDGE_TOKEN: token, JINGJING_MEMORY_BRIDGE_QQ: qq, JINGJING_MEMORY_BRIDGE_INTERVAL_MIN: '0',
+        }, log: line => logs.push(line) });
+        await stop();
+        return logs.join('\n');
+    }
+    const items = async () => (await host.call('/v1/companion/items')).data.items;
+    const recall = async () => {
+        const result = await host.call('/v1/messages', { body: { text: '还记得我的杯子是什么颜色吗？' } });
+        assert.equal(result.code, 200);
+        return calls.at(-1).messages.map(message => message.content).join('\n');
+    };
+    await enter('desktop');
+    assert.deepEqual(await items(), []);
+    const note = await updateQQ(workspace => workspace.writeMemory({ title: '杯子', content: '我的杯子是孔雀蓝。', kind: 'user',
+        status: 'fact', origin: 'user_message' }, core.OWNER_ACTOR, 'test:cup'));
+    assert.ok(note.written);
+    assert.match(await sync(), /导入 1/);
+    const [copy] = await items();
+    assert.equal(copy.sourceRef, 'bridge:onebot:' + note.entryId);
+    assert.equal(copy.shared, false);
+    assert.match(await recall(), /孔雀蓝/);
+    await enter(SHOP);
+    assert.deepEqual(await items(), []);
+    assert.doesNotMatch(await recall(), /孔雀蓝/);
+    assert.equal((await host.call('/v1/companion/share', { body: { id: copy.id } })).code, 404);
+    await enter('desktop');
+    assert.equal((await host.call('/v1/companion/share', { body: { id: copy.id } })).data.item.shared, true);
+    assert.deepEqual((await items()).map(item => item.id), [copy.id]);
+    await enter(SHOP);
+    assert.deepEqual((await items()).map(item => item.id), [copy.id]);
+    assert.match(await recall(), /孔雀蓝/);
+    await enter('desktop');
+    assert.ok(await updateQQ(workspace => workspace.deleteMemory(note.entryId, core.OWNER_ACTOR)));
+    assert.match(await sync(), /删除 1/);
+    assert.deepEqual(await items(), []);
+    assert.doesNotMatch(await recall(), /孔雀蓝/);
+    await enter(SHOP);
+    assert.deepEqual(await items(), []);
 });
 
 test('a legacy named desktop memory stays available only at its verified origin', async t => {
