@@ -136,7 +136,8 @@ export async function startDesktopKernel(modelStatus) {
         budget: { memoryLimit: 8, memoryBudgetChars: 1800 },
         modelSettingsPath: demo ? null : join(dataDir, 'model-settings.json'), thinkProvider: null,
         thinkWithChat: !demo && !!binding.entry && (binding.entry === 'probably-stolen' || guard?.fresh || guard?.enrolled),
-        webSearch: null, social: false, conduct: false,
+        // Web search follows Core's env (CHARACTERLIFE_WEB_SEARCH, on by default); the offline demo never searches.
+        webSearch: demo ? null : undefined, social: false, conduct: false,
     });
     const { platformUserId } = subject;
     const bridgeEnabled = !demo && binding.entry === 'desktop' && binding.characterId !== 'jingjing';
