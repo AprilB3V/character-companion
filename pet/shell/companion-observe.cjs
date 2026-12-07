@@ -10,9 +10,9 @@ function observationPolicy(settings) {
 
 // Why the switch is greyed out, keyed by the reason main.cjs reports.
 const UNAVAILABLE = {
-    'need-life': { title: '需要人生存档', detail: '在启动器里给角色新建或选择一个“人生”再进入，就能开启' },
-    'need-entry': { title: '需要从世界进入', detail: '在启动器里选这段人生和一个世界进入，就能开启' },
-    'legacy-life': { title: '旧人生尚未升级', detail: '这段人生建于屏幕观察之前，还在用旧服务；新建一个人生可以使用' },
+    'need-life': { title: '需要新开一段', detail: '在启动器的桌面闲聊里「新开一段」相处再进入，就能开启' },
+    'need-entry': { title: '需要从世界进入', detail: '在启动器里选好世界和这段相处记录，再进入就能开启' },
+    'legacy-life': { title: '旧记录还没升级', detail: '这段相处记录还在用旧服务。想用屏幕观察，请在桌面闲聊里「新开一段」' },
     reenter: { title: '需要重新进入', detail: '在启动器里先退出这个世界，再重新进入' },
 };
 

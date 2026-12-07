@@ -1,8 +1,8 @@
 # Windows 安装
 
-第四批本地候选可直接解压后双击 `CharacterCompanion.cmd`。安装到当前用户目录并创建桌面快捷方式，用候选 ZIP 同目录的 `Install.cmd`。安装器校验 ZIP 的 SHA-256、所选清单及每个文件，完成后进入启动器。启动器主页可进入模型设置、角色库与原生 DSH 工作区。[菜单流程](launcher.md)
+从 [Releases](https://github.com/AprilB3V/character-companion/releases) 下载 Windows x64 便携版 ZIP，完整解压后双击 `CharacterCompanion.cmd` 即可打开启动器。也可以把同一 Release 的 `Install.cmd`、`Install-Local.ps1` 和 `SHA256SUMS.txt` 放在 ZIP 同目录，双击 `Install.cmd` 安装。安装器会校验 ZIP 的 SHA-256 和清单里每个文件的哈希。[启动器菜单](launcher.md)
 
-源码检出双击仓库的 `install.cmd` 安装锁定依赖，或运行 `install.cmd --non-interactive`。显式 `--portable` 保留历史公开 rc.4 下载入口；第四批离线安装使用随候选提供的 ZIP 和脚本。
+如果手头已有仓库源码，在根目录运行 `install.cmd --portable` 即可下载并安装公开便携版。要从源码安装依赖，双击仓库的 `install.cmd`，或运行 `install.cmd --non-interactive`。
 
 ## 开发者从源码安装
 

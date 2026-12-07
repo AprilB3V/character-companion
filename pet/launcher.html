@@ -124,6 +124,8 @@
     .checks .bad::before { content: "✖"; color: var(--cl-danger); }
     .checks button { margin-left: 6px; font-size: 13px; }
 
+    #lifePanel:has(details[open]) #defaultLifeHint { display: none; }
+
     /* per-world settings, below the world cards */
     .settings-panel { margin-top: 24px; background: var(--cl-card); border: var(--cl-line-w) solid var(--cl-ink); border-radius: var(--cl-radius); box-shadow: var(--cl-shadow); padding: 14px 18px 10px; }
     .settings-panel h3 { margin: 0 0 4px; font-size: 17px; }
@@ -216,9 +218,13 @@
         </div>
         <div class="ed-panel" id="qqPanel"><h3>QQ 机器人 <span class="exp">高级</span></h3>
             <div id="qqList"></div>
-            <form id="qqForm"><label>已有服务配置档 <select id="qqProfile" required></select></label>
+            <form id="qqForm" hidden><label>已有服务配置档 <select id="qqProfile" required></select></label>
                 <button class="btn" type="submit">登记 QQ 服务</button></form>
+            <p id="qqSetup" class="ed-hint" hidden>先另外安装 CharacterLife Core，配好 OneBot 网关（如 NapCat）。
+                把环境变量 <code>CL_QQ_CORE_DIR</code> 设为这个 Core 的目录，再重开启动器。
+                <a href="https://github.com/AprilB3V/CharacterLife/blob/main/docs/ONEBOT_SETUP.md" target="_blank" rel="noopener noreferrer">OneBot 接入说明 ↗</a></p>
             <p id="qqHint"></p>
+            <p class="ed-hint">QQ 里的角色使用 Core 自己的记忆，和桌面这段相处目前不互通。</p>
         </div>
         <div id="managementNotice" role="status"></div>
         <button class="btn" id="refreshManagement">刷新运行状态</button>
@@ -373,6 +379,7 @@
             <h3>接着哪段相处？</h3>
             <p class="ed-hint">每段相处有各自的记忆和关系。想让 TA 从头认识你，就新开一段。</p>
             <label class="ed-field">相处记录 <select id="lifeSelect"></select></label>
+            <p id="defaultLifeHint" class="ed-hint" hidden>默认这段不支持屏幕观察；想让 TA 看屏幕，请新开一段。</p>
             <p id="shopLifeHint" class="sub" hidden>自动买卖只对这段相处和它关联的游戏局生效。</p>
             <details><summary>新开一段</summary>
                 <label class="ed-field">给这段相处起个名字 <input id="lifeName" maxlength="60" autocomplete="off" placeholder="比如：夏天、第二周目"></label>
@@ -594,6 +601,7 @@ function updateWorldSelection() {
     const w = world(state.worldId);
     const shopLife = c?.id === 'jingjing' && w?.id === 'probably-stolen';
     $('lifePanel').hidden = state.browseOnly || !c || (w?.kind !== 'desktop' && w?.kind !== 'dsh-bridge' && !shopLife);
+    $('defaultLifeHint').hidden = w?.id !== 'desktop' || Boolean(state.saveId);
     $('shopLifeHint').hidden = !shopLife || !state.saveId;
     if (!$('lifePanel').hidden) {
         const saves = c.saves ?? [];
@@ -743,6 +751,8 @@ async function refreshManagement() {
     const choices = services.choices.filter(id => !services.items.some(item => item.profile === id));
     $('qqProfile').replaceChildren(...choices.map(id => el('option', { value: id }, id)));
     $('qqForm').hidden = !choices.length;
+    $('qqSetup').hidden = !services.needsSetup;
+    $('qqHint').hidden = !!services.needsSetup;
     $('qqHint').textContent = services.message || (services.items.length || choices.length ? 'QQ 使用原有角色、人生和群聊配置。' : '在 QQ 的 Core 目录中准备 OneBot 配置档后刷新。');
 }
 async function qqAction(action, profile) {

@@ -395,7 +395,7 @@ test('tray, file edits and the pause shortcut update persisted observation polic
 
 test('observation stays off without a token, on another origin, and for the original save', async () => {
     const titles = new Map([['JINGJING_OBSERVE_TOKEN', '需要重新进入'], ['JINGJING_RELAY_ORIGIN', '需要重新进入'],
-        ['CL_COMPANION_SAVE_ID', '需要人生存档'], ['CL_COMPANION_ENTRY', '需要从世界进入'], ['CL_COMPANION_LIFE_LEGACY', '旧人生尚未升级']]);
+        ['CL_COMPANION_SAVE_ID', '需要新开一段'], ['CL_COMPANION_ENTRY', '需要从世界进入'], ['CL_COMPANION_LIFE_LEGACY', '旧记录还没升级']]);
     for (const override of [{ JINGJING_OBSERVE_TOKEN: '' }, { JINGJING_RELAY_ORIGIN: 'http://example.test' }, { CL_COMPANION_SAVE_ID: '' },
         { CL_COMPANION_ENTRY: '' }, { CL_COMPANION_LIFE_LEGACY: '1' }]) {
         const runtime = await shell({ ...observeEnv, ...override });

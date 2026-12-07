@@ -9,6 +9,12 @@ import { createRequire } from 'node:module';
 import { bundledAllow } from './plugins-allow.mjs';
 import { findReleaseFindings, loadLocalTerms } from './redact.mjs';
 
+if (process.argv[2] === '--zip-only') {
+    if (process.argv.length !== 5) throw new Error('Usage: node tools/build-release.mjs --zip-only <source-directory> <output.zip>');
+    createReleaseZip(resolve(process.argv[3]), resolve(process.argv[4]));
+    process.exit(0);
+}
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = '0.1.0-rc.5';
 const NODE_VERSION = '26.7.0';
@@ -29,6 +35,22 @@ function git(directory, args) {
 function archiveCommand(command, env) {
     const prefix = '$ErrorActionPreference = "Stop"; $env:PSModulePath = [IO.Path]::Combine($PSHOME, "Modules") + [IO.Path]::PathSeparator + $env:PSModulePath';
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', prefix + '\n' + command], { env: { ...process.env, ...env } });
+}
+
+function createReleaseZip(sourceDir, zipPath) {
+    archiveCommand(String.raw`[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($env:CC_SOURCE, $env:CC_ZIP, [IO.Compression.CompressionLevel]::Optimal, $true)
+$archive = [IO.Compression.ZipFile]::OpenRead($env:CC_ZIP)
+try {
+    foreach ($entry in $archive.Entries) {
+        if ($entry.FullName.Contains('\')) {
+            throw "ZIP entry contains a backslash: $($entry.FullName)"
+        }
+    }
+} finally {
+    $archive.Dispose()
+}`, { CC_SOURCE: sourceDir, CC_ZIP: zipPath });
 }
 
 async function extract(zipPath, destination) {
@@ -192,8 +214,7 @@ const manifest = {
 };
 await writeFile(join(packageDir, 'release-manifest.json'), JSON.stringify(manifest, null, 4));
 const zipPath = join(outputDir, packageName + '.zip');
-archiveCommand('Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::CreateFromDirectory($env:CC_SOURCE, $env:CC_ZIP, [IO.Compression.CompressionLevel]::Optimal, $true)',
-    { CC_SOURCE: packageDir, CC_ZIP: zipPath });
+createReleaseZip(packageDir, zipPath);
 const checksum = createHash('sha256').update(await readFile(zipPath)).digest('hex');
 await writeFile(join(outputDir, 'SHA256SUMS.txt'), checksum + '  ' + packageName + '.zip\n');
 await cp(join(rootSnapshot.destination, 'tools/install-public.ps1'), join(outputDir, 'Install-Local.ps1'));

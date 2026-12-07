@@ -110,7 +110,9 @@ test('requirement checks: hard failures block, soft ones only warn', async () =>
         assert.equal((await checkWorld({ requires: ['game-reader'] }, context)).checks[0].label, '游戏运行中');
         const old = new Date(Date.now() - 60_000);
         await utimes(context.gameStatePaths[0], old, old);
-        assert.match((await checkWorld({ requires: ['game-reader'] }, context)).checks[0].label, /游戏还没开/);
+        result = await checkWorld({ requires: ['game-reader'] }, context);
+        assert.equal(result.canEnter, true, 'a stale game snapshot does not block entering');
+        assert.deepEqual(result.checks[0], { id: 'game-reader', ok: false, level: 'soft', label: '游戏还没开（打开后自动连上）' });
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
