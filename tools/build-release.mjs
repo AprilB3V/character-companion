@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +87,16 @@ async function compileCore(directory) {
             });
             await writeFile(path.slice(0, -3) + '.js', result.outputText);
         }
+    }
+}
+
+// Upstream runtime archives carry old timestamps (Electron's are 1980-01-01). Temp cleaners such as
+// Windows Storage Sense delete "old" files, so stamp the bundled runtimes with the build time.
+async function stampTree(directory, time) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) await stampTree(path, time);
+        await utimes(path, time, time);
     }
 }
 
@@ -205,6 +215,8 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
 ].join('\n')], {
     env: { ...process.env, CC_ARCHIVE: nodeZip, CC_DESTINATION: join(packageDir, 'runtime/node'), CC_NODE_PREFIX: 'node-v' + NODE_VERSION + '-win-x64' },
 });
+const buildTime = new Date();
+for (const runtimeDir of ['pet/node_modules', 'runtime']) await stampTree(join(packageDir, runtimeDir), buildTime);
 const manifest = {
     version: VERSION, platform: 'win-x64', nodeVersion: NODE_VERSION,
     electronVersion: (await readFile(join(packageDir, 'pet/node_modules/electron/dist/version'), 'utf8')).trim(),
