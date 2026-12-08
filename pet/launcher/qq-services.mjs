@@ -17,7 +17,7 @@ export function qqServices(root, home) {
         }
     }
     async function deployment() {
-        if (!core) throw new Error('请将 CL_QQ_CORE_DIR 指向已有 QQ 服务的 Core 目录，再打开启动器。');
+        if (!core) throw new Error('请先设置 QQ 机器人的 Core 目录。');
         const source = await realpath(core);
         const profiles = resolve(process.env.CL_ONEBOT_PROFILES_DIR || join(source, 'data', 'profiles'));
         return { source, id: createHash('sha256').update(JSON.stringify([source, profiles])).digest('hex') };
@@ -43,6 +43,7 @@ export function qqServices(root, home) {
     }
     return {
         async list() {
+            if (!core) return { needsSetup: true, choices: [], items: [] };
             const { profiles } = await entries();
             const choices = await control('profiles');
             const items = await Promise.all(profiles.map(async profile => {

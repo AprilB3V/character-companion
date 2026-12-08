@@ -43,7 +43,7 @@ async function gameReader({ gameStatePaths = DEFAULT_GAME_STATE_PATHS, now = Dat
     }
     if (newest === null) return { ok: false, level: 'soft', label: '还没装游戏读取模组（可先进入，之后自动连上）', fix: 'reader' };
     if (now - newest <= GAME_LIVE_MS) return { ok: true, level: 'soft', label: '游戏运行中' };
-    return { ok: true, level: 'soft', label: '游戏还没开' };
+    return { ok: false, level: 'soft', label: '游戏还没开（打开后自动连上）' };
 }
 
 const CHECKS = { 'model-config': modelConfig, 'overlay-window': overlayWindow, 'game-reader': gameReader, 'dsh-profile': profileCheck };

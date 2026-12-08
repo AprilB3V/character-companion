@@ -1,9 +1,10 @@
-Character Companion · M1 第四批 QQ 与管理后台补充版 · Windows x64
+Character Companion · Windows x64 便携版
 
-解压整个 ZIP，双击 CharacterCompanion.cmd。若需要安装和桌面快捷方式，用 ZIP 旁的 Install.cmd。便携版可单独运行 CharacterCompanion.cmd shortcut。
-打开「管理后台 · QQ」→「配置伴侣默认模型」，在 CL Console 测试连接并启用。第一次可以直接配置。返回主菜单，选角色、世界和人生后进入。「继续」恢复上次的选择。
-活动人生的后台可单独切换回复模型。已安装 OneBot 时，在管理页登记已有 QQ 配置档。便携目录外的 QQ Core 用 CL_QQ_CORE_DIR 指定，需含补充版的 scripts/cl.ts。打开后台会核实运行服务。QQ 保留原有人生。
-内置鲸鲸可进桌面和深空当铺。自建角色可进桌面；命名人生可接 DSH CL 聊天桥。进入桥后点「打开 DSH 聊天」。退出桥可保留宿主，停止宿主后继续会重新绑定。专用桥需要本机安装 DSH。
-首页「原生 DSH 工作区」登记已登录的网页地址。用原浏览器打开即可保留原生模型、工具和会话。
-点击「退出启动器」只关闭菜单。停止受管服务用菜单中的停止按钮或 Stop.cmd。
-数据默认在 %LOCALAPPDATA%\CharacterCompanion。模型请求发送至所配置的模型服务。此包仅供本地验收。
+完整解压 ZIP，双击 CharacterCompanion.cmd 打开启动器。也可以用 ZIP 同目录的 Install.cmd 安装。
+点首页「去设置模型」或底部「模型设置」，再点「打开模型设置」。选厂商、填好连接信息，测试连接后保存并启用。
+回到首页点「开始 · 选择角色」，选好角色和世界，再选相处记录或「新开一段」。下次点「继续」就能接着聊。
+想让 TA 看屏幕，请在「桌面闲聊」里「新开一段」相处再进入。默认那段不支持屏幕观察。
+首页「高级」里有「QQ 机器人」和「DSH 工作区」。QQ 机器人需要另外安装 CharacterLife Core，配好 OneBot 网关。
+QQ 和桌面目前各有一段独立的记忆，互不相通。
+双击 Stop.cmd 可以停止伴侣和后台服务。
+数据默认在 %LOCALAPPDATA%\CharacterCompanion。模型请求发送至所配置的模型服务。

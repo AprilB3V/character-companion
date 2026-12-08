@@ -626,7 +626,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
     }
     async function route(req, signal) {
         const path = req.url;
-        if (req.method === 'GET' && (path === '/healthz' || path === '/health')) return { ok: healthy, service: 'characterlife' };
+        if (req.method === 'GET' && (path === '/healthz' || path === '/health')) return { ok: healthy, service: 'characterlife', namedLife: true };
         if (!healthy) fail(503, '请重新打开人生存档。');
         if (bridgeIdentity && req.headers.authorization === 'Bearer ' + bridgeToken) {
             if (core.inspectSaveFileId(guard.dbPath) !== bridgeIdentity.fileId) fail(409, '活动服务不再持有所选存档。');
