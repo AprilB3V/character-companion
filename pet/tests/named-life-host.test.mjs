@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { listenSafeEndpoint } from './support/listen-safe.mjs';
 import { jingjingPackDirectory, loadCharacterCore, loadOwnerConsole } from '../launcher/character-core.mjs';
-import { createNamedLifeHost } from '../named-life-host.mjs';
+import { createNamedLifeHost, proseReply } from '../named-life-host.mjs';
 import { startMemoryBridge } from '../memory-bridge.mjs';
 import { readNativeReply } from '../native-stream.mjs';
 import { desktopOwnerSubject } from '../desktop-character.mjs';
@@ -890,4 +890,15 @@ test('a life checkpoint failure after the mod receipt leaves one attributable me
     const carried = await items();
     assert.deepEqual(carried.map(row => [row.id, row.shared, row.action.actor, row.action.commandId]),
         [[item.id, true, 'self', order.commandId]]);
+});
+
+test('plain prose without an envelope is shown, a broken envelope never is', () => {
+    const parsed = text => core.parseEnvelope ? core.parseEnvelope(text) : { envelope: null, fallbackText: text.trim(), error: 'x' };
+    const prose = '没查到支持这说法的东西，所以先不认。';
+    assert.equal(proseReply({ text: prose, finishReason: 'stop' }, parsed(prose)), prose);
+    const quoted = '"看你是哪种人。\n核心是弹反"';
+    assert.equal(proseReply({ text: quoted, finishReason: 'stop' }, { envelope: null, fallbackText: quoted, error: 'bad control' }), '看你是哪种人。\n核心是弹反');
+    assert.equal(proseReply({ text: '{"reply":"半截', finishReason: 'stop' }, { envelope: null, fallbackText: '{"reply":"半截', error: 'x' }), '');
+    assert.equal(proseReply({ text: '一段被截断', finishReason: 'length' }, { envelope: null, fallbackText: '一段被截断', error: 'x' }), '');
+    assert.equal(proseReply({ text: '{"reply":"好"}', finishReason: 'stop' }, { envelope: { reply: '好' }, fallbackText: '好', error: null }), '');
 });

@@ -73,6 +73,16 @@ function recentForThought(turns, name) {
     ]);
 }
 
+// Same rule as Core's conversation service (F4): plain prose without an envelope is shown,
+// a broken envelope (JSON head, fence, or cut off by the length limit) never is.
+export function proseReply(response, parsed) {
+    if (parsed.envelope || !parsed.error) return '';
+    const head = String(response?.text ?? '').trimStart();
+    if (head.startsWith('{') || head.startsWith('```') || response?.finishReason === 'length') return '';
+    // A bare JSON string ("…") from non-JSON-mode retries: drop the wrapping quotes.
+    return parsed.fallbackText.trim().replace(/^"([^]*)"$/u, '$1').trim();
+}
+
 function replyWithLinks(reply, links) {
     return links ? reply + '\n' + links : reply;
 }
@@ -486,9 +496,9 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 (item.action?.itemName && text.includes(item.action.itemName)));
             const plan = dialoguePlan({ text, items: materials, signals, topic, lines, mode, scene, turns, brief, channel, screen,
                 lookData, searchMaterial: search?.material });
-            const { parsed } = await core.completeConversationReply(runtime.provider, { system: plan.system, messages: plan.messages, signal,
+            const { response, parsed } = await core.completeConversationReply(runtime.provider, { system: plan.system, messages: plan.messages, signal,
                 temperature: historical || capabilityOnly ? 0 : 0.7, maxTokens: 0 }, { plan, maxRetries: 1, retryTemperature: 0, retryEmpty: true });
-            reply = parsed.envelope?.reply?.trim() || (!parsed.error && parsed.fallbackText?.trim());
+            reply = parsed.envelope?.reply?.trim() || (!parsed.error && parsed.fallbackText?.trim()) || proseReply(response, parsed);
             replySource = 'model';
             if (!reply && capabilityOnly) { reply = capabilityText(mode); replySource = 'host'; }
             if (!reply) fail(502, '模型未返回可用回复。');
