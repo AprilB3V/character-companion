@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { request } from 'node:http';
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCatalog, validateCharacter, validateWorld, expandEnv, worldAllows, settingValues, settingsEnv, worldEnvKeys } from '../launcher/catalog.mjs';
 import { checkWorld } from '../launcher/checks.mjs';
 import { createSession, readState } from '../launcher/session.mjs';
+import { qqServices } from '../launcher/qq-services.mjs';
 import { pickPorts, isPortFree, portEnv, DEFAULT_PORTS } from '../launcher/ports.mjs';
 import { createServer } from 'node:net';
 
@@ -398,5 +400,144 @@ test('a changed setting applies on the next entry, restarting the running world'
         assert.deepEqual((await readState(statePath)).settings, { game: { 'game-actions': true } }, 'leaving keeps the saved settings');
     } finally {
         await rm(dir, { recursive: true, force: true });
+    }
+});
+
+const BRIDGE_PREFIX = 'JINGJING_MEMORY_BRIDGE_';
+const BRIDGE_OFF = { enabled: false, profile: null, qq: null, manual: false };
+const BRIDGE_ON = { enabled: true, profile: 'qq-a', qq: '123456', manual: false };
+
+async function fakeQq(t) {
+    const home = await mkdtemp(join(tmpdir(), 'launcher-qq-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const core = join(home, 'fake Core');
+    const configPath = join(home, 'custom', '.env.video.local');
+    const tokenFile = join(core, 'console token.txt');
+    const profiles = ['qq-a', 'qq-b', 'no-token'];
+    const describe = profile => ({
+        consolePort: profile === 'qq-b' ? 8888 : 8788,
+        consoleTokenFile: profile === 'no-token' ? null : tokenFile,
+    });
+    await mkdir(join(core, 'scripts'), { recursive: true });
+    await writeFile(tokenFile, 'test-secret-from-file');
+    const control = async (command, profile) => {
+        if (command === 'profiles') return profiles;
+        if (command === 'description' && profiles.includes(profile)) return describe(profile);
+        if (command === 'status' && profiles.includes(profile)) return { profile, status: 'stopped' };
+        throw new Error('Unexpected fake QQ command');
+    };
+    const service = qqServices(ROOT, home, { configPath, coreDir: core, control });
+    return { home, core, configPath, tokenFile, service, profiles, describe };
+}
+
+test('QQ bridge writes an unquoted token file path and preserves unrelated CRLF config', async t => {
+    const { configPath, tokenFile, service } = await fakeQq(t);
+    await service.register('qq-a');
+    await mkdir(dirname(configPath), { recursive: true });
+    const kept = '\ufeff# 用户的配置\r\nOTHER_MODE=local\r\n\r\n' +
+        'MULTILINE="keep\r\nJINGJING_MEMORY_BRIDGE_TOKEN=part of another value\r\n"\r\n' +
+        '# More settings\r\nJINGJING_MEMORY_BRIDGE_INTERVAL_MIN=3\r\n';
+    await writeFile(configPath, kept + BRIDGE_PREFIX + 'TOKEN=old-token\r\n');
+    assert.deepEqual(await service.enableBridge('qq-a', '123456'), BRIDGE_ON);
+    const saved = await readFile(configPath, 'utf8');
+    assert.equal(saved, kept + [
+        BRIDGE_PREFIX + 'URL=http://127.0.0.1:8788',
+        BRIDGE_PREFIX + 'TOKEN_FILE=' + tokenFile,
+        BRIDGE_PREFIX + 'QQ=123456',
+        '',
+    ].join('\r\n'));
+    const result = spawnSync(process.execPath, ['--env-file=' + configPath, '-p', 'process.env.JINGJING_MEMORY_BRIDGE_TOKEN_FILE'],
+        { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), tokenFile);
+    assert.deepEqual(await service.bridge(), BRIDGE_ON);
+});
+
+test('QQ bridge validates registration, owner number and console token file', async t => {
+    const { configPath, service } = await fakeQq(t);
+    await assert.rejects(() => service.enableBridge('qq-a', '123456'), /先登记/);
+    await service.register('qq-a');
+    await service.register('no-token');
+    for (const invalid of ['1234', '1234567890123', '12345a', '12345\n', 123456]) {
+        await assert.rejects(() => service.enableBridge('qq-a', invalid), /5–12 位纯数字/);
+    }
+    await assert.rejects(() => service.enableBridge('no-token', '123456'), /这个 QQ 配置档的后台没有用令牌文件（CTL_CONSOLE_TOKEN_FILE），暂时不能同步/);
+    await assert.rejects(() => readFile(configPath), { code: 'ENOENT' });
+});
+
+test('QQ bridge switches sources and forgetting the current source disables it', async t => {
+    const { home, configPath, service } = await fakeQq(t);
+    await service.register('qq-a');
+    await service.register('qq-b');
+    await service.enableBridge('qq-a', '123456');
+    await service.enableBridge('qq-b', '987654');
+    const switched = { enabled: true, profile: 'qq-b', qq: '987654', manual: false };
+    assert.deepEqual(await service.bridge(), switched);
+    assert.doesNotMatch(await readFile(configPath, 'utf8'), /8788|123456/);
+    await service.forget('qq-a');
+    assert.deepEqual(await service.bridge(), switched);
+    await service.forget('qq-b');
+    assert.deepEqual(await service.bridge(), BRIDGE_OFF);
+    assert.equal(await readFile(configPath, 'utf8'), '');
+    await assert.rejects(() => readFile(join(home, 'launcher', 'qq-bridge.json')), { code: 'ENOENT' });
+});
+
+test('QQ bridge detects manual overrides and disabling removes all five assignments', async t => {
+    const { configPath, service } = await fakeQq(t);
+    await service.register('qq-a');
+    await service.enableBridge('qq-a', '123456');
+    const managed = await readFile(configPath, 'utf8');
+    const kept = '# comment\r\nKEEP=unchanged';
+    await writeFile(configPath, kept + '\r\n' + managed +
+        'export ' + BRIDGE_PREFIX + 'TOKEN=manual-token # local edit\r\n' +
+        BRIDGE_PREFIX + 'INTERVAL_MIN=10');
+    assert.deepEqual(await service.bridge(), { enabled: true, profile: null, qq: '123456', manual: true });
+    await service.forget('qq-a');
+    assert.equal((await service.bridge()).manual, true);
+    assert.deepEqual(await service.disableBridge(), BRIDGE_OFF);
+    assert.equal(await readFile(configPath, 'utf8'), kept + '\r\n');
+});
+
+test('launcher QQ bridge route round-trips public status without a token or token file path', async t => {
+    const { home, core, configPath, tokenFile, profiles, describe } = await fakeQq(t);
+    await writeFile(join(core, 'scripts', 'cl.ts'), [
+        'const [command, profile] = process.argv.slice(2);',
+        'const responses = ' + JSON.stringify({
+            'manage-profiles': profiles,
+            'manage-description': describe('qq-a'),
+            'manage-status': { profile: 'qq-a', status: 'stopped' },
+        }) + ';',
+        'if (!(command in responses) || (command !== "manage-profiles" && profile !== "qq-a")) process.exit(1);',
+        'console.log(JSON.stringify(responses[command]));',
+    ].join('\n'));
+    const { child, port, session } = await startApp({
+        CHARACTER_COMPANION_HOME: home, CHARACTER_COMPANION_CONFIG: configPath, CL_QQ_CORE_DIR: core,
+    });
+    try {
+        async function api(path, body) {
+            const response = await fetch('http://127.0.0.1:' + port + path, {
+                method: body ? 'POST' : 'GET',
+                headers: { 'X-Launcher-Token': session, 'Content-Type': 'application/json' },
+                body: body ? JSON.stringify(body) : undefined,
+            });
+            const data = await response.json();
+            assert.equal(response.status, 200, JSON.stringify(data));
+            const serialized = JSON.stringify(data);
+            assert.ok(!serialized.includes(JSON.stringify(tokenFile).slice(1, -1)));
+            assert.doesNotMatch(serialized, /test-secret-from-file|consoleTokenFile|TOKEN_FILE/);
+            return data;
+        }
+        assert.equal((await api('/api/qq/register', { profile: 'qq-a' })).ok, true);
+        assert.deepEqual((await api('/api/management')).bridge, BRIDGE_OFF);
+        const enabled = await api('/api/qq/bridge', { profile: 'qq-a', qq: '123456', enabled: true });
+        assert.deepEqual(enabled, { ok: true, bridge: BRIDGE_ON });
+        assert.deepEqual((await api('/api/management')).bridge, BRIDGE_ON);
+        const disabled = await api('/api/qq/bridge', { profile: 'qq-a', enabled: false });
+        assert.deepEqual(disabled, { ok: true, bridge: BRIDGE_OFF });
+        assert.deepEqual((await api('/api/management')).bridge, BRIDGE_OFF);
+    } finally {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited;
     }
 });

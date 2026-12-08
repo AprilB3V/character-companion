@@ -8,6 +8,7 @@
 # For an installed launcher, set these keys in %CHARACTER_COMPANION_HOME%\config\.env.video.local (see docs/memory-bridge.md).
 # $env:JINGJING_MEMORY_BRIDGE_URL = 'http://127.0.0.1:8788'  # Running QQ console, not the desktop console.
 # $env:JINGJING_MEMORY_BRIDGE_TOKEN = '<QQ console token>'  # From QQ Core data/console-token.txt or CHARACTERLIFE_CONSOLE_TOKEN.
+# $env:JINGJING_MEMORY_BRIDGE_TOKEN_FILE = 'C:\QQ Core\data\console-token.txt'  # Read on each sync when no direct token is set.
 # $env:JINGJING_MEMORY_BRIDGE_QQ = '123456789'
 # $env:JINGJING_MEMORY_BRIDGE_INTERVAL_MIN = '10'  # Use 0 to sync only at startup.
 

@@ -222,9 +222,10 @@
                 <button class="btn" type="submit">登记 QQ 服务</button></form>
             <p id="qqSetup" class="ed-hint" hidden>先另外安装 CharacterLife Core，配好 OneBot 网关（如 NapCat）。
                 把环境变量 <code>CL_QQ_CORE_DIR</code> 设为这个 Core 的目录，再重开启动器。
-                <a href="https://github.com/AprilB3V/CharacterLife/blob/main/docs/ONEBOT_SETUP.md" target="_blank" rel="noopener noreferrer">OneBot 接入说明 ↗</a></p>
+                <a href="https://github.com/AprilB3V/CharacterLife/blob/main/docs/ONEBOT_SETUP.md" target="_blank" rel="noopener noreferrer">OneBot 接入说明 ↗</a><br>
+                装好并登记后，可以在这里把主人 QQ 里的记忆同步到鲸鲸的桌面闲聊。</p>
             <p id="qqHint"></p>
-            <p class="ed-hint">QQ 里的角色使用 Core 自己的记忆，和桌面这段相处目前不互通。</p>
+            <p id="qqBridgeHint" class="ed-hint" hidden>只把主人 QQ 里的情景和用户记忆导入鲸鲸的桌面闲聊；重新进入桌面闲聊后生效。关掉后，已经导入的不会删除。</p>
         </div>
         <div id="managementNotice" role="status"></div>
         <button class="btn" id="refreshManagement">刷新运行状态</button>
@@ -733,6 +734,49 @@ async function enter(characterId = state.characterId, worldId = state.worldId, s
 function managementLink(target, params = {}) {
     return '/management/open?' + new URLSearchParams({ target, t: PAGE_SESSION, ...params });
 }
+function qqBridgeToggle(profile, bridge) {
+    const manual = profile === null;
+    const active = bridge.enabled && (manual ? bridge.manual : bridge.profile === profile);
+    const box = el('input', { type: 'checkbox', checked: active });
+    const status = manual ? '已在配置文件里手动设置' : active ? '已同步 · 主人 QQ ' + bridge.qq : '';
+    const label = el('label', { class: 'setting' }, box, el('span', { class: 'body' },
+        el('span', { class: 'name' }, '把 QQ 记忆同步到桌面'),
+        status ? el('small', {}, status) : null));
+    async function save(enabled, qq) {
+        const result = await run('正在更新 QQ 记忆同步', '/api/qq/bridge', { profile, qq, enabled }, $('managementNotice'));
+        if (result.ok) await refreshManagement();
+        return result.ok;
+    }
+    if (active) {
+        box.addEventListener('change', async () => {
+            box.disabled = true;
+            try {
+                if (!await save(false)) box.checked = true;
+            } finally {
+                box.disabled = false;
+            }
+        });
+        return label;
+    }
+    const input = el('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]{5,12}', maxlength: 12, required: true, autocomplete: 'off' });
+    const confirm = el('button', { class: 'btn', type: 'submit' }, '确定');
+    const form = el('form', { hidden: true }, el('label', {}, '主人 QQ 号 ', input), ' ', confirm);
+    box.addEventListener('change', () => {
+        form.hidden = !box.checked;
+        if (box.checked) input.focus();
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        box.disabled = confirm.disabled = true;
+        try {
+            await save(true, input.value);
+        } finally {
+            box.disabled = confirm.disabled = false;
+        }
+    });
+    return el('div', {}, label, form);
+}
+
 async function refreshManagement() {
     const data = await api('/api/management');
     if (!data.qq) return notice($('managementNotice'), 'bad', data.message);
@@ -743,16 +787,22 @@ async function refreshManagement() {
         href: managementLink('active', { boot: host.boot }) }, '单独为' + (character(host.character)?.name ?? '当前角色') + '（' + label + '）换模型 ↗') : '现在没有正在运行的角色。');
     const services = data.qq;
     const labels = { running: '运行中', stopped: '已关闭', conflict: '占用或归属不符', 'no-console': '运行中，后台不可用', missing: '配置不可用' };
-    $('qqList').replaceChildren(...services.items.map(item => el('p', {}, item.profile + ' · ' + labels[item.status] + ' ',
-        item.status === 'running' ? el('a', { target: '_blank', rel: 'noopener noreferrer', href: managementLink('qq', { profile: item.profile, boot: item.boot }) },
-            item.legacy ? '打开旧版后台（使用原令牌登录）' : '打开 QQ 后台') : null,
-        item.status === 'stopped' ? el('button', { class: 'btn', onclick: () => qqAction('start', item.profile) }, '启动已有 Bot') : null,
-        el('button', { class: 'link', onclick: () => qqAction('forget', item.profile) }, '取消登记'))));
+    const bridge = data.bridge;
+    const qqItems = services.items.map(item => el('div', {},
+        el('p', {}, item.profile + ' · ' + labels[item.status] + ' ',
+            item.status === 'running' ? el('a', { target: '_blank', rel: 'noopener noreferrer', href: managementLink('qq', { profile: item.profile, boot: item.boot }) },
+                item.legacy ? '打开旧版后台（使用原令牌登录）' : '打开 QQ 后台') : null,
+            item.status === 'stopped' ? el('button', { class: 'btn', onclick: () => qqAction('start', item.profile) }, '启动已有 Bot') : null,
+            el('button', { class: 'link', onclick: () => qqAction('forget', item.profile) }, '取消登记')),
+        bridge ? qqBridgeToggle(item.profile, bridge) : null));
+    if (bridge?.manual) qqItems.push(qqBridgeToggle(null, bridge));
+    $('qqList').replaceChildren(...qqItems);
     const choices = services.choices.filter(id => !services.items.some(item => item.profile === id));
     $('qqProfile').replaceChildren(...choices.map(id => el('option', { value: id }, id)));
     $('qqForm').hidden = !choices.length;
     $('qqSetup').hidden = !services.needsSetup;
     $('qqHint').hidden = !!services.needsSetup;
+    $('qqBridgeHint').hidden = !(bridge && services.items.length);
     $('qqHint').textContent = services.message || (services.items.length || choices.length ? 'QQ 使用原有角色、人生和群聊配置。' : '在 QQ 的 Core 目录中准备 OneBot 配置档后刷新。');
 }
 async function qqAction(action, profile) {

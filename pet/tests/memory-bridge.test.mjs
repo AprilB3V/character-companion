@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import test from 'node:test';
@@ -70,7 +70,7 @@ async function fixture(t) {
     const sync = async () => syncMemories({ ...getTarget(), source: await read() });
     const copies = () => getTarget().existingMemories
         .filter(entry => entry.sourceRef?.startsWith('bridge:onebot:'));
-    return { url, server, desktop, workspace, env, read, sync, copies, open, editSource, runtime };
+    return { directory, url, server, desktop, workspace, env, read, sync, copies, open, editSource, runtime };
 }
 
 test('imports only the bound OneBot account from a live console and preserves memory metadata', async t => {
@@ -271,4 +271,85 @@ test('redirects are not followed and failed rounds are retried after the default
     }
     t.mock.timers.tick(600_000);
     assert.deepEqual(calls, [['GET', '/api/instances'], ['GET', '/api/instances']]);
+});
+
+test('reads and trims the token file again after rotation', { timeout: 5000 }, async t => {
+    const { desktop, env, directory } = await fixture(t);
+    const tokenFile = join(directory, 'rotating token.txt');
+    await writeFile(tokenFile, '  first-token\r\n');
+    const calls = [];
+    const server = createServer((request, response) => {
+        calls.push(request.headers.authorization);
+        response.end('[]');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const log = [];
+    const retry = Promise.withResolvers();
+    const stop = await startMemoryBridge({ runtime: desktop, subject: SUBJECT, env: {
+        ...env,
+        JINGJING_MEMORY_BRIDGE_URL: 'http://127.0.0.1:' + server.address().port,
+        JINGJING_MEMORY_BRIDGE_TOKEN: undefined,
+        JINGJING_MEMORY_BRIDGE_TOKEN_FILE: tokenFile,
+        JINGJING_MEMORY_BRIDGE_INTERVAL_MIN: '1',
+    }, log(line) {
+        log.push(line);
+        if (log.length === 2) retry.resolve();
+    } });
+    try {
+        assert.deepEqual(calls, ['Bearer first-token']);
+        await writeFile(tokenFile, '\r\nsecond-token  ');
+        t.mock.timers.tick(60_000);
+        await retry.promise;
+        assert.deepEqual(calls, ['Bearer first-token', 'Bearer second-token']);
+    } finally {
+        await stop();
+    }
+});
+
+test('logs a missing token file and retries when it becomes available', { timeout: 5000 }, async t => {
+    const { desktop, env, directory, editSource, copies } = await fixture(t);
+    editSource(owner => write(owner, '恢复后导入'));
+    const tokenFile = join(directory, 'not present yet.txt');
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const lines = [];
+    const retry = Promise.withResolvers();
+    const stop = await startMemoryBridge({ runtime: desktop, subject: SUBJECT, env: {
+        ...env,
+        JINGJING_MEMORY_BRIDGE_TOKEN: '',
+        JINGJING_MEMORY_BRIDGE_TOKEN_FILE: tokenFile,
+        JINGJING_MEMORY_BRIDGE_INTERVAL_MIN: '1',
+    }, log(line) {
+        lines.push(line);
+        if (lines.length === 2) retry.resolve();
+    } });
+    try {
+        assert.match(lines[0], /同步失败.*令牌/);
+        assert.equal(copies().length, 0);
+        await writeFile(tokenFile, TOKEN);
+        t.mock.timers.tick(60_000);
+        await retry.promise;
+        assert.equal(copies().length, 1);
+    } finally {
+        await stop();
+    }
+});
+
+test('a blank or unreadable token file skips the round and a direct token takes precedence', async t => {
+    const { desktop, env, directory, editSource, copies } = await fixture(t);
+    editSource(owner => write(owner, '直接令牌导入'));
+    const tokenFile = join(directory, 'empty token.txt');
+    await writeFile(tokenFile, '\r\n ');
+    const lines = [];
+    const run = config => startMemoryBridge({ runtime: desktop, subject: SUBJECT, env: { ...env, ...config },
+        log: line => lines.push(line) });
+    await run({ JINGJING_MEMORY_BRIDGE_TOKEN: '', JINGJING_MEMORY_BRIDGE_TOKEN_FILE: tokenFile });
+    await run({ JINGJING_MEMORY_BRIDGE_TOKEN: '', JINGJING_MEMORY_BRIDGE_TOKEN_FILE: directory });
+    assert.equal(lines.length, 2);
+    for (const line of lines) assert.match(line, /同步失败.*令牌/);
+    assert.equal(copies().length, 0);
+    await writeFile(tokenFile, 'wrong-file-token');
+    await run({ JINGJING_MEMORY_BRIDGE_TOKEN_FILE: tokenFile });
+    assert.equal(copies().length, 1);
 });

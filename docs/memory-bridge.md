@@ -2,18 +2,28 @@
 
 鲸鲸可以把主人在 QQ 的情景记忆（`episodic`）和用户记忆（`user`）单向导入当前桌宠存档，作为共享笔记。每条副本的标题以 `（QQ）` 开头，带有 `from:qq` 标签。同步只读取指定 QQ 号绑定的 OneBot 实例。群聊旁听本身不写入记忆，关系值、情绪和时间线也不参与同步。
 
-## 安装版配置
+## 在启动器里开启
 
-在 `%CHARACTER_COMPANION_HOME%\config\.env.video.local` 中加入下列配置，把令牌和主人 QQ 号换成自己的。未设置 `CHARACTER_COMPANION_HOME` 时，文件位于 `%LOCALAPPDATA%\CharacterCompanion\config\.env.video.local`。如果指定过 `CHARACTER_COMPANION_CONFIG`，请编辑它指向的文件。
+1. 在启动器打开「QQ 机器人」，登记已有的 QQ 配置档。QQ 侧 Core 需要用 `CTL_CONSOLE_TOKEN_FILE` 启用后台令牌文件。
+2. 打开该配置档的「把 QQ 记忆同步到桌面」，填入 5–12 位数字的主人 QQ 号，再点「确定」。启动器保存 QQ 后台端口和令牌文件的路径。开启另一个配置档会切换同步来源。
+3. 若桌面闲聊正在运行，先离开世界，再进入鲸鲸的「桌面闲聊」。开启、切换和关闭都在下次启动桌面闲聊时生效。
+
+启动器也会显示手动设置的同步配置。通过卡片关闭同步会清除桥接配置，已导入的记忆会保留。
+
+## 安装版手动配置
+
+在 `%CHARACTER_COMPANION_HOME%\config\.env.video.local` 中加入下列配置，把令牌文件路径和主人 QQ 号换成自己的。未设置 `CHARACTER_COMPANION_HOME` 时，文件位于 `%LOCALAPPDATA%\CharacterCompanion\config\.env.video.local`。如果指定过 `CHARACTER_COMPANION_CONFIG`，请编辑它指向的文件。
 
 ```dotenv
 JINGJING_MEMORY_BRIDGE_URL=http://127.0.0.1:8788
-JINGJING_MEMORY_BRIDGE_TOKEN=替换为QQ进程的后台令牌
+JINGJING_MEMORY_BRIDGE_TOKEN_FILE=C:\QQ Core\data\console-token.txt
 JINGJING_MEMORY_BRIDGE_QQ=123456789
 JINGJING_MEMORY_BRIDGE_INTERVAL_MIN=10
 ```
 
-QQ 服务及其后台必须在同一台机器运行。令牌取自 **QQ 进程**的 `CHARACTERLIFE_CONSOLE_TOKEN`，或该 Core 的 `data/console-token.txt`；这是管理员令牌，不要贴到聊天里或提交到仓库。桥只发 GET，不直接打开 QQ 存档，也不写 QQ 后台。主人 QQ 号只填数字，默认匿名化与保留原始号码的部署都支持。
+QQ 服务及其后台必须在同一台机器运行。`JINGJING_MEMORY_BRIDGE_TOKEN_FILE` 填 **QQ 进程**后台令牌文件的绝对路径，路径含空格时可直接写。桥在每轮同步时重新读取文件并去掉首尾空白，令牌轮换后下轮自动使用新值。文件缺失、读取失败或为空时，本轮会记日志并跳过。
+
+没有令牌文件时，可改用 `JINGJING_MEMORY_BRIDGE_TOKEN`，填 QQ 进程的 `CHARACTERLIFE_CONSOLE_TOKEN`。两项都设置时优先使用直接填写的令牌。后台令牌具有管理员权限，请只保存在本机配置或令牌文件里。桥只向 QQ 后台发 GET 请求。主人 QQ 号只填数字，默认匿名化与保留原始号码的部署都支持。
 
 地址可省略，默认如上。只允许 HTTP 的 `127.0.0.1`、`localhost` 或 `[::1]`，不跟随重定向。QQ 后台与桌宠后台须使用不同端口；请填 QQ 侧实际端口。
 
@@ -28,4 +38,4 @@ QQ 服务及其后台必须在同一台机器运行。令牌取自 **QQ 进程**
 - 在 QQ 端软删除记忆后，下次同步会软删除对应的桌宠副本。
 - 在桌宠端删除副本后，同一条源记忆不会再次导入。桌宠上的操作不会改动 QQ 源库。
 - 在鲸鲸的命名人生里，QQ 笔记默认仅在桌面可见。主人从桌面显式分享后，同一人生的当铺入口也能使用该条笔记。
-- 功能默认关闭。移除桥接令牌或 QQ 号的配置并重启桌宠即可停用，已经导入的副本会保留。
+- 功能默认关闭。可在启动器关闭同步，也可手动移除 QQ 号或两种令牌配置，再重新进入桌面闲聊。已经导入的副本会保留。

@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { loadCharacterCore } from './launcher/character-core.mjs';
 
 export const SOURCE_REF_PREFIX = 'bridge:onebot:';
@@ -104,12 +106,23 @@ export function syncMemories({ workspace, source, existingMemories, maxPerSync =
     return result;
 }
 
+async function readTokenFile(path) {
+    if (!isAbsolute(path)) throw new BridgeError('令牌文件必须使用绝对路径');
+    const contents = await readFile(path, 'utf8').catch(() => {
+        throw new BridgeError('无法读取令牌文件');
+    });
+    const token = contents.trim();
+    if (!token) throw new BridgeError('令牌文件为空');
+    return token;
+}
+
 export async function startMemoryBridge({ runtime, subject, selfUrls = [], env = process.env, log = console.log }) {
     const url = env.JINGJING_MEMORY_BRIDGE_URL?.trim() || DEFAULT_URL;
     const token = env.JINGJING_MEMORY_BRIDGE_TOKEN?.trim();
+    const tokenFile = env.JINGJING_MEMORY_BRIDGE_TOKEN_FILE?.trim();
     const qq = env.JINGJING_MEMORY_BRIDGE_QQ;
     const noop = () => {};
-    if (!token || !qq || runtime.db.filePath === ':memory:') return noop;
+    if ((!token && !tokenFile) || !qq || runtime.db.filePath === ':memory:') return noop;
     try {
         const port = new URL(consoleOrigin(url)).port;
         if (selfUrls.some(self => new URL(self).port === port)) throw new BridgeError('不能指向桌宠自身端口');
@@ -132,7 +145,8 @@ export async function startMemoryBridge({ runtime, subject, selfUrls = [], env =
     let stopped = false;
     async function run() {
         try {
-            const source = await readSourceMemories({ url, token, qq });
+            const sourceToken = token || await readTokenFile(tokenFile);
+            const source = await readSourceMemories({ url, token: sourceToken, qq });
             let counts = { imported: 0, deleted: 0, skipped: 0, rejected: 0 };
             if (source.memories.length) {
                 const { instance } = runtime.identityService.resolveOrCreate(subject.platform, subject.platformUserId);

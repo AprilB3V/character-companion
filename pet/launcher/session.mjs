@@ -20,10 +20,14 @@ export async function readState(statePath) {
 }
 
 export async function writeState(statePath, state) {
+    await writeAtomic(statePath, JSON.stringify(state, null, 4) + '\n');
+}
+
+export async function writeAtomic(statePath, contents) {
     await mkdir(dirname(statePath), { recursive: true });
     const temp = `${statePath}.${randomBytes(6).toString('hex')}.tmp`;
     try {
-        await writeFile(temp, `${JSON.stringify(state, null, 4)}\n`, 'utf8');
+        await writeFile(temp, contents, 'utf8');
         // Windows readers may briefly deny delete sharing while opening the previous state.
         for (let attempt = 0; ; attempt++) {
             try { await rename(temp, statePath); break; }

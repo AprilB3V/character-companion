@@ -34,7 +34,7 @@ const INSTALL_DIR = process.env.CHARACTER_COMPANION_HOME
     ?? join(process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? '.', 'AppData', 'Local'), 'CharacterCompanion');
 const CONFIG_PATH = process.env.CHARACTER_COMPANION_CONFIG ?? join(INSTALL_DIR, 'config', '.env.video.local');
 const LOG_DIR = join(INSTALL_DIR, 'logs');
-const qq = qqServices(ROOT, INSTALL_DIR);
+const qq = qqServices(ROOT, INSTALL_DIR, { configPath: CONFIG_PATH });
 const WORKSPACES = join(INSTALL_DIR, 'launcher', 'native-workspaces.json');
 const STATE_PATH = join(INSTALL_DIR, 'launcher', 'state.json');
 const ELECTRON_EXE = join(HERE, 'node_modules', 'electron', 'dist', 'electron.exe');
@@ -270,7 +270,7 @@ function tokenOk(given) {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start', '/api/mods/install', '/api/mods/uninstall', '/api/mods/enable']);
+const LONG_ROUTES = new Set(['/api/enter', '/api/leave', '/api/world-setting', '/api/characters/save', '/api/leave-bridge', '/api/dsh/setup', '/api/native/register', '/api/native/forget', '/api/qq/register', '/api/qq/forget', '/api/qq/start', '/api/qq/bridge', '/api/mods/install', '/api/mods/uninstall', '/api/mods/enable']);
 
 async function withLauncherWrite(operation) {
     // Browser launchers can run in separate processes for the same player. Hold one OS-backed lock from read to final state write.
@@ -299,11 +299,20 @@ const routes = {
     'GET /api/management': async () => {
         const active = await activeConsole(session).catch(() => null);
         const services = await qq.list().catch(error => ({ choices: [], items: [], message: error.message }));
-        return { active: active && { character: active.character, save: active.save, entry: active.entry, boot: active.boot }, qq: services };
+        const bridge = await qq.bridge().catch(() => {
+            services.message ??= '无法读取 QQ 记忆同步设置。';
+            return null;
+        });
+        return { active: active && { character: active.character, save: active.save, entry: active.entry, boot: active.boot }, qq: services, bridge };
     },
     'POST /api/qq/register': ({ profile }) => qq.register(profile),
     'POST /api/qq/forget': ({ profile }) => qq.forget(profile),
     'POST /api/qq/start': ({ profile }) => qq.start(profile),
+    'POST /api/qq/bridge': async ({ profile, qq: ownerQq, enabled }) => {
+        if (typeof enabled !== 'boolean') throw Object.assign(new Error('同步开关的值无效。'), { status: 400 });
+        const bridge = enabled ? await qq.enableBridge(profile, ownerQq) : await qq.disableBridge();
+        return { ok: true, bridge };
+    },
     'GET /api/native/browsers': browserChoices,
     'POST /api/native/open': body => openWorkspace(WORKSPACES, body.id),
     'GET /api/native': async () => nativeWorkspaces(WORKSPACES),
