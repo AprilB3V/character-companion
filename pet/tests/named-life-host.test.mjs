@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { listenSafeEndpoint } from './support/listen-safe.mjs';
 import { jingjingPackDirectory, loadCharacterCore, loadOwnerConsole } from '../launcher/character-core.mjs';
-import { createNamedLifeHost } from '../named-life-host.mjs';
+import { createNamedLifeHost, proseReply } from '../named-life-host.mjs';
 import { startMemoryBridge } from '../memory-bridge.mjs';
 import { readNativeReply } from '../native-stream.mjs';
 import { desktopOwnerSubject } from '../desktop-character.mjs';
@@ -29,10 +29,10 @@ function openRuntime(dbPath, calls, thinkProvider = null) {
         },
     };
     return core.assembleRuntime({ dbPath, template: pack.template, worldId: 'desktop', provider,
-        modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
+        modelSettingsPath: null, thinkProvider, webSearch: calls.webSearch ?? null, social: false, auditFile: null });
 }
 
-async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
+async function openHost(dbPath, saveId, entry, calls, thinkProvider, hostCore = core) {
     const binding = { entry, characterId: 'jingjing', saveId };
     const guard = inspectNamedLifeOwner(dirname(dbPath), binding, core, desktopOwnerSubject(saveId));
     const runtime = openRuntime(dbPath, calls, thinkProvider);
@@ -40,7 +40,7 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
     try {
         ({ url } = await listenSafeEndpoint({
             listen() {
-                server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
+                server = createNamedLifeHost({ core: hostCore, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
                     readerToken: entry === SHOP ? 'test-reader' : null, port: 0 });
                 return server.listen();
             },
@@ -66,6 +66,89 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
         },
     };
 }
+
+test('desktop web results inform the character reply and only the delivered reply includes links', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'm1-search-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const question = '影之刃零发售了吗';
+    const source = { title: '影之刃零 商店页', url: 'https://example.com/blade', snippet: '影之刃零已于本月发售。' };
+    const links = '[1] 影之刃零 商店页  https://example.com/blade';
+    const guidance = '请用你自己的口吻回答主人。';
+    const searchCore = {
+        ...core,
+        async lookupWebSources(query, service) {
+            const sources = await service.lookup(query);
+            return { query, sources, failure: sources.length ? null : 'empty' };
+        },
+        webSearchMaterial(found, text) {
+            const excerpt = found.failure === 'empty' ? '没查到' : found.sources[0].snippet;
+            return { data: '【联网检索结果】' + text + '\n' + excerpt, guidance };
+        },
+        webSearchLinks(sources) {
+            return sources.map((row, i) => '[' + (i + 1) + '] ' + row.title + '  ' + row.url).join('\n');
+        },
+    };
+    const calls = [];
+    const order = [];
+    const thinker = { name: 'test', model: 'think', async complete() {
+        order.push('think');
+        return { text: JSON.stringify({ decision: 'reply', turn: 'done' }) };
+    } };
+    let sources = [source];
+    calls.webSearch = t.mock.fn(async () => {
+        order.push('lookup');
+        return sources;
+    });
+    calls.reply = '咱翻到商店页啦，这个月就能玩！';
+    calls.respond = request => {
+        if (request.meta?.purpose === 'web-search-decision') return JSON.stringify({ terms: ['影之刃零', '发售', '发售日期'] });
+        order.push('reply');
+        return JSON.stringify({ reply: calls.reply, memoryWrites: [], proposals: [] });
+    };
+    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls, thinker, searchCore);
+    t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
+    const ask = (text, id) => host.call('/v1/messages', { body: { text }, id });
+    const asked = await ask(question, 'search-1');
+    assert.equal(asked.code, 200);
+    assert.deepEqual(order, ['lookup', 'think', 'reply']);
+    assert.deepEqual(calls.webSearch.mock.calls.map(call => call.arguments[0]), ['影之刃零 发售']);
+    const dialogueCalls = () => calls.filter(request => request.jsonMode && request.meta?.purpose !== 'web-search-decision');
+    assert.equal(dialogueCalls().length, 1);
+    const [dialogue] = dialogueCalls();
+    assert.ok(dialogue.messages.at(-1).content.includes('【联网检索结果】' + question + '\n' + source.snippet));
+    assert.ok(dialogue.system.includes(guidance));
+    assert.equal(asked.data.replySource, 'model');
+    assert.equal(asked.data.reply, calls.reply + '\n' + links);
+    const workspace = host.runtime.runtimeManager.get(asked.data.instanceId).workspace;
+    assert.equal(workspace.extensionState('companion.named-life.v1').turns.desktop.at(-1).reply, calls.reply);
+
+    const replay = await ask(question, 'search-1');
+    assert.equal(replay.data.reply, asked.data.reply);
+    assert.equal(calls.webSearch.mock.callCount(), 1);
+    assert.equal(dialogueCalls().length, 1);
+
+    const chat = await ask('晚安', 'search-2');
+    assert.equal(chat.data.replySource, 'model');
+    assert.equal(calls.webSearch.mock.callCount(), 1);
+    assert.equal(dialogueCalls().length, 2);
+    assert.ok(!JSON.stringify(dialogueCalls().at(-1).messages).includes(source.url));
+
+    sources = [];
+    calls.reply = '咱还没查到准信。';
+    const empty = await ask(question, 'search-3');
+    assert.equal(empty.code, 200);
+    assert.equal(calls.webSearch.mock.callCount(), 2);
+    assert.equal(dialogueCalls().length, 3);
+    assert.match(dialogueCalls().at(-1).messages.at(-1).content, /【联网检索结果】[\s\S]*没查到/u);
+    assert.equal(empty.data.replySource, 'model');
+    assert.equal(empty.data.reply, calls.reply);
+    const audits = workspace.audit.filter('decision').filter(event => event.actor === 'web-search');
+    assert.deepEqual(audits.map(({ data }) => [data.query, data.failure]), [
+        ['影之刃零 发售', null],
+        ['影之刃零 发售', 'empty'],
+    ]);
+});
 
 test('named direct conversation consumes a scoped thought and leaves delivery and state to the host', async t => {
     const home = await mkdtemp(join(tmpdir(), 'm1-direct-'));
@@ -807,4 +890,15 @@ test('a life checkpoint failure after the mod receipt leaves one attributable me
     const carried = await items();
     assert.deepEqual(carried.map(row => [row.id, row.shared, row.action.actor, row.action.commandId]),
         [[item.id, true, 'self', order.commandId]]);
+});
+
+test('plain prose without an envelope is shown, a broken envelope never is', () => {
+    const parsed = text => core.parseEnvelope ? core.parseEnvelope(text) : { envelope: null, fallbackText: text.trim(), error: 'x' };
+    const prose = '没查到支持这说法的东西，所以先不认。';
+    assert.equal(proseReply({ text: prose, finishReason: 'stop' }, parsed(prose)), prose);
+    const quoted = '"看你是哪种人。\n核心是弹反"';
+    assert.equal(proseReply({ text: quoted, finishReason: 'stop' }, { envelope: null, fallbackText: quoted, error: 'bad control' }), '看你是哪种人。\n核心是弹反');
+    assert.equal(proseReply({ text: '{"reply":"半截', finishReason: 'stop' }, { envelope: null, fallbackText: '{"reply":"半截', error: 'x' }), '');
+    assert.equal(proseReply({ text: '一段被截断', finishReason: 'length' }, { envelope: null, fallbackText: '一段被截断', error: 'x' }), '');
+    assert.equal(proseReply({ text: '{"reply":"好"}', finishReason: 'stop' }, { envelope: { reply: '好' }, fallbackText: '好', error: null }), '');
 });
