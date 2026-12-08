@@ -29,7 +29,7 @@ function openRuntime(dbPath, calls, thinkProvider = null) {
         },
     };
     return core.assembleRuntime({ dbPath, template: pack.template, worldId: 'desktop', provider,
-        modelSettingsPath: null, thinkProvider, webSearch: null, social: false, auditFile: null });
+        modelSettingsPath: null, thinkProvider, webSearch: calls.webSearch ?? null, social: false, auditFile: null });
 }
 
 async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
@@ -66,6 +66,33 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
         },
     };
 }
+
+test('a desktop question runs the shared web search before the chat reply', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'm1-search-'));
+    const dir = join(home, A);
+    await mkdir(dir);
+    const queries = [];
+    const calls = [];
+    calls.webSearch = async query => {
+        queries.push(query);
+        return [{ title: '影之刃零 商店页', url: 'https://example.com/blade', snippet: '影之刃零已于本月发售。' }];
+    };
+    calls.respond = request => request.meta?.purpose === 'web-search-decision'
+        ? JSON.stringify({ terms: ['影之刃零', '发售', '发售日期'] })
+        : !request.jsonMode ? '商店页显示已经发售了 [1]'
+        : JSON.stringify({ reply: '我听到了。', memoryWrites: [], proposals: [] });
+    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls);
+    t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
+    const asked = await host.call('/v1/messages', { body: { text: '影之刃零发售了吗' }, id: 'search-1' });
+    assert.equal(asked.code, 200);
+    assert.deepEqual(queries, ['影之刃零 发售']);
+    assert.equal(asked.data.replySource, 'search');
+    assert.ok(asked.data.reply.includes('已经发售了 [1]'), asked.data.reply);
+    assert.ok(asked.data.reply.includes('https://example.com/blade'), asked.data.reply);
+    const chat = await host.call('/v1/messages', { body: { text: '晚安' }, id: 'search-2' });
+    assert.equal(chat.data.replySource, 'model');
+    assert.deepEqual(queries, ['影之刃零 发售']);
+});
 
 test('named direct conversation consumes a scoped thought and leaves delivery and state to the host', async t => {
     const home = await mkdtemp(join(tmpdir(), 'm1-direct-'));

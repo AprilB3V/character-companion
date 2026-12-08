@@ -371,6 +371,21 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (!plan.fits) fail(422, '当前资料超出回复预算，请缩短消息。');
         return plan;
     }
+    // Same decision and summary as the Core gateway; desktop lives answer here instead of through it.
+    async function webSearchReply(text, signal) {
+        const service = runtime.webSearch;
+        if (!service || typeof core.planWebSearch !== 'function') return null;
+        const message = { platform: 'sillytavern', scene: 'local', text, raw: {}, identity: { platformUserId: subject.platformUserId } };
+        const explicit = core.requestedWebQuery(message, pack.template.profile.name);
+        const plan = explicit === null ? await core.planWebSearch(message, service.model, false) : null;
+        signal.throwIfAborted();
+        const query = explicit ?? plan?.query ?? null;
+        if (query === null) return null;
+        const result = await core.answerWebSearch(query, service, false, plan?.query ? text : query);
+        signal.throwIfAborted();
+        workspace.audit.append('decision', 'web-search', result.found ? '联网检索后回复' : '联网检索未得到可用结果', { query });
+        return result.text;
+    }
     async function chat(body, requestId, signal, channel = entry) {
         signal.throwIfAborted();
         const text = field(body.text, 4000);
@@ -412,9 +427,14 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (kind && (blocked || signals.injectionMarkers.length || signals.mentionsSystemAuthority ||
             (kind === 'promise' && signals.intents.includes('reported_history')))) fail(422, '这条消息不适合登记，请明确写下自己的约定或标记。');
         let sources = [];
+        let searched = null;
         if (signals.contentBoundaryRisk !== 'none') reply = '这个话题我想停一下，我们换个话题吧。';
         else if (asksToAct) reply = entry === SHOP ? capabilityText(currentMode()) + ' 我没法从聊天里下单。' : '我在桌面只能和你聊，没法替你转单或操作游戏。';
         else if (topic === 'inventory') reply = '我看不到当前的物品清单，没法报库存。';
+        else if (channel === 'desktop' && !topic && !kind && !pending && (searched = await webSearchReply(text, signal))) {
+            reply = searched;
+            replySource = 'search';
+        }
         else {
             const turns = capabilityOnly ? [] : previous;
             let brief, lookData;
