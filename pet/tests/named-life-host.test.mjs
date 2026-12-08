@@ -32,7 +32,7 @@ function openRuntime(dbPath, calls, thinkProvider = null) {
         modelSettingsPath: null, thinkProvider, webSearch: calls.webSearch ?? null, social: false, auditFile: null });
 }
 
-async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
+async function openHost(dbPath, saveId, entry, calls, thinkProvider, hostCore = core) {
     const binding = { entry, characterId: 'jingjing', saveId };
     const guard = inspectNamedLifeOwner(dirname(dbPath), binding, core, desktopOwnerSubject(saveId));
     const runtime = openRuntime(dbPath, calls, thinkProvider);
@@ -40,7 +40,7 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
     try {
         ({ url } = await listenSafeEndpoint({
             listen() {
-                server = createNamedLifeHost({ core, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
+                server = createNamedLifeHost({ core: hostCore, runtime, pack, binding, guard, relayToken: 'relay-' + entry,
                     readerToken: entry === SHOP ? 'test-reader' : null, port: 0 });
                 return server.listen();
             },
@@ -67,31 +67,87 @@ async function openHost(dbPath, saveId, entry, calls, thinkProvider) {
     };
 }
 
-test('a desktop question runs the shared web search before the chat reply', async t => {
+test('desktop web results inform the character reply and only the delivered reply includes links', async t => {
     const home = await mkdtemp(join(tmpdir(), 'm1-search-'));
     const dir = join(home, A);
     await mkdir(dir);
-    const queries = [];
-    const calls = [];
-    calls.webSearch = async query => {
-        queries.push(query);
-        return [{ title: '影之刃零 商店页', url: 'https://example.com/blade', snippet: '影之刃零已于本月发售。' }];
+    const question = '影之刃零发售了吗';
+    const source = { title: '影之刃零 商店页', url: 'https://example.com/blade', snippet: '影之刃零已于本月发售。' };
+    const links = '[1] 影之刃零 商店页  https://example.com/blade';
+    const guidance = '请用你自己的口吻回答主人。';
+    const searchCore = {
+        ...core,
+        async lookupWebSources(query, service) {
+            const sources = await service.lookup(query);
+            return { query, sources, failure: sources.length ? null : 'empty' };
+        },
+        webSearchMaterial(found, text) {
+            const excerpt = found.failure === 'empty' ? '没查到' : found.sources[0].snippet;
+            return { data: '【联网检索结果】' + text + '\n' + excerpt, guidance };
+        },
+        webSearchLinks(sources) {
+            return sources.map((row, i) => '[' + (i + 1) + '] ' + row.title + '  ' + row.url).join('\n');
+        },
     };
-    calls.respond = request => request.meta?.purpose === 'web-search-decision'
-        ? JSON.stringify({ terms: ['影之刃零', '发售', '发售日期'] })
-        : !request.jsonMode ? '商店页显示已经发售了 [1]'
-        : JSON.stringify({ reply: '我听到了。', memoryWrites: [], proposals: [] });
-    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls);
+    const calls = [];
+    const order = [];
+    const thinker = { name: 'test', model: 'think', async complete() {
+        order.push('think');
+        return { text: JSON.stringify({ decision: 'reply', turn: 'done' }) };
+    } };
+    let sources = [source];
+    calls.webSearch = t.mock.fn(async () => {
+        order.push('lookup');
+        return sources;
+    });
+    calls.reply = '咱翻到商店页啦，这个月就能玩！';
+    calls.respond = request => {
+        if (request.meta?.purpose === 'web-search-decision') return JSON.stringify({ terms: ['影之刃零', '发售', '发售日期'] });
+        order.push('reply');
+        return JSON.stringify({ reply: calls.reply, memoryWrites: [], proposals: [] });
+    };
+    const host = await openHost(join(dir, 'characterlife.db'), A, 'desktop', calls, thinker, searchCore);
     t.after(async () => { await host.close(); await rm(home, { recursive: true, force: true }); });
-    const asked = await host.call('/v1/messages', { body: { text: '影之刃零发售了吗' }, id: 'search-1' });
+    const ask = (text, id) => host.call('/v1/messages', { body: { text }, id });
+    const asked = await ask(question, 'search-1');
     assert.equal(asked.code, 200);
-    assert.deepEqual(queries, ['影之刃零 发售']);
-    assert.equal(asked.data.replySource, 'search');
-    assert.ok(asked.data.reply.includes('已经发售了 [1]'), asked.data.reply);
-    assert.ok(asked.data.reply.includes('https://example.com/blade'), asked.data.reply);
-    const chat = await host.call('/v1/messages', { body: { text: '晚安' }, id: 'search-2' });
+    assert.deepEqual(order, ['lookup', 'think', 'reply']);
+    assert.deepEqual(calls.webSearch.mock.calls.map(call => call.arguments[0]), ['影之刃零 发售']);
+    const dialogueCalls = () => calls.filter(request => request.jsonMode && request.meta?.purpose !== 'web-search-decision');
+    assert.equal(dialogueCalls().length, 1);
+    const [dialogue] = dialogueCalls();
+    assert.ok(dialogue.messages.at(-1).content.includes('【联网检索结果】' + question + '\n' + source.snippet));
+    assert.ok(dialogue.system.includes(guidance));
+    assert.equal(asked.data.replySource, 'model');
+    assert.equal(asked.data.reply, calls.reply + '\n' + links);
+    const workspace = host.runtime.runtimeManager.get(asked.data.instanceId).workspace;
+    assert.equal(workspace.extensionState('companion.named-life.v1').turns.desktop.at(-1).reply, calls.reply);
+
+    const replay = await ask(question, 'search-1');
+    assert.equal(replay.data.reply, asked.data.reply);
+    assert.equal(calls.webSearch.mock.callCount(), 1);
+    assert.equal(dialogueCalls().length, 1);
+
+    const chat = await ask('晚安', 'search-2');
     assert.equal(chat.data.replySource, 'model');
-    assert.deepEqual(queries, ['影之刃零 发售']);
+    assert.equal(calls.webSearch.mock.callCount(), 1);
+    assert.equal(dialogueCalls().length, 2);
+    assert.ok(!JSON.stringify(dialogueCalls().at(-1).messages).includes(source.url));
+
+    sources = [];
+    calls.reply = '咱还没查到准信。';
+    const empty = await ask(question, 'search-3');
+    assert.equal(empty.code, 200);
+    assert.equal(calls.webSearch.mock.callCount(), 2);
+    assert.equal(dialogueCalls().length, 3);
+    assert.match(dialogueCalls().at(-1).messages.at(-1).content, /【联网检索结果】[\s\S]*没查到/u);
+    assert.equal(empty.data.replySource, 'model');
+    assert.equal(empty.data.reply, calls.reply);
+    const audits = workspace.audit.filter('decision').filter(event => event.actor === 'web-search');
+    assert.deepEqual(audits.map(({ data }) => [data.query, data.failure]), [
+        ['影之刃零 发售', null],
+        ['影之刃零 发售', 'empty'],
+    ]);
 });
 
 test('named direct conversation consumes a scoped thought and leaves delivery and state to the host', async t => {

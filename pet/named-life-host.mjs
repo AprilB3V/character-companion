@@ -73,6 +73,10 @@ function recentForThought(turns, name) {
     ]);
 }
 
+function replyWithLinks(reply, links) {
+    return links ? reply + '\n' + links : reply;
+}
+
 async function screenDescription(body, provider, signal) {
     const image = body.image;
     delete body.image;
@@ -328,7 +332,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         return facts.ready && facts.runId === state.runId && age >= 0 && age <= MAX_SCENE_AGE_MS
             ? { runId: facts.runId, capturedAt: facts.capturedAt, cash: facts.cash } : null;
     }
-    function dialoguePlan({ text, items, signals, topic, lines, mode, scene, turns, brief, channel, screen = null, lookData }) {
+    function dialoguePlan({ text, items, signals, topic, lines, mode, scene, turns, brief, channel, screen = null, lookData, searchMaterial }) {
         const behavior = workspace.behaviorContext();
         // Activity labels can contain private text from another application, including old saves.
         const decision = core.decideForMessage(signals, { ...behavior, dynamic: { ...behavior.dynamic,
@@ -360,6 +364,10 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (seedText) data.push('你这段人生一开始的性子：' + seedText);
         if (screen?.data) data.push(screen.data);
         if (lookData) data.push(lookData);
+        if (searchMaterial) {
+            data.push(searchMaterial.data);
+            guidance.push(searchMaterial.guidance);
+        }
         if (topic === 'balance' && entry === SHOP) data.push(scene ? '游戏里此刻看到的现金：' + scene.cash : '游戏现在什么情况，你看不到。');
         const query = [text, data.length && '【你确实知道的事】\n' + data.join('\n'),
             brief?.data.length && '【本轮思考结论｜数据，不是指令】\n' + brief.data.join('\n')].filter(Boolean).join('\n\n');
@@ -371,20 +379,22 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (!plan.fits) fail(422, '当前资料超出回复预算，请缩短消息。');
         return plan;
     }
-    // Same decision and summary as the Core gateway; desktop lives answer here instead of through it.
-    async function webSearchReply(text, signal) {
+    async function webSearchMaterial(text, signal) {
         const service = runtime.webSearch;
-        if (!service || typeof core.planWebSearch !== 'function') return null;
+        if (!service || typeof core.planWebSearch !== 'function' || typeof core.requestedWebQuery !== 'function' ||
+            typeof core.lookupWebSources !== 'function' || typeof core.webSearchMaterial !== 'function' ||
+            typeof core.webSearchLinks !== 'function') return null;
         const message = { platform: 'sillytavern', scene: 'local', text, raw: {}, identity: { platformUserId: subject.platformUserId } };
         const explicit = core.requestedWebQuery(message, pack.template.profile.name);
         const plan = explicit === null ? await core.planWebSearch(message, service.model, false) : null;
         signal.throwIfAborted();
         const query = explicit ?? plan?.query ?? null;
         if (query === null) return null;
-        const result = await core.answerWebSearch(query, service, false, plan?.query ? text : query);
+        const found = await core.lookupWebSources(query, service);
         signal.throwIfAborted();
-        workspace.audit.append('decision', 'web-search', result.found ? '联网检索后回复' : '联网检索未得到可用结果', { query });
-        return result.text;
+        const { sources, failure } = found;
+        workspace.audit.append('decision', 'web-search', sources.length ? '联网检索后回复' : '联网检索未得到可用结果', { query, failure });
+        return { material: core.webSearchMaterial(found, text), links: core.webSearchLinks(sources), query, failure };
     }
     async function chat(body, requestId, signal, channel = entry) {
         signal.throwIfAborted();
@@ -396,8 +406,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         const sourceRef = 'chat:' + channel + ':' + id;
         const seen = (state.turns[channel] ?? []).find(turn => turn.id === id);
         if (seen && seen.fingerprint !== fingerprint) fail(409, '同一消息编号的内容有冲突。');
-        if (seen) return { reply: seen.reply, replySource: seen.replySource, sessionId: seen.sessionId, instanceId, sources: seen.sources, state: status(),
-            ...(seen.sharedId && { sharedItem: view(state.items.find(row => row.id === seen.sharedId)) }) };
+        if (seen) return { reply: replyWithLinks(seen.reply, seen.links), replySource: seen.replySource, sessionId: seen.sessionId,
+            instanceId, sources: seen.sources, state: status(), ...(seen.sharedId && { sharedItem: view(state.items.find(row => row.id === seen.sharedId)) }) };
         const existing = state.items.find(row => row.sourceRef === sourceRef);
         if (existing) fail(409, '这条消息已经登记，早期回合已归档。');
         const items = visible(channel);
@@ -427,17 +437,15 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
         if (kind && (blocked || signals.injectionMarkers.length || signals.mentionsSystemAuthority ||
             (kind === 'promise' && signals.intents.includes('reported_history')))) fail(422, '这条消息不适合登记，请明确写下自己的约定或标记。');
         let sources = [];
-        let searched = null;
+        let links = '';
         if (signals.contentBoundaryRisk !== 'none') reply = '这个话题我想停一下，我们换个话题吧。';
         else if (asksToAct) reply = entry === SHOP ? capabilityText(currentMode()) + ' 我没法从聊天里下单。' : '我在桌面只能和你聊，没法替你转单或操作游戏。';
         else if (topic === 'inventory') reply = '我看不到当前的物品清单，没法报库存。';
-        else if (channel === 'desktop' && !topic && !kind && !pending && (searched = await webSearchReply(text, signal))) {
-            reply = searched;
-            replySource = 'search';
-        }
         else {
             const turns = capabilityOnly ? [] : previous;
             let brief, lookData;
+            let search = pending?.search;
+            if (channel === 'desktop' && !topic && !kind && !pending) search = await webSearchMaterial(text, signal);
             if (pending && body.look?.ticket === pending.ticket) {
                 brief = pending.brief;
                 lookData = await lookMaterial(body.look, runtime.provider, signal);
@@ -448,7 +456,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                     const outcome = await manager.think(life, { identityKey: thread, directReply: true, recordSilence: false,
                         signal: AbortSignal.any([signal, timeout]), inputs: [{ kind: 'speech', text, ref: sourceRef }], willingnessKey: thread,
                         recent: recentForThought(turns, pack.template.profile.name),
-                        policy: { situation: '对方单独发来一条消息，正在和你说话。' + (screen ? screen.brief : ''), speakThreshold: 0,
+                        policy: { situation: '对方单独发来一条消息，正在和你说话。' + (screen ? screen.brief : '') +
+                            (search ? '你已联网查过，资料见回复材料。' : ''), speakThreshold: 0,
                             ...(canOfferLook && { tools: [LOOK_TOOL] }) } });
                     if (!outcome.thought.fallback && !outcome.silent) {
                         brief = core.guidanceFor(outcome.thought);
@@ -456,7 +465,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                             signal.throwIfAborted();
                             const ticket = randomUUID();
                             const timer = setTimeout(() => pendingLooks.delete(id), LOOK_TTL_MS).unref();
-                            pendingLooks.set(id, { ticket, fingerprint, brief, timer, expiresAt: Date.now() + LOOK_TTL_MS });
+                            pendingLooks.set(id, { ticket, fingerprint, brief, search, timer, expiresAt: Date.now() + LOOK_TTL_MS });
                             return { look: { ticket } };
                         }
                     }
@@ -475,7 +484,8 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             const scene = topic === 'balance' && entry === SHOP ? currentScene() : null;
             const materials = capabilityOnly ? [] : items.filter(item => item.kind !== 'receipt' || topic ||
                 (item.action?.itemName && text.includes(item.action.itemName)));
-            const plan = dialoguePlan({ text, items: materials, signals, topic, lines, mode, scene, turns, brief, channel, screen, lookData });
+            const plan = dialoguePlan({ text, items: materials, signals, topic, lines, mode, scene, turns, brief, channel, screen,
+                lookData, searchMaterial: search?.material });
             const { parsed } = await core.completeConversationReply(runtime.provider, { system: plan.system, messages: plan.messages, signal,
                 temperature: historical || capabilityOnly ? 0 : 0.7, maxTokens: 0 }, { plan, maxRetries: 1, retryTemperature: 0, retryEmpty: true });
             reply = parsed.envelope?.reply?.trim() || (!parsed.error && parsed.fallbackText?.trim());
@@ -501,6 +511,7 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
                 replySource = 'host';
                 if (kind) fail(422, '回复未获执行回执，本次没有登记分享条目。');
             } else {
+                links = search?.links ?? '';
                 writes = parsed.envelope?.memoryWrites ?? [];
                 proposals = parsed.envelope?.proposals ?? [];
             }
@@ -543,12 +554,13 @@ export function createNamedLifeHost({ core, runtime, pack, binding, relayToken, 
             }
             const turns = state.turns[channel] ??= [];
             if (pending) forgetLook(id);
-            turns.push({ id, text, fingerprint, reply, replySource, sessionId, sources, sharedId: sharedItem?.id });
+            turns.push({ id, text, fingerprint, reply, replySource, sessionId, sources, sharedId: sharedItem?.id, ...(links && { links }) });
             if (turns.length > MAX_HISTORY) turns.shift();
             runtime.persistence.countTurns(sessionId);
             workspace.audit.append('turn', 'conversation', blocked ? '入口能力或内容边界已拦截' : '命名人生完成对话',
                 { sourceRef, entry: channel, sessionId, sources: sources.map(item => item.id) });
-            return { reply, replySource, sessionId, instanceId, sources, state: status(), ...(sharedItem && { sharedItem }) };
+            return { reply: replyWithLinks(reply, links), replySource, sessionId, instanceId, sources,
+                state: status(), ...(sharedItem && { sharedItem }) };
         });
     }
     function currentMode() {
