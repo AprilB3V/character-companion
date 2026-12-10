@@ -142,7 +142,10 @@ const session = createSession({
     installDir: INSTALL_DIR,
     running: companionRunning,
     defaultPorts,
-    pickPorts: () => pickPorts({ defaults: defaultPorts }),
+    pickPorts: async () => {
+        const reserved = await qq.reservedPorts().catch(() => new Set());
+        return pickPorts({ defaults: defaultPorts, reserved });
+    },
     desktopJingjing: async character => {
         const core = await loadCharacterCore();
         const pack = core.loadCharacterPack(character.packDir);

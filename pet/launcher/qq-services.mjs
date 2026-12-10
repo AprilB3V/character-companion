@@ -132,6 +132,18 @@ export function qqServices(root, home, {
     }
     return {
         bridge, enableBridge, disableBridge,
+        async reservedPorts() {
+            const { profiles } = await entries().catch(() => ({ profiles: [] }));
+            const blocks = await Promise.all(profiles.map(async profile => {
+                try {
+                    const { consolePort, reportPort } = await control('description', profile);
+                    return [consolePort, reportPort];
+                } catch {
+                    return [];
+                }
+            }));
+            return new Set(blocks.flat().filter(port => Number.isInteger(port) && port > 0 && port <= 65535));
+        },
         async list() {
             if (!core) return { needsSetup: true, choices: [], items: [] };
             const { profiles } = await entries();

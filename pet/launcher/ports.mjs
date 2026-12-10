@@ -18,10 +18,12 @@ export function candidatePorts(defaults = DEFAULT_PORTS, bases = FALLBACK_BASES)
     return [{ ...defaults }, ...bases.map(base => ({ relay: base, cl: base + 1, console: base + 2 }))];
 }
 
-/** First candidate whose three ports are all free; null when none is. */
-export async function pickPorts({ defaults = DEFAULT_PORTS, bases = FALLBACK_BASES, isFree = isPortFree } = {}) {
+/** First candidate whose three ports are free and unreserved; null when none is. */
+export async function pickPorts({ defaults = DEFAULT_PORTS, bases = FALLBACK_BASES, isFree = isPortFree, reserved = new Set() } = {}) {
     for (const ports of candidatePorts(defaults, bases)) {
-        const free = await Promise.all([ports.relay, ports.cl, ports.console].map(port => isFree(port)));
+        const block = [ports.relay, ports.cl, ports.console];
+        if (block.some(port => reserved.has(port))) continue;
+        const free = await Promise.all(block.map(port => isFree(port)));
         if (free.every(Boolean)) return ports;
     }
     return null;

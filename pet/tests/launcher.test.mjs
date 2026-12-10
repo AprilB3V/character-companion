@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalog, validateCharacter, validateWorld, expandEnv, worldAllows, settingValues, settingsEnv, worldEnvKeys } from '../launcher/catalog.mjs';
 import { checkWorld } from '../launcher/checks.mjs';
@@ -226,7 +226,7 @@ test('a companion started outside the launcher is restarted into the chosen worl
         const { session, calls } = fakeSession(dir, { running: true });
         assert.equal((await session.status()).active, null);
         await session.enter('jingjing', 'game');
-        assert.deepEqual(calls.map(c => c[0]), ['stop', 'start']);
+        assert.deepEqual(calls, [['stop', false], ['start', {}, DEFAULT_PORTS]]);
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
@@ -288,6 +288,24 @@ test('port picking skips a block with any taken port', async () => {
     assert.deepEqual(await pickPorts({ isFree: async () => true }), DEFAULT_PORTS);
     assert.equal(await pickPorts({ bases: [], isFree: async port => port !== 8787 }), null);
     assert.deepEqual(portEnv({ relay: 1, cl: 2, console: 3 }), { PORT: '1', CHARACTERLIFE_PORT: '2', CHARACTERLIFE_CONSOLE_PORT: '3' });
+});
+
+test('port picking skips reserved ports before probing an otherwise free block', async () => {
+    const reserved = new Set([8788, 8790]);
+    const configuredPorts = Object.freeze({ relay: 8792, cl: 8793, console: 8788 });
+    for (const defaults of [DEFAULT_PORTS, configuredPorts]) {
+        const probed = [];
+        const ports = await pickPorts({
+            defaults,
+            reserved,
+            isFree: async port => {
+                probed.push(port);
+                return true;
+            },
+        });
+        assert.deepEqual(ports, { relay: 8800, cl: 8801, console: 8802 });
+        assert.deepEqual(probed, [8800, 8801, 8802]);
+    }
 });
 
 test('isPortFree sees a real listener', async () => {
@@ -407,7 +425,7 @@ const BRIDGE_PREFIX = 'JINGJING_MEMORY_BRIDGE_';
 const BRIDGE_OFF = { enabled: false, profile: null, qq: null, manual: false };
 const BRIDGE_ON = { enabled: true, profile: 'qq-a', qq: '123456', manual: false };
 
-async function fakeQq(t) {
+async function fakeQq(t, { failingProfile } = {}) {
     const home = await mkdtemp(join(tmpdir(), 'launcher-qq-'));
     t.after(() => rm(home, { recursive: true, force: true }));
     const core = join(home, 'fake Core');
@@ -417,18 +435,43 @@ async function fakeQq(t) {
     const describe = profile => ({
         consolePort: profile === 'qq-b' ? 8888 : 8788,
         consoleTokenFile: profile === 'no-token' ? null : tokenFile,
+        reportPort: { 'qq-a': 8790, 'qq-b': 8889, 'no-token': 8794 }[profile],
     });
     await mkdir(join(core, 'scripts'), { recursive: true });
     await writeFile(tokenFile, 'test-secret-from-file');
     const control = async (command, profile) => {
         if (command === 'profiles') return profiles;
-        if (command === 'description' && profiles.includes(profile)) return describe(profile);
+        if (command === 'description' && profiles.includes(profile)) {
+            if (profile === failingProfile) throw new Error('Profile description failed');
+            return describe(profile);
+        }
         if (command === 'status' && profiles.includes(profile)) return { profile, status: 'stopped' };
         throw new Error('Unexpected fake QQ command');
     };
     const service = qqServices(ROOT, home, { configPath, coreDir: core, control });
     return { home, core, configPath, tokenFile, service, profiles, describe };
 }
+
+test('QQ reserved ports include console and report ports from registered profiles', async t => {
+    const { service } = await fakeQq(t);
+    assert.deepEqual(await service.reservedPorts(), new Set());
+    await service.register('qq-a');
+    await service.register('qq-b');
+    assert.deepEqual(await service.reservedPorts(), new Set([8788, 8790, 8888, 8889]));
+});
+
+test('QQ reserved ports keep results when a registered profile description fails', async t => {
+    const { service } = await fakeQq(t, { failingProfile: 'qq-a' });
+    await service.register('qq-a');
+    await service.register('qq-b');
+    assert.deepEqual(await service.reservedPorts(), new Set([8888, 8889]));
+});
+
+test('QQ reserved ports are empty without a Core directory', async t => {
+    const { home } = await fakeQq(t);
+    const service = qqServices(parse(home).root, home, { coreDir: '' });
+    assert.deepEqual(await service.reservedPorts(), new Set());
+});
 
 test('QQ bridge writes an unquoted token file path and preserves unrelated CRLF config', async t => {
     const { configPath, tokenFile, service } = await fakeQq(t);
