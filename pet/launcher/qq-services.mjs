@@ -8,11 +8,11 @@ import { writeAtomic, writeState } from './session.mjs';
 
 const run = promisify(execFile);
 const BRIDGE_URL = 'JINGJING_MEMORY_BRIDGE_URL';
-const BRIDGE_TOKEN = 'JINGJING_MEMORY_BRIDGE_TOKEN';
+const BRIDGE_CREDENTIAL = 'JINGJING_MEMORY_BRIDGE_TOKEN';
 const BRIDGE_TOKEN_FILE = 'JINGJING_MEMORY_BRIDGE_TOKEN_FILE';
 const BRIDGE_QQ = 'JINGJING_MEMORY_BRIDGE_QQ';
 const BRIDGE_INTERVAL = 'JINGJING_MEMORY_BRIDGE_INTERVAL_MIN';
-const BRIDGE_KEYS = [BRIDGE_URL, BRIDGE_TOKEN, BRIDGE_TOKEN_FILE, BRIDGE_QQ, BRIDGE_INTERVAL];
+const BRIDGE_KEYS = [BRIDGE_URL, BRIDGE_CREDENTIAL, BRIDGE_TOKEN_FILE, BRIDGE_QQ, BRIDGE_INTERVAL];
 const BRIDGE_OFF = { enabled: false, profile: null, qq: null, manual: false };
 
 async function readOptional(path) {
@@ -86,10 +86,10 @@ export function qqServices(root, home, {
     async function bridge() {
         const values = parseEnv((await readOptional(configPath)).replace(/^\ufeff/u, ''));
         const qq = values[BRIDGE_QQ];
-        if (!qq || !(values[BRIDGE_TOKEN]?.trim() || values[BRIDGE_TOKEN_FILE]?.trim())) return BRIDGE_OFF;
+        if (!qq || !(values[BRIDGE_CREDENTIAL]?.trim() || values[BRIDGE_TOKEN_FILE]?.trim())) return BRIDGE_OFF;
         const manual = { enabled: true, profile: null, qq, manual: true };
         const record = await readBridgeRecord();
-        if (!record?.profile || values[BRIDGE_TOKEN]?.trim() || !values[BRIDGE_TOKEN_FILE]) return manual;
+        if (!record?.profile || values[BRIDGE_CREDENTIAL]?.trim() || !values[BRIDGE_TOKEN_FILE]) return manual;
         try {
             const { id, profiles } = await entries();
             if (record.deployment !== id || !profiles.includes(record.profile)) return manual;
@@ -107,7 +107,7 @@ export function qqServices(root, home, {
         if (typeof qq !== 'string' || !/^\d{5,12}$/u.test(qq)) throw new Error('主人 QQ 号必须是 5–12 位纯数字。');
         const { url, tokenFile } = consoleSettings(await control('description', profile));
         const text = await readOptional(configPath);
-        const next = rewriteBridgeEnv(text, [BRIDGE_URL, BRIDGE_TOKEN, BRIDGE_TOKEN_FILE, BRIDGE_QQ], [
+        const next = rewriteBridgeEnv(text, [BRIDGE_URL, BRIDGE_CREDENTIAL, BRIDGE_TOKEN_FILE, BRIDGE_QQ], [
             BRIDGE_URL + '=' + url,
             BRIDGE_TOKEN_FILE + '=' + tokenFile,
             BRIDGE_QQ + '=' + qq,
