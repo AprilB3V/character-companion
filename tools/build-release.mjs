@@ -16,7 +16,7 @@ if (process.argv[2] === '--zip-only') {
 }
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '0.1.0-rc.6';
+const VERSION = '0.1.0-rc.7';
 const NODE_VERSION = '26.7.0';
 const COHOST = 'vendor/CharacterLife-VideoCohost';
 const CORE = COHOST + '/vendor/characterlife';
